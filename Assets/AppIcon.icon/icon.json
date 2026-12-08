@@ -1,0 +1,52 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.34510,0.42745,0.98039,1.00000",
+      "extended-srgb:0.20000,0.12549,0.64314,1.00000"
+    ],
+    "orientation": {
+      "start": { "x": 0.5, "y": 0.0 },
+      "stop": { "x": 0.5, "y": 1.0 }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Star.svg",
+          "name": "Star"
+        }
+      ],
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "MemoryDies.svg",
+          "name": "Memory Dies"
+        },
+        {
+          "glass": true,
+          "image-name": "RAMModule.svg",
+          "name": "RAM Module"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.3
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
