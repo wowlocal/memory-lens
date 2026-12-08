@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-enum Pressure: UInt32 {
+enum Pressure: UInt32, Sendable {
     case normal = 1
     case elevated = 2
     case critical = 4
@@ -15,7 +15,7 @@ enum Pressure: UInt32 {
     }
 }
 
-struct PhysicalMemory: Equatable {
+struct PhysicalMemory: Equatable, Sendable {
     let total: UInt64
     let anonymous: UInt64
     let compressed: UInt64
@@ -49,7 +49,7 @@ struct PhysicalMemory: Equatable {
     }
 }
 
-struct SystemMemory {
+struct SystemMemory: Sendable {
     let physical: PhysicalMemory
     let pressure: Pressure?
     let swapUsed: UInt64?
@@ -104,7 +104,7 @@ struct SystemMemory {
     }
 }
 
-struct SwapActivity {
+struct SwapActivity: Sendable {
     let read: Double
     let written: Double
 

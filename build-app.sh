@@ -8,8 +8,9 @@ jobs=$((performance_cores - 2))
 if (( jobs < 1 )); then jobs=1; fi
 if (( jobs > 4 )); then jobs=4; fi
 
-taskpolicy -b nice -n 10 swift build -c release -j "$jobs" -Xswiftc "-j$jobs"
-binary_dir="$(swift build -c release --show-bin-path)"
+# The Xcode toolchain is required: the macOS 26 SDK (Liquid Glass) ships with it.
+taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs"
+binary_dir="$(xcrun swift build -c release --show-bin-path)"
 mkdir -p "$project_dir/dist"
 stage="$(mktemp -d "$project_dir/dist/.memory-lens.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT

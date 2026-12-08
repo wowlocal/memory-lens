@@ -1,0 +1,415 @@
+import AppKit
+
+// MARK: - Physical RAM
+
+@MainActor
+struct RAMSegment {
+    let title: String
+    let explanation: String
+    let color: NSColor
+    let bytes: (PhysicalMemory) -> UInt64
+
+    static let all: [RAMSegment] = [
+        RAMSegment(title: "Несжатые данные",
+                   explanation: "Несжатые страницы приложений и системы, у которых нет исходного файла.",
+                   color: Palette.anonymous, bytes: \.anonymous),
+        RAMSegment(title: "Сжатые данные в RAM",
+                   explanation: "Объём RAM, который физически занимает системный компрессор.",
+                   color: Palette.compressed, bytes: \.compressed),
+        RAMSegment(title: "Закреплённая",
+                   explanation: "Память, которая должна оставаться в RAM. Включает часть памяти ядра и драйверов.",
+                   color: Palette.wired, bytes: \.wired),
+        RAMSegment(title: "Файлы в RAM",
+                   explanation: "Файловые страницы, включая кэш и файлы, отображённые в память. Часть может быть освобождена.",
+                   color: Palette.files, bytes: \.files),
+        RAMSegment(title: "Прочая",
+                   explanation: "Остаток физической RAM, не распределённый системными счётчиками по показанным категориям.",
+                   color: Palette.other, bytes: \.other),
+        RAMSegment(title: "Свободная",
+                   explanation: "Физические страницы, которые сейчас не заняты. Освобождаемые файловые страницы учтены отдельно.",
+                   color: Palette.free, bytes: \.free),
+    ]
+}
+
+/// Stacked bar drawn with one CALayer per segment; widths animate between samples.
+final class RAMBarView: NSView, NSViewToolTipOwner {
+    private let segmentLayers = RAMSegment.all.map { _ in CALayer() }
+    private var memory: PhysicalMemory?
+    private var hasLaidOut = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        segmentLayers.forEach { layer?.addSublayer($0) }
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 30) }
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = Palette.free.cgColor
+        for (segment, sublayer) in zip(RAMSegment.all, segmentLayers) {
+            sublayer.backgroundColor = segment.color.cgColor
+        }
+    }
+
+    func update(_ memory: PhysicalMemory) {
+        guard memory != self.memory else { return }
+        self.memory = memory
+        withLayerTransaction(duration: hasLaidOut ? 0.5 : nil) { layoutSegments() }
+    }
+
+    override func layout() {
+        super.layout()
+        withLayerTransaction { layoutSegments() }
+        hasLaidOut = true
+        removeAllToolTips()
+        for index in segmentLayers.indices where segmentLayers[index].frame.width > 0 {
+            addToolTip(segmentLayers[index].frame, owner: self, userData: UnsafeMutableRawPointer(bitPattern: index + 1))
+        }
+    }
+
+    private func layoutSegments() {
+        guard let memory, memory.total > 0 else { return }
+        let gap: CGFloat = 2
+        var x: CGFloat = 0
+        let scale = bounds.width / CGFloat(memory.total)
+        for (segment, sublayer) in zip(RAMSegment.all, segmentLayers) {
+            let width = (CGFloat(segment.bytes(memory)) * scale).rounded()
+            // The free segment is the track itself; it needs no gap after it.
+            let visible = max(0, width - gap)
+            sublayer.frame = CGRect(x: x, y: 0, width: visible, height: bounds.height)
+            x += width
+        }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        guard let memory, let raw = data.map({ Int(bitPattern: $0) - 1 }), RAMSegment.all.indices.contains(raw) else {
+            return ""
+        }
+        let segment = RAMSegment.all[raw]
+        return "\(segment.title) · \(Format.bytes(segment.bytes(memory)))\n\(segment.explanation)"
+    }
+}
+
+/// A small rounded colour chip that resolves its dynamic colour for the current appearance.
+final class SwatchView: NSView {
+    var color: NSColor { didSet { needsDisplay = true } }
+
+    init(color: NSColor, size: CGFloat = 9, radius: CGFloat = 3) {
+        self.color = color
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = radius
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: size),
+            heightAnchor.constraint(equalToConstant: size),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() { layer?.backgroundColor = color.cgColor }
+}
+
+final class LegendItemView: NSView {
+    private let value = NSTextField.label(size: 15, weight: .semibold, monospacedDigits: true)
+
+    init(segment: RAMSegment) {
+        super.init(frame: .zero)
+        let swatch = SwatchView(color: segment.color)
+        let caption = NSTextField.label(segment.title, size: 11, color: .secondaryLabelColor)
+        let column = NSStackView(views: [caption, value])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 1
+        let row = NSStackView(views: [swatch, column])
+        row.alignment = .top
+        row.spacing = 7
+        swatch.topAnchor.constraint(equalTo: caption.topAnchor, constant: 3).isActive = true
+        pinned(row)
+        toolTip = segment.explanation
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(segment.title)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ bytes: UInt64) {
+        let text = Format.bytes(bytes)
+        guard value.stringValue != text else { return }
+        value.stringValue = text
+        setAccessibilityValue(text)
+    }
+}
+
+final class RAMCardView: NSView {
+    private let summary = NSTextField.label("Читаем счётчики RAM…", size: 12, color: .secondaryLabelColor, monospacedDigits: true)
+    private let bar = RAMBarView()
+    private let legend = RAMSegment.all.map { LegendItemView(segment: $0) }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let title = NSTextField.label("Физическая RAM", size: 15, weight: .semibold)
+        title.setAccessibilityRole(.staticText)
+        summary.alignment = .right
+        summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let header = NSStackView(views: [title, NSView(), summary])
+        header.alignment = .firstBaseline
+
+        let grid = NSStackView(views: [legend[0..<3], legend[3..<6]].map { row in
+            let stack = NSStackView(views: Array(row))
+            stack.distribution = .fillEqually
+            stack.alignment = .top
+            stack.spacing = 18
+            return stack
+        })
+        grid.orientation = .vertical
+        grid.alignment = .leading
+        grid.spacing = 12
+        for row in grid.arrangedSubviews {
+            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+        }
+
+        let note = NSTextField.label(
+            "Файлы в RAM включают кэш. Часть этой памяти macOS может освободить.",
+            size: 11, color: .tertiaryLabelColor
+        )
+
+        let stack = NSStackView(views: [header, bar, grid, note])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.setCustomSpacing(16, after: bar)
+        for view in [header, bar] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        grid.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        pinned(stack)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setStatus(_ status: Status) {
+        switch status {
+        case .live: break
+        case .stale: summary.stringValue = "Счётчики недоступны · показан предыдущий замер"
+        case .unavailable: summary.stringValue = "Счётчики RAM временно недоступны"
+        }
+    }
+
+    func update(_ memory: PhysicalMemory) {
+        summary.stringValue = "\(Format.bytes(memory.total - memory.free)) занято из \(Format.bytes(memory.total))"
+        bar.update(memory)
+        for (segment, item) in zip(RAMSegment.all, legend) { item.update(segment.bytes(memory)) }
+    }
+}
+
+// MARK: - Swap
+
+/// Two-series sparkline rendered with CAShapeLayers; a path rebuild costs microseconds.
+final class SparklineView: NSView {
+    private let readLine = CAShapeLayer()
+    private let writeLine = CAShapeLayer()
+    private let writeFill = CAShapeLayer()
+    private let baseline = CALayer()
+    private var points: [SwapPoint] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        for line in [readLine, writeLine] {
+            line.fillColor = nil
+            line.lineWidth = 1.6
+            line.lineJoin = .round
+            line.lineCap = .round
+        }
+        layer?.addSublayer(baseline)
+        layer?.addSublayer(writeFill)
+        layer?.addSublayer(readLine)
+        layer?.addSublayer(writeLine)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        readLine.strokeColor = Palette.swapRead.cgColor
+        writeLine.strokeColor = Palette.swapWrite.cgColor
+        writeFill.fillColor = Palette.swapWrite.withAlphaComponent(0.16).cgColor
+        baseline.backgroundColor = NSColor.separatorColor.cgColor
+    }
+
+    func update(_ points: [SwapPoint]) {
+        self.points = points
+        rebuild()
+    }
+
+    override func layout() {
+        super.layout()
+        rebuild()
+    }
+
+    private func rebuild() {
+        withLayerTransaction {
+            for shape in [readLine, writeLine, writeFill] { shape.frame = bounds }
+            baseline.frame = CGRect(x: 0, y: 0.5, width: bounds.width, height: 1)
+            guard let latest = points.last?.time, bounds.width > 0 else {
+                readLine.path = nil; writeLine.path = nil; writeFill.path = nil
+                return
+            }
+            let window = Double(MemoryMonitor.historyLength) * MemoryMonitor.systemInterval
+            let peak = max(1, points.reduce(0) { max($0, $1.rates.read, $1.rates.written) })
+            let inset: CGFloat = 2
+            let height = bounds.height - inset * 2
+            let width = bounds.width
+            func position(_ point: SwapPoint, _ value: Double) -> CGPoint {
+                CGPoint(
+                    x: width * CGFloat(1 - (latest - point.time) / window),
+                    y: inset + height * CGFloat(value / peak)
+                )
+            }
+            let read = CGMutablePath(), write = CGMutablePath()
+            for (index, point) in points.enumerated() {
+                let r = position(point, point.rates.read), w = position(point, point.rates.written)
+                if index == 0 { read.move(to: r); write.move(to: w) } else { read.addLine(to: r); write.addLine(to: w) }
+            }
+            readLine.path = read
+            writeLine.path = write
+            let fill = write.mutableCopy()!
+            if let first = points.first {
+                fill.addLine(to: CGPoint(x: bounds.width, y: 0))
+                fill.addLine(to: CGPoint(x: position(first, 0).x, y: 0))
+                fill.closeSubpath()
+            }
+            writeFill.path = fill
+        }
+    }
+}
+
+final class SwapCardView: NSView {
+    private let value = NSTextField.label("—", size: 28, weight: .semibold, monospacedDigits: true)
+    private let sparkline = SparklineView()
+    private let placeholder = NSTextField.label("Измеряем чтение и запись…", size: 11, color: .secondaryLabelColor)
+    private let readRate = NSTextField.label(size: 11, weight: .medium, monospacedDigits: true)
+    private let writeRate = NSTextField.label(size: 11, weight: .medium, monospacedDigits: true)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let title = NSTextField.label("Swap на SSD", size: 15, weight: .semibold)
+        let caption = NSTextField.label("на диске", size: 12, color: .secondaryLabelColor)
+        let valueRow = NSStackView(views: [value, caption])
+        valueRow.alignment = .firstBaseline
+        valueRow.spacing = 6
+
+        let rates = NSStackView(views: [
+            rateLabel("Чтение", Palette.swapRead, readRate),
+            rateLabel("Запись", Palette.swapWrite, writeRate),
+        ])
+        rates.spacing = 14
+
+        let footnote = NSTextField.label("2 мин · страниц в секунду", size: 10, color: .tertiaryLabelColor)
+
+        let chart = NSView()
+        chart.pinned(sparkline)
+        chart.addSubview(placeholder)
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            placeholder.centerYAnchor.constraint(equalTo: chart.centerYAnchor),
+            placeholder.leadingAnchor.constraint(equalTo: chart.leadingAnchor),
+        ])
+
+        let stack = NSStackView(views: [title, valueRow, chart, rates, footnote])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.setCustomSpacing(2, after: title)
+        stack.setCustomSpacing(4, after: rates)
+        chart.translatesAutoresizingMaskIntoConstraints = false
+        chart.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        chart.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
+        chart.setContentHuggingPriority(.init(1), for: .vertical)
+        stack.distribution = .fill
+        stack.setHuggingPriority(.init(1), for: .vertical)
+        stack.setCustomSpacing(10, after: valueRow)
+        rates.setContentCompressionResistancePriority(.required, for: .vertical)
+        pinned(stack)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Swap на SSD")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func rateLabel(_ title: String, _ color: NSColor, _ value: NSTextField) -> NSView {
+        let dot = SwatchView(color: color, size: 7, radius: 3.5)
+        let label = NSTextField.label(title, size: 11, color: .secondaryLabelColor)
+        let stack = NSStackView(views: [dot, label, value])
+        stack.spacing = 4
+        return stack
+    }
+
+    func update(used: UInt64?, history: [SwapPoint]) {
+        let text = Format.bytes(used)
+        if value.stringValue != text { value.stringValue = text }
+        sparkline.update(history)
+        placeholder.isHidden = !history.isEmpty
+        let latest = history.last?.rates
+        readRate.stringValue = latest.map { Format.rate($0.read) } ?? "—"
+        writeRate.stringValue = latest.map { Format.rate($0.written) } ?? "—"
+        setAccessibilityValue("\(text), чтение \(readRate.stringValue), запись \(writeRate.stringValue) страниц в секунду")
+    }
+}
+
+// MARK: - Pressure
+
+/// Toolbar status: a coloured dot and the current memory pressure.
+final class PressureView: NSView {
+    private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 8))
+    private let label = NSTextField.label("Нет данных", size: 12, weight: .medium)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let stack = NSStackView(views: [dot, label])
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 12)
+        pinned(stack)
+        update(nil)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("Нагрузка на память")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(_ pressure: Pressure?) {
+        dot.contentTintColor = Palette.pressure(pressure)
+        let title = pressure?.title ?? "Нет данных"
+        label.stringValue = "Нагрузка: \(title.lowercased())"
+        toolTip = "Нагрузка на память по оценке macOS: \(title.lowercased())"
+        setAccessibilityValue(title)
+    }
+}
