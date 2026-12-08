@@ -14,6 +14,8 @@ package struct ProcessRecord: Sendable {
 package struct ProcessMemory: Identifiable, Sendable {
     package let id: Int32
     package let name: String
+    package let parentPID: Int32?
+    package let parentName: String?
     package let footprint: UInt64?
     package let compressed: UInt64?
 }
@@ -38,14 +40,9 @@ package struct ProcessGroup: Identifiable, Sendable {
         self.name = name
         self.kind = kind
         self.processes = processes
-        var compressed: UInt64 = 0, footprint: UInt64 = 0
-        var hasCompressed = false, hasFootprint = false
-        for process in processes {
-            if let value = process.compressed { compressed += value; hasCompressed = true }
-            if let value = process.footprint { footprint += value; hasFootprint = true }
-        }
-        self.compressed = hasCompressed ? compressed : nil
-        self.footprint = hasFootprint ? footprint : nil
+        let totals = ProcessTotals(processes)
+        compressed = totals.compressed
+        footprint = totals.footprint
     }
 }
 
@@ -97,7 +94,7 @@ package struct ProcessSnapshot: Sendable {
                     pathCache[path] = pathClass
                 }
             }
-            identities[record.pid] = Identity(parent: record.parent, pathClass: pathClass)
+            identities[record.pid] = Identity(name: record.name, parent: record.parent, pathClass: pathClass)
         }
 
         var members: [GroupIdentity: [ProcessMemory]] = [:]
@@ -109,8 +106,10 @@ package struct ProcessSnapshot: Sendable {
         for record in records {
             if let value = record.compressed { compressedTotal += value } else { missing += 1 }
             footprintTotal += record.footprint ?? 0
+            let parent = record.parent > 0 && record.parent != record.pid ? record.parent : nil
             let row = ProcessMemory(
                 id: record.pid, name: record.name,
+                parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
                 footprint: record.footprint, compressed: record.compressed
             )
             members[group(for: record, identities: identities, memo: &memo), default: []].append(row)
@@ -127,6 +126,7 @@ package struct ProcessSnapshot: Sendable {
     }
 
     private struct Identity {
+        let name: String
         let parent: Int32
         let pathClass: PathClass
     }

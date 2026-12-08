@@ -134,6 +134,17 @@ extension NSView {
     }
 }
 
+extension NSScrollView {
+    func restoreScrollOrigin(_ origin: NSPoint) {
+        layoutSubtreeIfNeeded()
+        let clip = contentView
+        let destination = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
+        guard clip.bounds.origin != destination else { return }
+        clip.scroll(to: destination)
+        reflectScrolledClipView(clip)
+    }
+}
+
 /// Runs a block with Core Animation implicit actions disabled (or with a given duration).
 @MainActor
 func withLayerTransaction(duration: CFTimeInterval? = nil, _ body: () -> Void) {

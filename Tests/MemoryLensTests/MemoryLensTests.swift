@@ -112,6 +112,29 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(MemoryQuery.processes(in: safari, sort: .footprint).map(\.id) == [11, 10])
     #expect(MemoryQuery.processes(in: safari, sort: .name).map(\.name) == ["Safari", "WebContent"])
     #expect(MemoryQuery.processes(in: safari, search: "Web", sort: .pid).map(\.id) == [11])
+    let rows = MemoryQuery.processes(in: safari, sort: .parent)
+    #expect(rows.map(\.id) == [10, 11])
+    #expect(rows.map(\.parentPID) == [1, 10])
+    #expect(rows.map(\.parentName) == [nil, "Safari"])
+}
+
+@Test func processBreakdownReconcilesTotalsAtSizeBoundaries() throws {
+    let sizes: [UInt64?] = [0, 10 * mib - 1, 10 * mib, 100 * mib - 1, 100 * mib, 250 * mib, nil]
+    let snapshot = try ProcessSnapshot.build(sizes.enumerated().map { index, size in
+        record(Int32(index + 10), 1, "/usr/local/bin/worker", footprint: size, compressed: nil)
+    })
+    let group = try #require(snapshot.groups.first)
+    let breakdown = ProcessBreakdown(group.processes, metric: .footprint)
+    #expect(breakdown[.underTen].count == 2)
+    #expect(breakdown[.tenToHundred].count == 2)
+    #expect(breakdown[.hundredToTwoFifty].count == 1)
+    #expect(breakdown[.twoFiftyAndUp].count == 1)
+    #expect(breakdown[.twoFiftyAndUp].bytes == 250 * mib)
+    #expect(breakdown.missingCount == 1)
+    #expect(breakdown.processCount == group.processes.count)
+    #expect(breakdown.totalBytes == group.footprint)
+    #expect(breakdown.totalBytes == snapshot.footprintTotal)
+    #expect(ProcessTotals(group.processes).compressed == nil)
 }
 
 @Test func looksUpGroupsByNamePathAndPID() throws {
@@ -126,6 +149,29 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(name("pyth") == "python3")
     if case .ambiguous = MemoryQuery.lookup("Saf", in: groups) {} else { Issue.record("expected ambiguity") }
     if case .notFound = MemoryQuery.lookup("nothing", in: groups) {} else { Issue.record("expected no match") }
+}
+
+@Test func compactGroupListKeepsSelectionAndReconcilesItsRemainder() throws {
+    let records = (1...15).map { index in
+        record(Int32(index + 20), 1, "/usr/local/bin/worker-\(index)",
+               footprint: UInt64(index) * mib, compressed: nil)
+    }
+    let snapshot = try ProcessSnapshot.build(records)
+    let groups = MemoryQuery.groups(in: snapshot, metric: .footprint)
+    let selected = try #require(groups.last)
+    let sections = GroupListSections(ranked: groups, metric: .footprint, compact: true, pinnedID: selected.id)
+
+    #expect(sections.leaders.count == 13)
+    #expect(sections.leaders.last?.id == selected.id)
+    #expect(sections.remainder.count == 2)
+    #expect(sections.remainderProcessCount == 2)
+    #expect(sections.remainderBytes == 5 * mib)
+    let leaderBytes = sections.leaders.compactMap(\.footprint).reduce(0, +)
+    #expect(leaderBytes + (sections.remainderBytes ?? 0) == snapshot.footprintTotal)
+
+    let search = GroupListSections(ranked: groups, metric: .footprint, compact: false, pinnedID: selected.id)
+    #expect(search.leaders.map(\.id) == groups.map(\.id))
+    #expect(search.remainder.isEmpty)
 }
 
 @Test func appCommandsRoundTrip() {

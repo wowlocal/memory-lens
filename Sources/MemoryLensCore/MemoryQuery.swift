@@ -45,10 +45,10 @@ package enum Metric: Int, CaseIterable, Sendable {
 
 /// Process table columns, usable as sort keys.
 package enum ProcessSortKey: String, CaseIterable, Sendable {
-    case name, pid, footprint, compressed
+    case name, pid, parent, footprint, compressed
 
     /// Numeric columns sort largest first by default; text and PID ascending.
-    package var defaultAscending: Bool { self == .name || self == .pid }
+    package var defaultAscending: Bool { self == .name || self == .pid || self == .parent }
 }
 
 /// Physical RAM categories: disjoint, summing to installed RAM.
@@ -171,6 +171,11 @@ package enum MemoryQuery {
                 if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
             case .pid:
                 break
+            case .parent:
+                let order = (lhs.parentName ?? "").localizedStandardCompare(rhs.parentName ?? "")
+                if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
+                let a = lhs.parentPID ?? 0, b = rhs.parentPID ?? 0
+                if a != b { return ascending ? a < b : a > b }
             case .footprint, .compressed:
                 let a = (key == .footprint ? lhs.footprint : lhs.compressed) ?? 0
                 let b = (key == .footprint ? rhs.footprint : rhs.compressed) ?? 0

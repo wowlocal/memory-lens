@@ -143,7 +143,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let header = metric == .compressed
             ? "\(Format.bytes(snapshot.compressedTotal)) до сжатия"
             : "всего \(Format.bytes(snapshot.footprintTotal))"
-        sidebar.update(groups: visibleGroups, metric: metric, scale: scale, header: header, selectedID: selectedGroupID)
+        sidebar.update(
+            groups: visibleGroups, metric: metric, scale: scale, header: header,
+            metricTotal: metric == .compressed ? snapshot.compressedTotal : snapshot.footprintTotal,
+            isSearching: !MemoryQuery.normalized(query).isEmpty,
+            selectedID: selectedGroupID
+        )
         window?.subtitle = "\(Format.processes(snapshot.processCount)) · \(Format.plural(snapshot.groups.count, "группа", "группы", "групп"))"
         showSelectedGroup()
     }
@@ -156,10 +161,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, query: query,
-            missingCompressed: snapshot.missingCompressedCount,
-            privilegedError: stale ?? privilegedError,
-            date: snapshot.date
+            group: group, snapshot: snapshot, query: query,
+            privilegedError: stale ?? privilegedError
         )
     }
 

@@ -107,7 +107,7 @@ final class GroupCellView: NSTableCellView {
 
 final class SidebarHeaderView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("header")
-    let title = NSTextField.label("Приложения", size: 11, weight: .semibold, color: .secondaryLabelColor)
+    let title = NSTextField.label("Группы", size: 11, weight: .semibold, color: .secondaryLabelColor)
     let detail = NSTextField.label(size: 11, color: .tertiaryLabelColor, monospacedDigits: true)
 
     override init(frame frameRect: NSRect) {
@@ -129,18 +129,81 @@ final class SidebarHeaderView: NSTableCellView {
     }
 }
 
+private final class SidebarRemainderView: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("remainder")
+    let toggle = NSButton(title: "Остальные группы", target: nil, action: nil)
+    private let chevron = NSImageView()
+    private let title = NSTextField.label("Остальные группы", size: 13, weight: .medium)
+    private let count = NSTextField.label(size: 10, color: .secondaryLabelColor)
+    private let amount = NSTextField.label(size: 12, weight: .medium, monospacedDigits: true)
+    private let share = NSTextField.label(size: 10, color: .secondaryLabelColor, monospacedDigits: true)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        identifier = Self.identifier
+        toggle.isBordered = false
+        toggle.isTransparent = true
+        chevron.contentTintColor = .secondaryLabelColor
+        amount.alignment = .right
+        share.alignment = .right
+        [chevron, title, count, amount, share, toggle].forEach(addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ sections: GroupListSections, total: UInt64, expanded: Bool) {
+        chevron.image = Icons.symbol(expanded ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
+        count.stringValue = Format.plural(sections.remainder.count, "группа", "группы", "групп")
+        amount.stringValue = Format.bytes(sections.remainderBytes)
+        if let bytes = sections.remainderBytes, total > 0 {
+            share.stringValue = Format.percent(Double(bytes) / Double(total))
+        } else {
+            share.stringValue = ""
+        }
+        let action = expanded ? "Свернуть остальные группы" : "Раскрыть остальные группы"
+        let description = "\(count.stringValue) · \(Format.processes(sections.remainderProcessCount)) · \(amount.stringValue)"
+        toggle.setAccessibilityLabel("\(action) · \(description)")
+        toggle.toolTip = "\(action)\n\(description)"
+    }
+
+    override func layout() {
+        super.layout()
+        let trailing: CGFloat = 88
+        let middle = (bounds.height / 2).rounded()
+        let leadingWidth = max(0, bounds.width - trailing)
+        toggle.frame = bounds
+        chevron.frame = CGRect(x: 3, y: middle + 2, width: 11, height: 11)
+        title.frame = CGRect(x: 18, y: middle - 1, width: max(0, leadingWidth - 20), height: 17)
+        count.frame = CGRect(x: 18, y: middle - 16, width: max(0, leadingWidth - 20), height: 14)
+        amount.frame = CGRect(x: leadingWidth - 2, y: middle, width: trailing, height: 16)
+        share.frame = CGRect(x: leadingWidth - 2, y: middle - 15, width: trailing, height: 14)
+    }
+}
+
 @MainActor
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((ProcessGroup.ID) -> Void)?
     /// Asks to terminate every process of a group; `force` sends SIGKILL.
     var onTerminateGroup: ((ProcessGroup, _ force: Bool) -> Void)?
 
+    private enum Row: Equatable {
+        case header, remainder, group(ProcessGroup.ID)
+    }
+
     private let tableView = NSTableView()
     private var groups: [ProcessGroup] = []
+    private var groupsByID: [ProcessGroup.ID: ProcessGroup] = [:]
+    private var rows: [Row] = []
+    private var sections = GroupListSections(ranked: [], metric: .compressed, compact: true, pinnedID: nil)
     private var metric: Metric = .compressed
     private var scale: UInt64 = 0
+    private var metricTotal: UInt64 = 0
     private var headerDetail = ""
+    private var isSearching = false
+    private var remainderExpanded = false
     private var isApplyingUpdate = false
+    private var displayedSelectionID: ProcessGroup.ID?
 
     override func loadView() {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
@@ -166,12 +229,36 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         view = scrollView
     }
 
-    func update(groups: [ProcessGroup], metric: Metric, scale: UInt64, header: String, selectedID: ProcessGroup.ID?) {
-        let sameLayout = metric == self.metric && groups.map(\.id) == self.groups.map(\.id)
+    func update(groups: [ProcessGroup], metric: Metric, scale: UInt64, header: String,
+                metricTotal: UInt64, isSearching: Bool, selectedID: ProcessGroup.ID?) {
+        let revealSelection = selectedID != displayedSelectionID
+        let metricChanged = metric != self.metric
+        displayedSelectionID = selectedID
         self.groups = groups
+        groupsByID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
         self.metric = metric
         self.scale = scale
+        self.metricTotal = metricTotal
+        self.isSearching = isSearching
         headerDetail = header
+        updateRows(revealSelection: revealSelection, forceReload: metricChanged)
+    }
+
+    private func updateRows(revealSelection: Bool, forceReload: Bool = false) {
+        let scrollView = tableView.enclosingScrollView
+        let origin = scrollView?.contentView.bounds.origin
+        sections = GroupListSections(
+            ranked: groups, metric: metric, compact: !isSearching,
+            pinnedID: remainderExpanded ? nil : displayedSelectionID
+        )
+        var newRows: [Row] = groups.isEmpty ? [] : [.header]
+        newRows += sections.leaders.map { .group($0.id) }
+        if !sections.remainder.isEmpty {
+            newRows.append(.remainder)
+            if remainderExpanded { newRows += sections.remainder.map { .group($0.id) } }
+        }
+        let sameLayout = !forceReload && newRows == rows
+        rows = newRows
 
         isApplyingUpdate = true
         defer { isApplyingUpdate = false }
@@ -186,58 +273,84 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             tableView.reloadData()
         }
 
-        if let selectedID, let index = groups.firstIndex(where: { $0.id == selectedID }) {
-            let row = index + 1
+        if let selectedID = displayedSelectionID, let row = rows.firstIndex(of: .group(selectedID)) {
             if tableView.selectedRow != row {
                 tableView.selectRowIndexes([row], byExtendingSelection: false)
-                tableView.scrollRowToVisible(row)
             }
+            if revealSelection { tableView.scrollRowToVisible(row) }
         } else {
             tableView.deselectAll(nil)
         }
+        if !revealSelection, let origin { scrollView?.restoreScrollOrigin(origin) }
+    }
+
+    @objc private func toggleRemainder(_ sender: Any?) {
+        remainderExpanded.toggle()
+        updateRows(revealSelection: false)
     }
 
     func focus() { view.window?.makeFirstResponder(tableView) }
 
     // MARK: Data source
 
-    func numberOfRows(in tableView: NSTableView) -> Int { groups.isEmpty ? 0 : groups.count + 1 }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { row == 0 }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { row == 0 ? 26 : 44 }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { row > 0 }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { group(at: row) != nil }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let identifier = row == 0 ? SidebarHeaderView.identifier : GroupCellView.identifier
-        let view = tableView.makeView(withIdentifier: identifier, owner: nil)
-            ?? (row == 0 ? SidebarHeaderView() : GroupCellView())
+        let view: NSTableCellView
+        switch rows[row] {
+        case .header:
+            view = tableView.makeView(withIdentifier: SidebarHeaderView.identifier, owner: nil) as? SidebarHeaderView
+                ?? SidebarHeaderView()
+        case .group:
+            view = tableView.makeView(withIdentifier: GroupCellView.identifier, owner: nil) as? GroupCellView
+                ?? GroupCellView()
+        case .remainder:
+            let cell = tableView.makeView(withIdentifier: SidebarRemainderView.identifier, owner: nil) as? SidebarRemainderView
+                ?? SidebarRemainderView()
+            cell.toggle.target = self
+            cell.toggle.action = #selector(toggleRemainder(_:))
+            view = cell
+        }
         configure(view, row: row, animated: false)
         return view
     }
 
     private func configure(_ view: NSView?, row: Int, animated: Bool) {
         if let header = view as? SidebarHeaderView {
-            header.detail.stringValue = headerDetail
-        } else if let cell = view as? GroupCellView, groups.indices.contains(row - 1) {
-            cell.configure(group: groups[row - 1], metric: metric, scale: scale,
+            header.title.stringValue = isSearching ? "Результаты" : "Группы"
+            header.detail.stringValue = isSearching
+                ? Format.plural(groups.count, "группа", "группы", "групп")
+                : headerDetail
+        } else if let cell = view as? GroupCellView, let group = group(at: row) {
+            cell.configure(group: group, metric: metric, scale: scale,
                            showShare: metric == .compressed, animated: animated)
+        } else if let cell = view as? SidebarRemainderView {
+            cell.configure(sections, total: metricTotal, expanded: remainderExpanded)
         }
     }
 
+    private func group(at row: Int) -> ProcessGroup? {
+        guard rows.indices.contains(row), case let .group(id) = rows[row] else { return nil }
+        return groupsByID[id]
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !isApplyingUpdate, groups.indices.contains(tableView.selectedRow - 1) else { return }
-        onSelect?(groups[tableView.selectedRow - 1].id)
+        guard !isApplyingUpdate, let group = group(at: tableView.selectedRow) else { return }
+        displayedSelectionID = group.id
+        onSelect?(group.id)
     }
 
     // MARK: Context menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let row = tableView.clickedRow
-        guard groups.indices.contains(row - 1) else { return }
-        let group = groups[row - 1]
+        guard let group = group(at: tableView.clickedRow) else { return }
         switch group.kind {
         case let .app(path), let .executable(path?):
             let item = menu.addItem(withTitle: "Показать в Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "")
@@ -263,7 +376,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func terminateGroup(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let group = groups.first(where: { $0.id == id }) else {
+        guard let id = sender.representedObject as? String, let group = groupsByID[id] else {
             return
         }
         onTerminateGroup?(group, sender.tag == 1)

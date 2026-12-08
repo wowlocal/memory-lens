@@ -63,12 +63,13 @@ private final class StatView: NSView {
 @MainActor
 final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum Column: String, CaseIterable {
-        case name, pid, footprint, compressed
+        case name, pid, parent, footprint, compressed
 
         var title: String {
             switch self {
             case .name: "Процесс"
             case .pid: "PID"
+            case .parent: "Родитель"
             case .footprint: "След в памяти"
             case .compressed: "До сжатия"
             }
@@ -82,9 +83,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let subtitle = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let footprintStat = StatView(title: "След в памяти", color: Palette.anonymous)
     private let compressedStat = StatView(title: "До сжатия", color: Palette.compressed)
+    private let breakdown = ProcessBreakdownView()
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
-    private let footnote = NSTextField.label(size: 11, color: .tertiaryLabelColor)
+    private let footnote = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let timestamp = NSTextField.label(size: 11, color: .tertiaryLabelColor, monospacedDigits: true)
     private let status = NSTextField.label(size: 13, color: .secondaryLabelColor)
     private let spinner = NSProgressIndicator()
@@ -146,7 +148,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         footnote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for view in [header, scrollView, footer, statusStack] as [NSView] {
+        for view in [header, breakdown, scrollView, footer, statusStack] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -154,7 +156,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             header.topAnchor.constraint(equalTo: topAnchor),
             header.leadingAnchor.constraint(equalTo: leadingAnchor),
             header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+            breakdown.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+            breakdown.leadingAnchor.constraint(equalTo: leadingAnchor),
+            breakdown.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: breakdown.bottomAnchor, constant: 10),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             footer.topAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: 8),
@@ -175,13 +180,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         for column in Column.allCases {
             let tableColumn = NSTableColumn(identifier: column.identifier)
             tableColumn.title = column.title
-            let numeric = column != .name
+            let numeric = column != .name && column != .parent
             tableColumn.headerCell.alignment = numeric ? .right : .left
             let key = ProcessSortKey(rawValue: column.rawValue)!
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
-            case .name: tableColumn.minWidth = 160; tableColumn.width = 320; tableColumn.resizingMask = .autoresizingMask
+            case .name: tableColumn.minWidth = 140; tableColumn.width = 280; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
+            case .parent: tableColumn.width = 172; tableColumn.minWidth = 120; tableColumn.maxWidth = 260
             case .footprint, .compressed: tableColumn.width = 120; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
             }
             tableView.addTableColumn(tableColumn)
@@ -219,12 +225,13 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.sortDescriptors = [NSSortDescriptor(key: key, ascending: false)]
     }
 
-    func show(group: ProcessGroup, query: String, missingCompressed: Int, privilegedError: String?, date: Date) {
+    func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, privilegedError: String?) {
         let groupChanged = group.id != self.group?.id
         self.group = group
         statusStack.isHidden = true
         spinner.stopAnimation(nil)
         header.isHidden = false
+        breakdown.isHidden = false
         scrollView.isHidden = false
 
         if groupChanged {
@@ -242,30 +249,25 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         subtitle.stringValue = details.joined(separator: " · ")
         footprintStat.update(group.footprint)
         compressedStat.update(group.compressed)
+        breakdown.show(group: group, snapshot: snapshot, metric: metric)
 
         let (key, ascending) = sortKey
         let filtered = MemoryQuery.processes(in: group, search: query, sort: key, ascending: ascending)
-        let selectedPIDs = Set(tableView.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
-        rows = filtered
-        tableView.reloadData()
-        if !groupChanged, !selectedPIDs.isEmpty {
-            let indexes = IndexSet(rows.indices.filter { selectedPIDs.contains(rows[$0].id) })
-            tableView.selectRowIndexes(indexes, byExtendingSelection: false)
-        }
-        if groupChanged { tableView.scrollRowToVisible(0) }
+        replaceRows(filtered, preservePosition: !groupChanged)
 
-        var notes: [String] = []
-        if filtered.count != group.processes.count {
-            notes.append("Показано \(Format.count(filtered.count)) из \(Format.count(group.processes.count))")
+        let totals = ProcessTotals(filtered)
+        let counts = "\(Format.count(filtered.count)) из \(Format.count(group.processes.count))"
+        footnote.stringValue = "Итого по строкам (\(counts)) · След \(Format.bytes(totals.footprint)) · До сжатия \(Format.bytes(totals.compressed))"
+        var notes = [footnote.stringValue, metric.help]
+        if snapshot.missingCompressedCount > 0 {
+            notes.append("Без данных о сжатии: \(Format.processes(snapshot.missingCompressedCount))")
         }
-        if missingCompressed > 0 {
-            notes.append("Без данных о сжатии: \(Format.processes(missingCompressed))")
+        if let privilegedError {
+            footnote.stringValue += " · Замер неполный"
+            notes.append(privilegedError)
         }
-        if let privilegedError { notes.append("Системные процессы: \(privilegedError)") }
-        if notes.isEmpty { notes.append(metric.help) }
-        footnote.stringValue = notes.joined(separator: " · ")
-        footnote.toolTip = footnote.stringValue
-        timestamp.stringValue = "Замер \(Format.time(date))"
+        footnote.toolTip = notes.joined(separator: "\n")
+        timestamp.stringValue = "Замер \(Format.time(snapshot.date))"
     }
 
     func showStatus(_ message: String, loading: Bool) {
@@ -273,6 +275,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         rows = []
         tableView.reloadData()
         header.isHidden = true
+        breakdown.isHidden = true
         scrollView.isHidden = true
         statusStack.isHidden = false
         status.stringValue = message
@@ -286,6 +289,18 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
               let sortKey = ProcessSortKey(rawValue: key) else { return (.compressed, false) }
         return (sortKey, descriptor.ascending)
+    }
+
+    private func replaceRows(_ updated: [ProcessMemory], preservePosition: Bool) {
+        let origin = preservePosition ? scrollView.contentView.bounds.origin : .zero
+        let selectedPIDs = preservePosition ? Set(selectedProcesses.map(\.id)) : []
+        rows = updated
+        tableView.reloadData()
+        let selection = IndexSet(rows.indices.filter { selectedPIDs.contains(rows[$0].id) })
+        if tableView.selectedRowIndexes != selection {
+            tableView.selectRowIndexes(selection, byExtendingSelection: false)
+        }
+        scrollView.restoreScrollOrigin(origin)
     }
 
     // MARK: Termination
@@ -316,13 +331,21 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         guard let identifier = tableColumn?.identifier, let column = Column(rawValue: identifier.rawValue) else {
             return nil
         }
+        let isNumeric = column != .name && column != .parent
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? TextCellView
-            ?? TextCellView(identifier: identifier, alignment: column == .name ? .left : .right,
-                            monospaced: column != .name, secondary: column == .pid)
+            ?? TextCellView(identifier: identifier, alignment: isNumeric ? .right : .left,
+                            monospaced: isNumeric, secondary: column == .pid || column == .parent)
+        cell.toolTip = nil
         let process = rows[row]
         switch column {
         case .name: cell.text = process.name
         case .pid: cell.text = String(process.id)
+        case .parent:
+            cell.text = "—"
+            if let pid = process.parentPID {
+                cell.text = process.parentName.map { "\($0) · \(pid)" } ?? "PID \(pid)"
+                cell.toolTip = "\(cell.text)\nТекущий родитель по данным macOS."
+            }
         case .footprint: cell.text = Format.bytes(process.footprint)
         case .compressed: cell.text = Format.bytes(process.compressed)
         }
@@ -331,8 +354,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         let (key, ascending) = sortKey
-        rows = MemoryQuery.sorted(rows, by: key, ascending: ascending)
-        tableView.reloadData()
+        replaceRows(MemoryQuery.sorted(rows, by: key, ascending: ascending), preservePosition: true)
     }
 
     // MARK: Context menu & copy

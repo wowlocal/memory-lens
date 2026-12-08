@@ -98,6 +98,8 @@ enum JSON {
         var object: [String: Any] = [
             "pid": process.id,
             "name": process.name,
+            "parentPid": nullable(process.parentPID),
+            "parentName": nullable(process.parentName),
             "footprintBytes": value(process.footprint),
             "compressedBytes": value(process.compressed),
         ]

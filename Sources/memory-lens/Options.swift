@@ -147,7 +147,7 @@ OPTIONS
   -j, --json              Machine-readable JSON (sizes in bytes)
   -m, --metric M          compressed (size of compressed pages before compression; default)
                           or footprint (macOS phys_footprint, includes compressed pages)
-  -s, --sort K            Process order: name, pid, footprint or compressed (default: the metric)
+  -s, --sort K            Process order: name, pid, parent, footprint or compressed (default: the metric)
       --asc / --desc      Sort direction (numbers default to largest first)
   -n, --limit N           Rows to show (apps 25, processes 50, summary 10); 0 or --all for all
   -q, --search TEXT       Filter apps, group processes or processes by name or PID
