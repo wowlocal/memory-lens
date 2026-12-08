@@ -1,39 +1,39 @@
 import Foundation
 
 /// One process as read from the kernel (or from `top` for processes we may not inspect).
-struct ProcessRecord: Sendable {
-    let pid: Int32
-    let parent: Int32
+package struct ProcessRecord: Sendable {
+    package let pid: Int32
+    package let parent: Int32
     /// Absolute executable path, when the kernel reveals it.
-    let path: String?
-    let name: String
-    var footprint: UInt64?
-    var compressed: UInt64?
+    package let path: String?
+    package let name: String
+    package var footprint: UInt64?
+    package var compressed: UInt64?
 }
 
-struct ProcessMemory: Identifiable, Sendable {
-    let id: Int32
-    let name: String
-    let footprint: UInt64?
-    let compressed: UInt64?
+package struct ProcessMemory: Identifiable, Sendable {
+    package let id: Int32
+    package let name: String
+    package let footprint: UInt64?
+    package let compressed: UInt64?
 }
 
-struct ProcessGroup: Identifiable, Sendable {
-    enum Kind: Sendable {
+package struct ProcessGroup: Identifiable, Sendable {
+    package enum Kind: Sendable {
         case app(bundlePath: String)
         case simulator
         case androidEmulator
         case executable(path: String?)
     }
 
-    let id: String
-    let name: String
-    let kind: Kind
-    let processes: [ProcessMemory]
-    let compressed: UInt64?
-    let footprint: UInt64?
+    package let id: String
+    package let name: String
+    package let kind: Kind
+    package let processes: [ProcessMemory]
+    package let compressed: UInt64?
+    package let footprint: UInt64?
 
-    init(id: String, name: String, kind: Kind, processes: [ProcessMemory]) {
+    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory]) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -49,22 +49,22 @@ struct ProcessGroup: Identifiable, Sendable {
     }
 }
 
-struct ProcessSnapshot: Sendable {
-    let date: Date
-    let groups: [ProcessGroup]
-    let processCount: Int
-    let compressedTotal: UInt64
-    let footprintTotal: UInt64
-    let missingCompressedCount: Int
+package struct ProcessSnapshot: Sendable {
+    package let date: Date
+    package let groups: [ProcessGroup]
+    package let processCount: Int
+    package let compressedTotal: UInt64
+    package let footprintTotal: UInt64
+    package let missingCompressedCount: Int
 
     /// What an executable path says about its group; computed once per path and cached across samples.
-    enum PathClass: Sendable {
+    package enum PathClass: Sendable {
         case simulator
         case app(bundlePath: String, name: String)
         case plain
     }
 
-    static func classify(_ path: String) -> PathClass {
+    package static func classify(_ path: String) -> PathClass {
         if path.hasSuffix("/launchd_sim")
             || path.contains("/CoreSimulator/") || path.contains("/CoreSimulator.framework/")
             || path.contains("/Simulator.app/") {
@@ -77,12 +77,12 @@ struct ProcessSnapshot: Sendable {
         return .plain
     }
 
-    static func build(_ records: [ProcessRecord], date: Date = .now) throws -> Self {
+    package static func build(_ records: [ProcessRecord], date: Date = .now) throws -> Self {
         var cache: [String: PathClass] = [:]
         return try build(records, date: date, pathCache: &cache)
     }
 
-    static func build(_ records: [ProcessRecord], date: Date = .now, pathCache: inout [String: PathClass]) throws -> Self {
+    package static func build(_ records: [ProcessRecord], date: Date = .now, pathCache: inout [String: PathClass]) throws -> Self {
         guard !records.isEmpty else { throw SamplingError.noProcesses }
 
         var identities: [Int32: Identity] = [:]
@@ -196,11 +196,11 @@ struct ProcessSnapshot: Sendable {
     }
 }
 
-enum SamplingError: LocalizedError {
+package enum SamplingError: LocalizedError {
     case noProcesses
     case commandFailed(String, Int32)
 
-    var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .noProcesses: "macOS не вернула показатели процессов."
         case let .commandFailed(command, status): "Системная команда \(command) завершилась с кодом \(status)."

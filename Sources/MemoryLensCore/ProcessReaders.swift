@@ -6,8 +6,8 @@ import Foundation
 /// `task_name_for_pid` + `TASK_VM_INFO` gives the footprint and the compressed size of every
 /// process the user may inspect. Processes of other users (mostly root daemons) only reveal
 /// their tree and path; `PrivilegedReader` fills their memory in.
-enum NativeProcessReader {
-    static func read() -> [ProcessRecord] {
+package enum NativeProcessReader {
+    package static func read() -> [ProcessRecord] {
         let pids = allPIDs()
         var records: [ProcessRecord] = []
         records.reserveCapacity(pids.count)
@@ -97,13 +97,13 @@ enum NativeProcessReader {
 /// `top` carries the `system-task-ports.read` entitlement, so it sees root daemons that an
 /// unprivileged app cannot. It costs ~0.5 s of system time per run, so it runs rarely and only
 /// fills in processes the native reader could not measure.
-enum PrivilegedReader {
-    struct Values: Sendable, Equatable {
-        let footprint: UInt64?
-        let compressed: UInt64?
+package enum PrivilegedReader {
+    package struct Values: Sendable, Equatable {
+        package let footprint: UInt64?
+        package let compressed: UInt64?
     }
 
-    static func read() throws -> [Int32: Values] {
+    package static func read() throws -> [Int32: Values] {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/top")
@@ -121,7 +121,7 @@ enum PrivilegedReader {
         return parse(String(decoding: output, as: UTF8.self))
     }
 
-    static func parse(_ output: String) -> [Int32: Values] {
+    package static func parse(_ output: String) -> [Int32: Values] {
         var values: [Int32: Values] = [:]
         for line in output.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: \.isWhitespace)
@@ -131,7 +131,7 @@ enum PrivilegedReader {
         return values
     }
 
-    static func bytes(_ field: Substring) -> UInt64? {
+    package static func bytes(_ field: Substring) -> UInt64? {
         let field = field.trimmingCharacters(in: CharacterSet(charactersIn: "+-"))[...]
         guard let suffix = field.last else { return nil }
         let multiplier: Double
@@ -150,12 +150,13 @@ enum PrivilegedReader {
 
 /// Combines fresh native samples with the last privileged sample.
 /// Confined to the monitor's sampling queue.
-final class ProcessSampler: @unchecked Sendable {
+package final class ProcessSampler: @unchecked Sendable {
+    package init() {}
     private var privileged: [Int32: PrivilegedReader.Values] = [:]
-    private(set) var privilegedError: String?
+    package private(set) var privilegedError: String?
     private var pathCache: [String: ProcessSnapshot.PathClass] = [:]
 
-    func updatePrivileged(_ result: Result<[Int32: PrivilegedReader.Values], any Error>) {
+    package func updatePrivileged(_ result: Result<[Int32: PrivilegedReader.Values], any Error>) {
         switch result {
         case let .success(values):
             privileged = values
@@ -165,14 +166,14 @@ final class ProcessSampler: @unchecked Sendable {
         }
     }
 
-    func sample() throws -> ProcessSnapshot {
+    package func sample() throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
         return try ProcessSnapshot.build(
             Self.merge(NativeProcessReader.read(), privileged: privileged), pathCache: &pathCache
         )
     }
 
-    static func merge(_ records: [ProcessRecord], privileged: [Int32: PrivilegedReader.Values]) -> [ProcessRecord] {
+    package static func merge(_ records: [ProcessRecord], privileged: [Int32: PrivilegedReader.Values]) -> [ProcessRecord] {
         guard !privileged.isEmpty else { return records }
         var records = records
         for index in records.indices where records[index].compressed == nil {

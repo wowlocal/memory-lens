@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 private extension NSToolbarItem.Identifier {
     static let pressure = Self("pressure")
@@ -25,6 +26,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
     private var visibleGroups: [ProcessGroup] = []
+    /// A group asked for by the CLI, selected once a snapshot can resolve it.
+    private var pendingGroupQuery: String?
 
     init() {
         let window = NSWindow(
@@ -71,6 +74,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             self?.selectedGroupID = id
             self?.showSelectedGroup()
         }
+        detail.processPanel.onTerminate = { [weak self] processes, group, force in
+            self?.confirmTermination(processes, groupName: group.name, force: force)
+        }
+        sidebar.onTerminateGroup = { [weak self] group, force in
+            self?.confirmTermination(group.processes, groupName: group.name, force: force)
+        }
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
             detail.update(system: sample, latest: monitor.system, history: history)
@@ -111,23 +120,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return
         }
 
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let metric = metric
-        visibleGroups = snapshot.groups.filter { group in
-            term.isEmpty || group.name.localizedStandardContains(term)
-                || group.processes.contains { ProcessPanelView.matches($0, term) }
-        }.sorted { lhs, rhs in
-            let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
-            if a != b { return a > b }
-            let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        visibleGroups = MemoryQuery.groups(in: snapshot, metric: metric, search: query)
+
+        if let pending = pendingGroupQuery {
+            pendingGroupQuery = nil
+            switch MemoryQuery.lookup(pending, in: visibleGroups) {
+            case let .found(group):
+                selectedGroupID = group.id
+                #if DEBUG
+                FileHandle.standardError.write(Data("selected group \(group.name) metric=\(metric.id) search=\(query)\n".utf8))
+                #endif
+            case let .ambiguous(groups): selectedGroupID = groups.first?.id
+            case .notFound: break
+            }
         }
 
         if selectedGroupID == nil || !visibleGroups.contains(where: { $0.id == selectedGroupID }) {
             selectedGroupID = visibleGroups.first?.id
         }
 
-        let scale = metric == .compressed ? snapshot.compressedTotal : visibleGroups.first.flatMap(metric.value) ?? 0
+        let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
         let header = metric == .compressed
             ? "\(Format.bytes(snapshot.compressedTotal)) до сжатия"
             : "всего \(Format.bytes(snapshot.footprintTotal))"
@@ -159,9 +171,110 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         rebuildGroups()
     }
 
+    /// Applies a request from the CLI (`memory-lens open …`) or from launch arguments.
+    func apply(_ request: AppCommand.Request) {
+        if let metric = request.metric { setMetric(metric) }
+        if let search = request.search {
+            query = search
+        } else if request.group != nil {
+            query = ""  // a requested group must not be hidden by an old search
+        }
+        searchItem?.searchField.stringValue = query
+        if let group = request.group { pendingGroupQuery = group }
+        if request.refresh { monitor.refreshNow() }
+        rebuildGroups()
+    }
+
+    // MARK: Termination
+
+    private func confirmTermination(_ processes: [ProcessMemory], groupName: String, force: Bool) {
+        guard let window, !processes.isEmpty else { return }
+        let targets = processes.filter { ProcessTerminator.protectionReason($0.id) == nil }
+        guard !targets.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "Этот процесс нельзя завершить"
+            alert.informativeText = "Ядро, launchd и сам Memory Lens защищены."
+            alert.beginSheetModal(for: window)
+            return
+        }
+
+        let subject = targets.count == 1
+            ? "«\(targets[0].name)» (PID \(targets[0].id))"
+            : "\(Format.processes(targets.count)) группы «\(groupName)»"
+        let alert = NSAlert()
+        alert.alertStyle = force ? .critical : .warning
+        alert.messageText = force ? "Принудительно завершить \(subject)?" : "Завершить \(subject)?"
+        var details = force
+            ? "Процессы будут остановлены сразу (SIGKILL). Несохранённые данные будут потеряны."
+            : "Приложения получат команду «Завершить» и смогут сохранить данные, остальные процессы — сигнал SIGTERM. Если процесс не завершится за 5 секунд, Memory Lens предложит завершить его принудительно."
+        if targets.count > 1 {
+            let names = targets.prefix(8).map { "\($0.name) (\($0.id))" }.joined(separator: ", ")
+            details += "\n\n\(names)\(targets.count > 8 ? " и ещё \(targets.count - 8)" : "")"
+        }
+        alert.informativeText = details
+        let confirm = alert.addButton(withTitle: force ? "Завершить принудительно" : "Завершить")
+        confirm.hasDestructiveAction = force
+        alert.addButton(withTitle: "Отменить")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            MainActor.assumeIsolated { self?.terminate(targets.map(\.id), force: force) }
+        }
+    }
+
+    private func terminate(_ pids: [Int32], force: Bool) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let results = ProcessTerminator.terminate(pids, force: force, escalateAfter: nil, wait: 5)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.finishTermination(results, force: force) }
+            }
+        }
+    }
+
+    private func finishTermination(_ results: [ProcessTerminator.Result], force: Bool) {
+        monitor.refreshNow()
+        guard let window else { return }
+        let running = results.filter { $0.outcome == .running }.map(\.pid)
+        let failures = results.compactMap { result -> String? in
+            guard case let .failed(reason) = result.outcome else { return nil }
+            return "PID \(result.pid): \(reason)"
+        }
+
+        if !running.isEmpty, !force {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = running.count == 1
+                ? "Процесс \(running[0]) не завершился за 5 секунд"
+                : "\(Format.processes(running.count)) не завершились за 5 секунд"
+            alert.informativeText = "Завершить принудительно? Несохранённые данные будут потеряны."
+            alert.addButton(withTitle: "Завершить принудительно").hasDestructiveAction = true
+            alert.addButton(withTitle: "Отменить")
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn else { return }
+                MainActor.assumeIsolated { self?.terminate(running, force: true) }
+            }
+        } else if !failures.isEmpty || !running.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Не все процессы удалось завершить"
+            let stillRunning = running.map { "PID \($0): всё ещё работает" }
+            alert.informativeText = (failures + stillRunning).prefix(10).joined(separator: "\n")
+            alert.beginSheetModal(for: window)
+        }
+    }
+
+    @objc func terminateSelection(_ sender: Any?) { terminateTargets(force: false) }
+    @objc func forceTerminateSelection(_ sender: Any?) { terminateTargets(force: true) }
+
+    private func terminateTargets(force: Bool) {
+        guard let targets = detail.processPanel.terminationTargets else { return }
+        confirmTermination(targets.processes, groupName: targets.group.name, force: force)
+    }
+
     private func updateActivity() {
         guard let window else { return }
         monitor.isActive = window.isVisible && window.occlusionState.contains(.visible)
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { monitor.isActive = true }
+        #endif
     }
 
     // MARK: Actions
@@ -192,6 +305,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch menuItem.action {
         case #selector(showCompressed(_:)): menuItem.state = metric == .compressed ? .on : .off
         case #selector(showFootprint(_:)): menuItem.state = metric == .footprint ? .on : .off
+        case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
+            return detail.processPanel.terminationTargets != nil
         default: break
         }
         return true
@@ -246,6 +361,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: identifier)
             item.searchField.placeholderString = "Приложение, процесс или PID"
+            item.searchField.stringValue = query
             item.searchField.target = self
             item.searchField.action = #selector(searchChanged(_:))
             item.searchField.delegate = self

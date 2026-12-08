@@ -4,9 +4,15 @@ import PackageDescription
 let package = Package(
     name: "MemoryLens",
     platforms: [.macOS(.v26)],
-    products: [.executable(name: "MemoryLens", targets: ["MemoryLens"])],
+    products: [
+        .executable(name: "MemoryLens", targets: ["MemoryLens"]),
+        .executable(name: "memory-lens", targets: ["memory-lens"]),
+    ],
     targets: [
-        .executableTarget(name: "MemoryLens"),
-        .testTarget(name: "MemoryLensTests", dependencies: ["MemoryLens"])
+        // Sampling, grouping, queries and process control shared by the app and the CLI.
+        .target(name: "MemoryLensCore"),
+        .executableTarget(name: "MemoryLens", dependencies: ["MemoryLensCore"]),
+        .executableTarget(name: "memory-lens", dependencies: ["MemoryLensCore"]),
+        .testTarget(name: "MemoryLensTests", dependencies: ["MemoryLensCore"]),
     ]
 )

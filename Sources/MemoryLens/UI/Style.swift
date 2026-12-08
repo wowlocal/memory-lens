@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 enum Palette {
     static let anonymous = NSColor.systemBlue
@@ -20,42 +21,8 @@ enum Palette {
     }
 }
 
-enum Metric: Int, CaseIterable {
-    case compressed
-    case footprint
-
-    var title: String {
-        switch self {
-        case .compressed: "Сжатые страницы"
-        case .footprint: "След в памяти"
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .compressed: "Сжатые"
-        case .footprint: "След"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .compressed:
-            "Размер страниц до сжатия, привязанный к процессам. В RAM компрессор занимает меньше."
-        case .footprint:
-            "Показатель macOS для процессов. Уже учитывает сжатые страницы. Сумма по группам может отличаться от физической RAM."
-        }
-    }
-
+extension Metric {
     var color: NSColor { self == .compressed ? Palette.compressed : Palette.anonymous }
-
-    func value(_ group: ProcessGroup) -> UInt64? {
-        self == .compressed ? group.compressed : group.footprint
-    }
-
-    func value(_ process: ProcessMemory) -> UInt64? {
-        self == .compressed ? process.compressed : process.footprint
-    }
 }
 
 @MainActor

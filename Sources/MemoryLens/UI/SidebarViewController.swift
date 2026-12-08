@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 /// Thin capsule showing a group's share. Layer-only; the fill animates on in-place updates.
 final class ShareBarView: NSView {
@@ -131,6 +132,8 @@ final class SidebarHeaderView: NSTableCellView {
 @MainActor
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((ProcessGroup.ID) -> Void)?
+    /// Asks to terminate every process of a group; `force` sends SIGKILL.
+    var onTerminateGroup: ((ProcessGroup, _ force: Bool) -> Void)?
 
     private let tableView = NSTableView()
     private var groups: [ProcessGroup] = []
@@ -246,6 +249,24 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let copy = menu.addItem(withTitle: "Скопировать PID процессов", action: #selector(copyPIDs(_:)), keyEquivalent: "")
         copy.representedObject = group.processes.map { String($0.id) }.joined(separator: " ")
         copy.target = self
+        menu.addItem(.separator())
+        let processes = Format.processes(group.processes.count)
+        let quit = menu.addItem(withTitle: "Завершить группу (\(processes))…",
+                                action: #selector(terminateGroup(_:)), keyEquivalent: "")
+        quit.representedObject = group.id
+        quit.target = self
+        let force = menu.addItem(withTitle: "Завершить группу принудительно…",
+                                 action: #selector(terminateGroup(_:)), keyEquivalent: "")
+        force.representedObject = group.id
+        force.target = self
+        force.tag = 1
+    }
+
+    @objc private func terminateGroup(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let group = groups.first(where: { $0.id == id }) else {
+            return
+        }
+        onTerminateGroup?(group, sender.tag == 1)
     }
 
     @objc private func revealInFinder(_ sender: NSMenuItem) {

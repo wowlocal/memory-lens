@@ -1,12 +1,12 @@
 import Darwin
 import Foundation
 
-enum Pressure: UInt32, Sendable {
+package enum Pressure: UInt32, Sendable {
     case normal = 1
     case elevated = 2
     case critical = 4
 
-    var title: String {
+    package var title: String {
         switch self {
         case .normal: "В норме"
         case .elevated: "Повышенная"
@@ -15,16 +15,16 @@ enum Pressure: UInt32, Sendable {
     }
 }
 
-struct PhysicalMemory: Equatable, Sendable {
-    let total: UInt64
-    let anonymous: UInt64
-    let compressed: UInt64
-    let wired: UInt64
-    let files: UInt64
-    let other: UInt64
-    let free: UInt64
+package struct PhysicalMemory: Equatable, Sendable {
+    package let total: UInt64
+    package let anonymous: UInt64
+    package let compressed: UInt64
+    package let wired: UInt64
+    package let files: UInt64
+    package let other: UInt64
+    package let free: UInt64
 
-    init?(
+    package init?(
         total: UInt64,
         pageSize: UInt64,
         anonymousPages: UInt64,
@@ -49,15 +49,15 @@ struct PhysicalMemory: Equatable, Sendable {
     }
 }
 
-struct SystemMemory: Sendable {
-    let physical: PhysicalMemory
-    let pressure: Pressure?
-    let swapUsed: UInt64?
-    let swapIns: UInt64
-    let swapOuts: UInt64
-    let uptime: TimeInterval
+package struct SystemMemory: Sendable {
+    package let physical: PhysicalMemory
+    package let pressure: Pressure?
+    package let swapUsed: UInt64?
+    package let swapIns: UInt64
+    package let swapOuts: UInt64
+    package let uptime: TimeInterval
 
-    static func read() -> Self? {
+    package static func read() -> Self? {
         var statistics = vm_statistics64_data_t()
         let capacity = MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size
         var count = mach_msg_type_number_t(capacity)
@@ -104,11 +104,11 @@ struct SystemMemory: Sendable {
     }
 }
 
-struct SwapActivity: Sendable {
-    let read: Double
-    let written: Double
+package struct SwapActivity: Sendable {
+    package let read: Double
+    package let written: Double
 
-    init?(previous: SystemMemory, current: SystemMemory) {
+    package init?(previous: SystemMemory, current: SystemMemory) {
         let elapsed = current.uptime - previous.uptime
         guard elapsed > 0, current.swapIns >= previous.swapIns, current.swapOuts >= previous.swapOuts else {
             return nil

@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 /// Soft colour fields behind the glass, so Liquid Glass has something to refract.
 /// Static layers: they only move on resize and recolour when memory pressure changes.

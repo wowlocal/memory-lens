@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -10,6 +11,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController = controller
         controller.showWindow(nil)
         NSApp.activate()
+
+        let launchRequest = AppCommand.Request(arguments: CommandLine.arguments)
+        if !launchRequest.isEmpty { controller.apply(launchRequest) }
+        // `memory-lens open …` drives a running app through this notification.
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(AppCommand.notificationName), object: nil, queue: .main
+        ) { [weak self] notification in
+            let request = AppCommand.Request(userInfo: notification.userInfo)
+            MainActor.assumeIsolated {
+                guard let controller = self?.windowController else { return }
+                controller.apply(request)
+                controller.showWindow(nil)
+                NSApp.activate()
+            }
+        }
         #if DEBUG
         if let window = controller.window { DebugCapture.install(window: window) }
         #endif
@@ -57,6 +73,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Полноэкранный режим", action: #selector(NSWindow.toggleFullScreen(_:)),
                      keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
+
+        let process = submenu(in: main, title: "Процесс")
+        process.addItem(withTitle: "Завершить…", action: #selector(MainWindowController.terminateSelection(_:)),
+                        keyEquivalent: "\u{8}")
+        process.addItem(withTitle: "Завершить принудительно…",
+                        action: #selector(MainWindowController.forceTerminateSelection(_:)),
+                        keyEquivalent: "\u{8}").keyEquivalentModifierMask = [.command, .option]
 
         let window = submenu(in: main, title: "Окно")
         window.addItem(withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

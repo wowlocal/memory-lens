@@ -1,4 +1,5 @@
 import Foundation
+import MemoryLensCore
 
 struct SwapPoint: Sendable {
     let time: TimeInterval

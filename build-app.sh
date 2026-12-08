@@ -9,7 +9,8 @@ if (( jobs < 1 )); then jobs=1; fi
 if (( jobs > 4 )); then jobs=4; fi
 
 # The Xcode toolchain is required: the macOS 26 SDK (Liquid Glass) ships with it.
-taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs"
+taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product MemoryLens
+taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product memory-lens
 binary_dir="$(xcrun swift build -c release --show-bin-path)"
 mkdir -p "$project_dir/dist"
 stage="$(mktemp -d "$project_dir/dist/.memory-lens.XXXXXX")"
@@ -19,6 +20,10 @@ bundle="$stage/Memory Lens.app"
 mkdir -p "$bundle/Contents/MacOS"
 install -m 755 "$binary_dir/MemoryLens" "$bundle/Contents/MacOS/MemoryLens"
 install -m 644 "$project_dir/Info.plist" "$bundle/Contents/Info.plist"
+# The CLI ships inside the app so it can always find (and drive) the app it belongs to.
+mkdir -p "$bundle/Contents/Helpers"
+install -m 755 "$binary_dir/memory-lens" "$bundle/Contents/Helpers/memory-lens"
+codesign --force --sign - "$bundle/Contents/Helpers/memory-lens"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 
@@ -32,4 +37,5 @@ if ! mv -- "$bundle" "$destination"; then
     fi
     exit 1
 fi
+ln -sfn "Memory Lens.app/Contents/Helpers/memory-lens" "$project_dir/dist/memory-lens"
 printf '%s\n' "$destination"

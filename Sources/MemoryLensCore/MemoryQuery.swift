@@ -1,0 +1,266 @@
+import Foundation
+
+/// What groups are ranked by. Shared by the app's toolbar switch and the CLI's `--metric`.
+package enum Metric: Int, CaseIterable, Sendable {
+    case compressed
+    case footprint
+
+    package var id: String { self == .compressed ? "compressed" : "footprint" }
+
+    package init?(id: String) {
+        guard let metric = Self.allCases.first(where: { $0.id == id.lowercased() }) else { return nil }
+        self = metric
+    }
+
+    package var title: String { self == .compressed ? "Сжатые страницы" : "След в памяти" }
+    package var shortTitle: String { self == .compressed ? "Сжатые" : "След" }
+    package var englishTitle: String { self == .compressed ? "Compressed (uncompressed size)" : "Footprint" }
+
+    package var help: String {
+        switch self {
+        case .compressed:
+            "Размер страниц до сжатия, привязанный к процессам. В RAM компрессор занимает меньше."
+        case .footprint:
+            "Показатель macOS для процессов. Уже учитывает сжатые страницы. Сумма по группам может отличаться от физической RAM."
+        }
+    }
+
+    package var englishHelp: String {
+        switch self {
+        case .compressed:
+            "Size of a process's compressed pages before compression. The compressor occupies less physical RAM."
+        case .footprint:
+            "macOS phys_footprint. Already includes compressed pages; the sum over groups can differ from physical RAM."
+        }
+    }
+
+    package func value(_ group: ProcessGroup) -> UInt64? {
+        self == .compressed ? group.compressed : group.footprint
+    }
+
+    package func value(_ process: ProcessMemory) -> UInt64? {
+        self == .compressed ? process.compressed : process.footprint
+    }
+}
+
+/// Process table columns, usable as sort keys.
+package enum ProcessSortKey: String, CaseIterable, Sendable {
+    case name, pid, footprint, compressed
+
+    /// Numeric columns sort largest first by default; text and PID ascending.
+    package var defaultAscending: Bool { self == .name || self == .pid }
+}
+
+/// Physical RAM categories: disjoint, summing to installed RAM.
+package struct RAMCategory: Sendable {
+    package let id: String
+    package let title: String
+    package let englishTitle: String
+    package let explanation: String
+    package let englishExplanation: String
+    package let bytes: @Sendable (PhysicalMemory) -> UInt64
+
+    package static let all: [RAMCategory] = [
+        RAMCategory(id: "anonymous", title: "Несжатые данные", englishTitle: "Uncompressed data",
+                    explanation: "Несжатые страницы приложений и системы, у которых нет исходного файла.",
+                    englishExplanation: "Uncompressed anonymous pages of apps and the system (no backing file).",
+                    bytes: { $0.anonymous }),
+        RAMCategory(id: "compressed", title: "Сжатые данные в RAM", englishTitle: "Compressed data in RAM",
+                    explanation: "Объём RAM, который физически занимает системный компрессор.",
+                    englishExplanation: "Physical RAM occupied by the memory compressor.",
+                    bytes: { $0.compressed }),
+        RAMCategory(id: "wired", title: "Закреплённая", englishTitle: "Wired",
+                    explanation: "Память, которая должна оставаться в RAM. Включает часть памяти ядра и драйверов.",
+                    englishExplanation: "Memory that must stay resident, including part of the kernel and drivers.",
+                    bytes: { $0.wired }),
+        RAMCategory(id: "files", title: "Файлы в RAM", englishTitle: "Files in RAM",
+                    explanation: "Файловые страницы, включая кэш и файлы, отображённые в память. Часть может быть освобождена.",
+                    englishExplanation: "File-backed pages: cache and memory-mapped files. Partly reclaimable.",
+                    bytes: { $0.files }),
+        RAMCategory(id: "other", title: "Прочая", englishTitle: "Other",
+                    explanation: "Остаток физической RAM, не распределённый системными счётчиками по показанным категориям.",
+                    englishExplanation: "Remainder of installed RAM not attributed to the categories above.",
+                    bytes: { $0.other }),
+        RAMCategory(id: "free", title: "Свободная", englishTitle: "Free",
+                    explanation: "Физические страницы, которые сейчас не заняты. Освобождаемые файловые страницы учтены отдельно.",
+                    englishExplanation: "Unused physical pages (reclaimable file pages are counted under files).",
+                    bytes: { $0.free }),
+    ]
+}
+
+extension Pressure {
+    package var id: String {
+        switch self {
+        case .normal: "normal"
+        case .elevated: "elevated"
+        case .critical: "critical"
+        }
+    }
+}
+
+extension ProcessGroup.Kind {
+    package var id: String {
+        switch self {
+        case .app: "app"
+        case .simulator: "simulator"
+        case .androidEmulator: "android-emulator"
+        case .executable: "executable"
+        }
+    }
+
+    /// Bundle or executable path, when there is one.
+    package var path: String? {
+        switch self {
+        case let .app(bundlePath): bundlePath
+        case let .executable(path): path
+        case .simulator, .androidEmulator: nil
+        }
+    }
+}
+
+package enum GroupLookup {
+    case found(ProcessGroup)
+    case ambiguous([ProcessGroup])
+    case notFound
+}
+
+/// Filtering, ranking and lookup rules. The app and the CLI both go through here.
+package enum MemoryQuery {
+    package static func normalized(_ search: String?) -> String {
+        (search ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A process matches by name or by PID digits.
+    package static func matches(_ process: ProcessMemory, _ term: String) -> Bool {
+        process.name.localizedStandardContains(term) || String(process.id).contains(term)
+    }
+
+    /// A group matches by its name or by any of its processes.
+    package static func matches(_ group: ProcessGroup, _ term: String) -> Bool {
+        term.isEmpty || group.name.localizedStandardContains(term) || group.processes.contains { matches($0, term) }
+    }
+
+    /// Groups matching the search, largest first by the metric, then by name.
+    package static func groups(in snapshot: ProcessSnapshot, metric: Metric, search: String? = nil) -> [ProcessGroup] {
+        let term = normalized(search)
+        return snapshot.groups.filter { matches($0, term) }.sorted { lhs, rhs in
+            let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
+            if a != b { return a > b }
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
+    }
+
+    /// Processes of a group shown for a search: all of them when the group name matches,
+    /// otherwise only the matching ones.
+    package static func processes(
+        in group: ProcessGroup, search: String? = nil,
+        sort: ProcessSortKey, ascending: Bool? = nil
+    ) -> [ProcessMemory] {
+        let term = normalized(search)
+        let matchesGroup = term.isEmpty || group.name.localizedStandardContains(term)
+        let rows = matchesGroup ? group.processes : group.processes.filter { matches($0, term) }
+        return sorted(rows, by: sort, ascending: ascending ?? sort.defaultAscending)
+    }
+
+    package static func sorted(_ processes: [ProcessMemory], by key: ProcessSortKey, ascending: Bool) -> [ProcessMemory] {
+        processes.sorted { lhs, rhs in
+            switch key {
+            case .name:
+                let order = lhs.name.localizedStandardCompare(rhs.name)
+                if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
+            case .pid:
+                break
+            case .footprint, .compressed:
+                let a = (key == .footprint ? lhs.footprint : lhs.compressed) ?? 0
+                let b = (key == .footprint ? rhs.footprint : rhs.compressed) ?? 0
+                if a != b { return ascending ? a < b : a > b }
+            }
+            return key == .pid && !ascending ? lhs.id > rhs.id : lhs.id < rhs.id
+        }
+    }
+
+    /// The denominator of a group's share bar: total compressed size, or the largest footprint.
+    package static func scale(snapshot: ProcessSnapshot, ranked: [ProcessGroup], metric: Metric) -> UInt64 {
+        metric == .compressed ? snapshot.compressedTotal : ranked.first.flatMap(metric.value) ?? 0
+    }
+
+    /// Finds a group by id or path, exact name, a PID inside it, or a unique partial name.
+    package static func lookup(_ query: String, in groups: [ProcessGroup]) -> GroupLookup {
+        let term = normalized(query)
+        guard !term.isEmpty else { return .notFound }
+        if let group = groups.first(where: { $0.id == term || $0.kind.path == term }) { return .found(group) }
+        let exact = groups.filter { $0.name.compare(term, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        if exact.count == 1 { return .found(exact[0]) }
+        if let pid = Int32(term), let group = groups.first(where: { $0.processes.contains { $0.id == pid } }) {
+            return .found(group)
+        }
+        if exact.count > 1 { return .ambiguous(exact) }
+        let partial = groups.filter { $0.name.localizedStandardContains(term) }
+        switch partial.count {
+        case 0: return .notFound
+        case 1: return .found(partial[0])
+        default: return .ambiguous(partial)
+        }
+    }
+}
+
+/// How the CLI drives the running app: a distributed notification, or launch arguments.
+package enum AppCommand {
+    package static let bundleIdentifier = "local.macos.memory-lens"
+    package static let notificationName = "local.macos.memory-lens.command"
+
+    package struct Request: Sendable, Equatable {
+        package var metric: Metric?
+        package var search: String?
+        package var group: String?
+        package var refresh = false
+
+        package init(metric: Metric? = nil, search: String? = nil, group: String? = nil, refresh: Bool = false) {
+            self.metric = metric
+            self.search = search
+            self.group = group
+            self.refresh = refresh
+        }
+
+        package var isEmpty: Bool { metric == nil && search == nil && group == nil && !refresh }
+
+        package var userInfo: [String: String] {
+            var info: [String: String] = [:]
+            info["metric"] = metric?.id
+            info["search"] = search
+            info["group"] = group
+            if refresh { info["refresh"] = "1" }
+            return info
+        }
+
+        package init(userInfo: [AnyHashable: Any]?) {
+            let info = userInfo ?? [:]
+            metric = (info["metric"] as? String).flatMap(Metric.init(id:))
+            search = info["search"] as? String
+            group = info["group"] as? String
+            refresh = info["refresh"] != nil
+        }
+
+        package var arguments: [String] {
+            var arguments: [String] = []
+            if let metric { arguments += ["--metric", metric.id] }
+            if let search { arguments += ["--search", search] }
+            if let group { arguments += ["--group", group] }
+            return arguments
+        }
+
+        /// Reads `--metric`, `--search` and `--group` from launch arguments, ignoring anything else.
+        package init(arguments: [String]) {
+            var iterator = arguments.makeIterator()
+            while let argument = iterator.next() {
+                switch argument {
+                case "--metric": metric = iterator.next().flatMap(Metric.init(id:))
+                case "--search": search = iterator.next()
+                case "--group": group = iterator.next()
+                default: break
+                }
+            }
+        }
+    }
+}

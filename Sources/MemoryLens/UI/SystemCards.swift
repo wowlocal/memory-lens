@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 // MARK: - Physical RAM
 
@@ -9,26 +10,15 @@ struct RAMSegment {
     let color: NSColor
     let bytes: (PhysicalMemory) -> UInt64
 
-    static let all: [RAMSegment] = [
-        RAMSegment(title: "Несжатые данные",
-                   explanation: "Несжатые страницы приложений и системы, у которых нет исходного файла.",
-                   color: Palette.anonymous, bytes: \.anonymous),
-        RAMSegment(title: "Сжатые данные в RAM",
-                   explanation: "Объём RAM, который физически занимает системный компрессор.",
-                   color: Palette.compressed, bytes: \.compressed),
-        RAMSegment(title: "Закреплённая",
-                   explanation: "Память, которая должна оставаться в RAM. Включает часть памяти ядра и драйверов.",
-                   color: Palette.wired, bytes: \.wired),
-        RAMSegment(title: "Файлы в RAM",
-                   explanation: "Файловые страницы, включая кэш и файлы, отображённые в память. Часть может быть освобождена.",
-                   color: Palette.files, bytes: \.files),
-        RAMSegment(title: "Прочая",
-                   explanation: "Остаток физической RAM, не распределённый системными счётчиками по показанным категориям.",
-                   color: Palette.other, bytes: \.other),
-        RAMSegment(title: "Свободная",
-                   explanation: "Физические страницы, которые сейчас не заняты. Освобождаемые файловые страницы учтены отдельно.",
-                   color: Palette.free, bytes: \.free),
+    private static let colors: [String: NSColor] = [
+        "anonymous": Palette.anonymous, "compressed": Palette.compressed, "wired": Palette.wired,
+        "files": Palette.files, "other": Palette.other, "free": Palette.free,
     ]
+
+    static let all: [RAMSegment] = RAMCategory.all.map { category in
+        RAMSegment(title: category.title, explanation: category.explanation,
+                   color: colors[category.id] ?? Palette.other, bytes: category.bytes)
+    }
 }
 
 /// Stacked bar drawn with one CALayer per segment; widths animate between samples.

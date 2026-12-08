@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 @MainActor
 final class DetailViewController: NSViewController {

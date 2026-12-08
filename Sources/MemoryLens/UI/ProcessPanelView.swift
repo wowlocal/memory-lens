@@ -1,4 +1,5 @@
 import AppKit
+import MemoryLensCore
 
 /// Single-label table cell with manual layout.
 final class TextCellView: NSTableCellView {
@@ -90,6 +91,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let statusStack: NSStackView
     private let header: NSStackView
 
+    /// Asks to terminate processes; `force` sends SIGKILL.
+    var onTerminate: ((_ processes: [ProcessMemory], _ group: ProcessGroup, _ force: Bool) -> Void)?
+
+    private let terminateButton = NSButton()
     private var group: ProcessGroup?
     private var rows: [ProcessMemory] = []
     private var metric: Metric = .compressed
@@ -112,9 +117,16 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         titles.alignment = .leading
         titles.spacing = 1
         titles.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        header = NSStackView(views: [icon, titles, NSView(), footprintStat, compressedStat])
+        terminateButton.bezelStyle = .glass
+        terminateButton.image = Icons.symbol("xmark.circle", size: 13)
+        terminateButton.imagePosition = .imageLeading
+        terminateButton.title = "Завершить"
+        terminateButton.controlSize = .large
+        terminateButton.toolTip = "Завершить выбранные процессы или всю группу (⌘⌫). С клавишей ⌥ — принудительно."
+        header = NSStackView(views: [icon, titles, NSView(), footprintStat, compressedStat, terminateButton])
         header.spacing = 12
         header.setCustomSpacing(22, after: footprintStat)
+        header.setCustomSpacing(20, after: compressedStat)
         header.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
 
         super.init(frame: frameRect)
@@ -127,6 +139,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         configureTable()
+        terminateButton.target = self
+        terminateButton.action = #selector(terminateClicked(_:))
 
         let footer = NSStackView(views: [footnote, NSView(), timestamp])
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
@@ -163,7 +177,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             tableColumn.title = column.title
             let numeric = column != .name
             tableColumn.headerCell.alignment = numeric ? .right : .left
-            tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: !numeric || column == .pid)
+            let key = ProcessSortKey(rawValue: column.rawValue)!
+            tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
             case .name: tableColumn.minWidth = 160; tableColumn.width = 320; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
@@ -228,11 +243,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         footprintStat.update(group.footprint)
         compressedStat.update(group.compressed)
 
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchesGroup = term.isEmpty || group.name.localizedStandardContains(term)
-        let filtered = matchesGroup ? group.processes : group.processes.filter { Self.matches($0, term) }
+        let (key, ascending) = sortKey
+        let filtered = MemoryQuery.processes(in: group, search: query, sort: key, ascending: ascending)
         let selectedPIDs = Set(tableView.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
-        rows = sorted(filtered)
+        rows = filtered
         tableView.reloadData()
         if !groupChanged, !selectedPIDs.isEmpty {
             let indexes = IndexSet(rows.indices.filter { selectedPIDs.contains(rows[$0].id) })
@@ -268,28 +282,30 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         timestamp.stringValue = ""
     }
 
-    static func matches(_ process: ProcessMemory, _ term: String) -> Bool {
-        process.name.localizedStandardContains(term) || String(process.id).contains(term)
+    private var sortKey: (ProcessSortKey, Bool) {
+        guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
+              let sortKey = ProcessSortKey(rawValue: key) else { return (.compressed, false) }
+        return (sortKey, descriptor.ascending)
     }
 
-    private func sorted(_ processes: [ProcessMemory]) -> [ProcessMemory] {
-        guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
-              let column = Column(rawValue: key) else { return processes }
-        let ascending = descriptor.ascending
-        return processes.sorted { lhs, rhs in
-            switch column {
-            case .name:
-                let order = lhs.name.localizedStandardCompare(rhs.name)
-                if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
-            case .pid:
-                break
-            case .footprint, .compressed:
-                let a = (column == .footprint ? lhs.footprint : lhs.compressed) ?? 0
-                let b = (column == .footprint ? rhs.footprint : rhs.compressed) ?? 0
-                if a != b { return ascending ? a < b : a > b }
-            }
-            return ascending || column != .pid ? lhs.id < rhs.id : lhs.id > rhs.id
-        }
+    // MARK: Termination
+
+    /// Selected rows, or the whole group when nothing is selected.
+    var terminationTargets: (processes: [ProcessMemory], group: ProcessGroup)? {
+        guard let group else { return nil }
+        let selected = selectedProcesses
+        return (selected.isEmpty ? group.processes : selected, group)
+    }
+
+    @objc private func terminateClicked(_ sender: Any?) {
+        let force = NSEvent.modifierFlags.contains(.option)
+        guard let targets = terminationTargets else { return }
+        onTerminate?(targets.processes, targets.group, force)
+    }
+
+    @objc private func terminateSelected(_ sender: NSMenuItem) {
+        guard let group, !selectedProcesses.isEmpty else { return }
+        onTerminate?(selectedProcesses, group, sender.tag == 1)
     }
 
     // MARK: Table
@@ -314,7 +330,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-        rows = sorted(rows)
+        let (key, ascending) = sortKey
+        rows = MemoryQuery.sorted(rows, by: key, ascending: ascending)
         tableView.reloadData()
     }
 
@@ -328,6 +345,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
         menu.addItem(withTitle: "Скопировать", action: #selector(copy(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Скопировать PID", action: #selector(copyPID(_:)), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        let count = selectedProcesses.count
+        let suffix = count > 1 ? " (\(Format.processes(count)))" : ""
+        menu.addItem(withTitle: "Завершить\(suffix)…", action: #selector(terminateSelected(_:)), keyEquivalent: "").target = self
+        let force = menu.addItem(withTitle: "Завершить принудительно\(suffix)…",
+                                 action: #selector(terminateSelected(_:)), keyEquivalent: "")
+        force.target = self
+        force.tag = 1
     }
 
     private var selectedProcesses: [ProcessMemory] {

@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import MemoryLensCore
 
 /// Debug builds only: `MEMORY_LENS_CAPTURE=/path/prefix` writes PNGs of the app's own window,
 /// so the UI can be reviewed without Screen Recording permission.
@@ -16,7 +17,7 @@ enum DebugCapture {
         default: break
         }
         guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
-        for (index, delay) in [6.0, 30.0].enumerated() {
+        for (index, delay) in [8.0, 12.0].enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 capture(window, to: "\(prefix)-\(index).png")
                 if index == 1 { NSApp.terminate(nil) }
@@ -25,6 +26,12 @@ enum DebugCapture {
     }
 
     private static func capture(_ window: NSWindow, to path: String) {
+        // Off-screen render of the view tree: works while the window is covered, without glass.
+        if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let viewsPath = path.replacingOccurrences(of: ".png", with: "-views.png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: viewsPath))
+        }
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
         let create = unsafeBitCast(symbol, to: CreateImage.self)
         // kCGWindowListOptionIncludingWindow = 8, kCGWindowImageBoundsIgnoreFraming = 1
