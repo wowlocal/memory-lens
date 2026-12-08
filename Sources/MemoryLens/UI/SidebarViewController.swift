@@ -129,11 +129,22 @@ final class SidebarHeaderView: NSTableCellView {
     }
 }
 
-private final class SidebarRemainderView: NSTableCellView {
-    static let identifier = NSUserInterfaceItemIdentifier("remainder")
-    let toggle = NSButton(title: "Остальные группы", target: nil, action: nil)
+private extension GroupListSections.Band {
+    var title: String {
+        switch self {
+        case .gigabyteAndUp: "1 ГиБ и больше"
+        case .twoHundredToGigabyte: "От 200 МиБ до 1 ГиБ"
+        case .belowTwoHundred: "До 200 МиБ"
+        case .unavailable: "Нет данных"
+        }
+    }
+}
+
+private final class SidebarSizeSectionView: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("size-section")
+    let toggle = NSButton()
     private let chevron = NSImageView()
-    private let title = NSTextField.label("Остальные группы", size: 13, weight: .medium)
+    private let title = NSTextField.label(size: 13, weight: .medium)
     private let count = NSTextField.label(size: 10, color: .secondaryLabelColor)
     private let amount = NSTextField.label(size: 12, weight: .medium, monospacedDigits: true)
     private let share = NSTextField.label(size: 10, color: .secondaryLabelColor, monospacedDigits: true)
@@ -152,19 +163,23 @@ private final class SidebarRemainderView: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ sections: GroupListSections, total: UInt64, expanded: Bool) {
+    func configure(_ section: GroupListSections.Section, total: UInt64, expanded: Bool) {
+        toggle.tag = section.band.rawValue
         chevron.image = Icons.symbol(expanded ? "chevron.down" : "chevron.right", size: 10, weight: .semibold)
-        count.stringValue = Format.plural(sections.remainder.count, "группа", "группы", "групп")
-        amount.stringValue = Format.bytes(sections.remainderBytes)
-        if let bytes = sections.remainderBytes, total > 0 {
+        title.stringValue = section.band.title
+        let groups = Format.plural(section.groups.count, "группа", "группы", "групп")
+        count.stringValue = "\(groups) · \(Format.processes(section.processCount))"
+        amount.stringValue = Format.bytes(section.bytes)
+        if let bytes = section.bytes, total > 0 {
             share.stringValue = Format.percent(Double(bytes) / Double(total))
         } else {
             share.stringValue = ""
         }
-        let action = expanded ? "Свернуть остальные группы" : "Раскрыть остальные группы"
-        let description = "\(count.stringValue) · \(Format.processes(sections.remainderProcessCount)) · \(amount.stringValue)"
-        toggle.setAccessibilityLabel("\(action) · \(description)")
-        toggle.toolTip = "\(action)\n\(description)"
+        let action = expanded ? "Свернуть" : "Раскрыть"
+        let label = "\(action) · \(section.band.title)"
+        let description = "\(count.stringValue) · \(amount.stringValue)"
+        toggle.setAccessibilityLabel("\(label) · \(description)")
+        toggle.toolTip = "\(label)\n\(description)"
     }
 
     override func layout() {
@@ -188,20 +203,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     var onTerminateGroup: ((ProcessGroup, _ force: Bool) -> Void)?
 
     private enum Row: Equatable {
-        case header, remainder, group(ProcessGroup.ID)
+        case header, section(GroupListSections.Band), group(ProcessGroup.ID)
     }
 
     private let tableView = NSTableView()
     private var groups: [ProcessGroup] = []
     private var groupsByID: [ProcessGroup.ID: ProcessGroup] = [:]
     private var rows: [Row] = []
-    private var sections = GroupListSections(ranked: [], metric: .compressed, compact: true, pinnedID: nil)
+    private var sections: [GroupListSections.Band: GroupListSections.Section] = [:]
     private var metric: Metric = .compressed
     private var scale: UInt64 = 0
     private var metricTotal: UInt64 = 0
     private var headerDetail = ""
     private var isSearching = false
-    private var remainderExpanded = false
+    private var expandedBands: Set<GroupListSections.Band> = [.gigabyteAndUp]
     private var isApplyingUpdate = false
     private var displayedSelectionID: ProcessGroup.ID?
 
@@ -247,15 +262,22 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private func updateRows(revealSelection: Bool, forceReload: Bool = false) {
         let scrollView = tableView.enclosingScrollView
         let origin = scrollView?.contentView.bounds.origin
-        sections = GroupListSections(
-            ranked: groups, metric: metric, compact: !isSearching,
-            pinnedID: remainderExpanded ? nil : displayedSelectionID
-        )
         var newRows: [Row] = groups.isEmpty ? [] : [.header]
-        newRows += sections.leaders.map { .group($0.id) }
-        if !sections.remainder.isEmpty {
-            newRows.append(.remainder)
-            if remainderExpanded { newRows += sections.remainder.map { .group($0.id) } }
+        if isSearching {
+            sections = [:]
+            newRows += groups.map { .group($0.id) }
+        } else {
+            let partition = GroupListSections.partition(groups, metric: metric)
+            sections = Dictionary(uniqueKeysWithValues: partition.map { ($0.band, $0) })
+            for section in partition {
+                newRows.append(.section(section.band))
+                if expandedBands.contains(section.band) {
+                    newRows += section.groups.map { .group($0.id) }
+                } else if let selectedID = displayedSelectionID,
+                          section.groups.contains(where: { $0.id == selectedID }) {
+                    newRows.append(.group(selectedID))
+                }
+            }
         }
         let sameLayout = !forceReload && newRows == rows
         rows = newRows
@@ -284,8 +306,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if !revealSelection, let origin { scrollView?.restoreScrollOrigin(origin) }
     }
 
-    @objc private func toggleRemainder(_ sender: Any?) {
-        remainderExpanded.toggle()
+    @objc private func toggleSection(_ sender: NSButton) {
+        guard let band = GroupListSections.Band(rawValue: sender.tag), sections[band] != nil else { return }
+        if expandedBands.remove(band) == nil { expandedBands.insert(band) }
         updateRows(revealSelection: false)
     }
 
@@ -310,11 +333,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .group:
             view = tableView.makeView(withIdentifier: GroupCellView.identifier, owner: nil) as? GroupCellView
                 ?? GroupCellView()
-        case .remainder:
-            let cell = tableView.makeView(withIdentifier: SidebarRemainderView.identifier, owner: nil) as? SidebarRemainderView
-                ?? SidebarRemainderView()
+        case .section:
+            let cell = tableView.makeView(withIdentifier: SidebarSizeSectionView.identifier, owner: nil) as? SidebarSizeSectionView
+                ?? SidebarSizeSectionView()
             cell.toggle.target = self
-            cell.toggle.action = #selector(toggleRemainder(_:))
+            cell.toggle.action = #selector(toggleSection(_:))
             view = cell
         }
         configure(view, row: row, animated: false)
@@ -330,8 +353,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         } else if let cell = view as? GroupCellView, let group = group(at: row) {
             cell.configure(group: group, metric: metric, scale: scale,
                            showShare: metric == .compressed, animated: animated)
-        } else if let cell = view as? SidebarRemainderView {
-            cell.configure(sections, total: metricTotal, expanded: remainderExpanded)
+        } else if let cell = view as? SidebarSizeSectionView,
+                  case let .section(band) = rows[row], let section = sections[band] {
+            cell.configure(section, total: metricTotal, expanded: expandedBands.contains(band))
         }
     }
 

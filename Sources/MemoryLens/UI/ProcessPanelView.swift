@@ -84,6 +84,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let footprintStat = StatView(title: "След в памяти", color: Palette.anonymous)
     private let compressedStat = StatView(title: "До сжатия", color: Palette.compressed)
     private let breakdown = ProcessBreakdownView()
+    private let chain = ProcessChainView()
+    private let inspector = ProcessInspector()
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
     private let footnote = NSTextField.label(size: 11, color: .secondaryLabelColor)
@@ -95,11 +97,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     /// Asks to terminate processes; `force` sends SIGKILL.
     var onTerminate: ((_ processes: [ProcessMemory], _ group: ProcessGroup, _ force: Bool) -> Void)?
+    var onNavigateToProcess: ((Int32) -> Void)?
 
     private let terminateButton = NSButton()
     private var group: ProcessGroup?
+    private var snapshot: ProcessSnapshot?
     private var rows: [ProcessMemory] = []
     private var metric: Metric = .compressed
+    private var replacingRows = false
 
     override init(frame frameRect: NSRect) {
         spinner.style = .spinning
@@ -143,12 +148,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         configureTable()
         terminateButton.target = self
         terminateButton.action = #selector(terminateClicked(_:))
+        chain.onNavigate = { [weak self] pid in self?.onNavigateToProcess?(pid) }
+        chain.onInspect = { [weak self] pid in self?.inspect(pid) }
 
         let footer = NSStackView(views: [footnote, NSView(), timestamp])
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         footnote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for view in [header, breakdown, scrollView, footer, statusStack] as [NSView] {
+        for view in [header, breakdown, chain, scrollView, footer, statusStack] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -159,7 +166,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             breakdown.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
             breakdown.leadingAnchor.constraint(equalTo: leadingAnchor),
             breakdown.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: breakdown.bottomAnchor, constant: 10),
+            chain.topAnchor.constraint(equalTo: breakdown.bottomAnchor, constant: 10),
+            chain.leadingAnchor.constraint(equalTo: leadingAnchor),
+            chain.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: chain.bottomAnchor, constant: 3),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
             footer.topAnchor.constraint(equalTo: scrollView.bottomAnchor, constant: 8),
@@ -227,11 +237,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, privilegedError: String?) {
         let groupChanged = group.id != self.group?.id
+        if groupChanged { inspector.close() }
         self.group = group
+        self.snapshot = snapshot
         statusStack.isHidden = true
         spinner.stopAnimation(nil)
         header.isHidden = false
         breakdown.isHidden = false
+        chain.isHidden = false
         scrollView.isHidden = false
 
         if groupChanged {
@@ -271,11 +284,14 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func showStatus(_ message: String, loading: Bool) {
+        inspector.close()
         group = nil
+        snapshot = nil
         rows = []
         tableView.reloadData()
         header.isHidden = true
         breakdown.isHidden = true
+        chain.isHidden = true
         scrollView.isHidden = true
         statusStack.isHidden = false
         status.stringValue = message
@@ -292,6 +308,11 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     private func replaceRows(_ updated: [ProcessMemory], preservePosition: Bool) {
+        replacingRows = true
+        defer {
+            replacingRows = false
+            updateChain()
+        }
         let origin = preservePosition ? scrollView.contentView.bounds.origin : .zero
         let selectedPIDs = preservePosition ? Set(selectedProcesses.map(\.id)) : []
         rows = updated
@@ -301,6 +322,25 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             tableView.selectRowIndexes(selection, byExtendingSelection: false)
         }
         scrollView.restoreScrollOrigin(origin)
+    }
+
+    @discardableResult
+    func revealProcess(_ pid: Int32) -> Bool {
+        guard let row = rows.firstIndex(where: { $0.id == pid }) else { return false }
+        tableView.selectRowIndexes([row], byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
+        window?.makeFirstResponder(tableView)
+        return true
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !replacingRows { updateChain() }
+    }
+
+    private func updateChain() {
+        let selection = selectedProcesses
+        let nodes = selection.count == 1 ? snapshot?.processChain(for: selection[0].id) : nil
+        chain.show(nodes ?? [], multipleSelection: selection.count > 1)
     }
 
     // MARK: Termination
@@ -367,6 +407,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
         menu.addItem(withTitle: "Скопировать", action: #selector(copy(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Скопировать PID", action: #selector(copyPID(_:)), keyEquivalent: "").target = self
+        if selectedProcesses.count == 1 {
+            menu.addItem(withTitle: "Сведения о процессе", action: #selector(inspectSelection(_:)),
+                         keyEquivalent: "").target = self
+        }
         menu.addItem(.separator())
         let count = selectedProcesses.count
         let suffix = count > 1 ? " (\(Format.processes(count)))" : ""
@@ -379,6 +423,15 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     private var selectedProcesses: [ProcessMemory] {
         tableView.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0] : nil }
+    }
+
+    private func inspect(_ pid: Int32) {
+        guard let process = rows.first(where: { $0.id == pid }) else { return }
+        inspector.show(process, anchoredTo: chain.inspectionAnchor)
+    }
+
+    @objc private func inspectSelection(_ sender: Any?) {
+        if let process = selectedProcesses.first { inspect(process.id) }
     }
 
     @objc func copy(_ sender: Any?) {

@@ -77,6 +77,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         detail.processPanel.onTerminate = { [weak self] processes, group, force in
             self?.confirmTermination(processes, groupName: group.name, force: force)
         }
+        detail.processPanel.onNavigateToProcess = { [weak self] pid in self?.navigateToProcess(pid) }
         sidebar.onTerminateGroup = { [weak self] group, force in
             self?.confirmTermination(group.processes, groupName: group.name, force: force)
         }
@@ -172,6 +173,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         metricItem?.selectedIndex = metric.rawValue
         detail.processPanel.setMetric(metric)
         rebuildGroups()
+    }
+
+    private func navigateToProcess(_ pid: Int32) {
+        guard let groupID = snapshot?.groupID(containing: pid) else { return }
+        if groupID == selectedGroupID, detail.processPanel.revealProcess(pid) { return }
+        selectedGroupID = groupID
+        query = ""
+        searchItem?.searchField.stringValue = ""
+        rebuildGroups()
+        detail.processPanel.revealProcess(pid)
     }
 
     /// Applies a request from the CLI (`memory-lens open …`) or from launch arguments.

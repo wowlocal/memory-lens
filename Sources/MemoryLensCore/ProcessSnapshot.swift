@@ -53,6 +53,36 @@ package struct ProcessSnapshot: Sendable {
     package let compressedTotal: UInt64
     package let footprintTotal: UInt64
     package let missingCompressedCount: Int
+    private let processLocations: [Int32: ProcessLocation]
+
+    package struct ChainNode: Equatable, Sendable {
+        package let pid: Int32
+        /// A missing name means the parent PID was reported but absent from this sample.
+        package let name: String?
+    }
+
+    private struct ProcessLocation: Sendable {
+        let process: ProcessMemory
+        let groupID: ProcessGroup.ID
+    }
+
+    package func groupID(containing pid: Int32) -> ProcessGroup.ID? {
+        processLocations[pid]?.groupID
+    }
+
+    /// Current parent chain in root-to-child order, using only this snapshot.
+    package func processChain(for pid: Int32) -> [ChainNode] {
+        guard processLocations[pid] != nil else { return [] }
+        var chain: [ChainNode] = []
+        var seen: Set<Int32> = []
+        var next: Int32? = pid
+        while let current = next, seen.insert(current).inserted {
+            let process = processLocations[current]?.process
+            chain.append(ChainNode(pid: current, name: process?.name))
+            next = process?.parentPID
+        }
+        return chain.reversed()
+    }
 
     /// What an executable path says about its group; computed once per path and cached across samples.
     package enum PathClass: Sendable {
@@ -98,6 +128,8 @@ package struct ProcessSnapshot: Sendable {
         }
 
         var members: [GroupIdentity: [ProcessMemory]] = [:]
+        var locations: [Int32: ProcessLocation] = [:]
+        locations.reserveCapacity(records.count)
         var memo: [Int32: GroupIdentity] = [:]
         memo.reserveCapacity(records.count)
         var compressedTotal: UInt64 = 0, footprintTotal: UInt64 = 0
@@ -112,7 +144,9 @@ package struct ProcessSnapshot: Sendable {
                 parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
                 footprint: record.footprint, compressed: record.compressed
             )
-            members[group(for: record, identities: identities, memo: &memo), default: []].append(row)
+            let group = group(for: record, identities: identities, memo: &memo)
+            members[group, default: []].append(row)
+            locations[record.pid] = ProcessLocation(process: row, groupID: group.id)
         }
 
         return Self(
@@ -121,7 +155,8 @@ package struct ProcessSnapshot: Sendable {
             processCount: records.count,
             compressedTotal: compressedTotal,
             footprintTotal: footprintTotal,
-            missingCompressedCount: missing
+            missingCompressedCount: missing,
+            processLocations: locations
         )
     }
 

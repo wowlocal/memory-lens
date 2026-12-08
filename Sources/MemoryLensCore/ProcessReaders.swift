@@ -20,8 +20,7 @@ package enum NativeProcessReader {
             var info = proc_bsdshortinfo()
             let hasInfo = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, infoSize) == infoSize
 
-            let pathLength = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
-            let path = pathLength > 0 ? string(pathBuffer, length: Int(pathLength)) : nil
+            let path = executablePath(for: pid, buffer: &pathBuffer)
             guard hasInfo || path != nil else { continue }
 
             let name: String
@@ -43,6 +42,16 @@ package enum NativeProcessReader {
             ))
         }
         return records
+    }
+
+    package static func executablePath(for pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return executablePath(for: pid, buffer: &buffer)
+    }
+
+    private static func executablePath(for pid: Int32, buffer: inout [CChar]) -> String? {
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return length > 0 ? string(buffer, length: Int(length)) : nil
     }
 
     private static func allPIDs() -> [Int32] {

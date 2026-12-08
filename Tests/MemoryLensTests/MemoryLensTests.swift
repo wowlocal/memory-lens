@@ -88,6 +88,29 @@ private func record(_ pid: Int32, _ parent: Int32, _ path: String?, footprint: U
     #expect(records.count > 50)
     #expect(records.contains { $0.pid == getpid() && $0.compressed != nil && $0.footprint != nil })
     #expect(records.filter { $0.path != nil }.count > records.count / 2)
+
+    let process = try #require(ProcessInspection.read(pid: getpid()))
+    #expect(process.executablePath?.isEmpty == false)
+    #expect(process.startedAt != nil)
+}
+
+@Test func processInspectionExtractsLaunchOptionsWithoutReadingEnvironmentEntries() {
+    let arguments = [
+        "Chrome Helper", "--type=gpu-process", "--user-data-dir=/tmp/browser profile",
+        "--remote-debugging-port=9238", ""
+    ]
+    var argc = Int32(arguments.count)
+    var data = withUnsafeBytes(of: &argc) { Array($0) }
+    data += Array("/Applications/Chrome Helper".utf8) + [0, 0, 0]
+    for argument in arguments + ["--type=renderer", "--remote-debugging-port=42"] {
+        data += Array(argument.utf8) + [0]
+    }
+
+    let options = ProcessInspection.LaunchOptions.parse(data)
+    #expect(options.role == .gpu)
+    #expect(options.browserProfile == "/tmp/browser profile")
+    #expect(options.debuggingPort == 9238)
+    #expect(ProcessInspection.LaunchOptions.parse([0, 1]).role == nil)
 }
 
 private func sampleSnapshot() throws -> ProcessSnapshot {
@@ -151,27 +174,47 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     if case .notFound = MemoryQuery.lookup("nothing", in: groups) {} else { Issue.record("expected no match") }
 }
 
-@Test func compactGroupListKeepsSelectionAndReconcilesItsRemainder() throws {
-    let records = (1...15).map { index in
-        record(Int32(index + 20), 1, "/usr/local/bin/worker-\(index)",
-               footprint: UInt64(index) * mib, compressed: nil)
+@Test func groupSizeBandsReconcileTotalsAtSizeBoundaries() throws {
+    let gib = 1024 * mib
+    let sizes: [UInt64?] = [nil, 0, 200 * mib - 1, 200 * mib, gib - 1, gib, 2 * gib]
+    var records = sizes.enumerated().map { index, size in
+        record(Int32(index + 20), 1, "/usr/local/bin/worker-\(index)", footprint: size, compressed: nil)
     }
+    records.append(record(30, 20, "/usr/local/bin/worker-0", footprint: nil, compressed: 0))
     let snapshot = try ProcessSnapshot.build(records)
-    let groups = MemoryQuery.groups(in: snapshot, metric: .footprint)
-    let selected = try #require(groups.last)
-    let sections = GroupListSections(ranked: groups, metric: .footprint, compact: true, pinnedID: selected.id)
+    let ranked = MemoryQuery.groups(in: snapshot, metric: .footprint)
+    let sections = GroupListSections.partition(ranked, metric: .footprint)
 
-    #expect(sections.leaders.count == 13)
-    #expect(sections.leaders.last?.id == selected.id)
-    #expect(sections.remainder.count == 2)
-    #expect(sections.remainderProcessCount == 2)
-    #expect(sections.remainderBytes == 5 * mib)
-    let leaderBytes = sections.leaders.compactMap(\.footprint).reduce(0, +)
-    #expect(leaderBytes + (sections.remainderBytes ?? 0) == snapshot.footprintTotal)
+    #expect(sections.map(\.band) == [.gigabyteAndUp, .twoHundredToGigabyte, .belowTwoHundred, .unavailable])
+    #expect(sections.map { $0.groups.map(\.footprint) } ==
+            [[2 * gib, gib], [gib - 1, 200 * mib], [200 * mib - 1, 0], [nil]])
+    #expect(sections.last?.bytes == nil)
+    #expect(sections.last?.processCount == 2)
+    #expect(sections.flatMap(\.groups).map(\.id).sorted() == ranked.map(\.id).sorted())
+    #expect(sections.map(\.processCount).reduce(0, +) == snapshot.processCount)
+    #expect(sections.compactMap(\.bytes).reduce(0, +) == snapshot.footprintTotal)
 
-    let search = GroupListSections(ranked: groups, metric: .footprint, compact: false, pinnedID: selected.id)
-    #expect(search.leaders.map(\.id) == groups.map(\.id))
-    #expect(search.remainder.isEmpty)
+    let compressed = GroupListSections.partition(MemoryQuery.groups(in: snapshot, metric: .compressed), metric: .compressed)
+    #expect(compressed.map(\.band) == [.belowTwoHundred, .unavailable])
+    #expect(compressed.first?.bytes == 0)
+}
+
+@Test func processChainCrossesAppGroupsAndStopsAtMissingOrRepeatedParents() throws {
+    let snapshot = try ProcessSnapshot.build([
+        record(10, 1, "/usr/local/bin/launcher", footprint: nil, compressed: nil),
+        record(20, 10, "/Applications/Browser.app/Contents/MacOS/Browser", footprint: nil, compressed: nil),
+        record(30, 20, "/Applications/Browser.app/Contents/Frameworks/Browser Helper", footprint: nil, compressed: nil),
+        record(40, 41, "/usr/local/bin/loop-a", footprint: nil, compressed: nil),
+        record(41, 40, "/usr/local/bin/loop-b", footprint: nil, compressed: nil),
+    ])
+    let chain = snapshot.processChain(for: 30)
+    #expect(chain.map(\.pid) == [1, 10, 20, 30])
+    #expect(chain.map(\.name) == [nil, "launcher", "Browser", "Browser Helper"])
+    #expect(snapshot.groupID(containing: 20) == snapshot.groupID(containing: 30))
+    #expect(snapshot.groupID(containing: 10) != snapshot.groupID(containing: 30))
+    #expect(snapshot.groupID(containing: 1) == nil)
+    #expect(snapshot.processChain(for: 40).map(\.pid) == [41, 40])
+    #expect(snapshot.processChain(for: 99).isEmpty)
 }
 
 @Test func appCommandsRoundTrip() {
