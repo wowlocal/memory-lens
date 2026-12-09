@@ -30,35 +30,6 @@ final class TextCellView: NSTableCellView {
     }
 }
 
-private final class StatView: NSView {
-    let value = NSTextField.label("—", size: 17, weight: .semibold, monospacedDigits: true)
-    private let caption: NSTextField
-
-    init(title: String, color: NSColor) {
-        caption = NSTextField.label(title, size: 11, color: .secondaryLabelColor)
-        super.init(frame: .zero)
-        let swatch = SwatchView(color: color, size: 7, radius: 3.5)
-        let captionRow = NSStackView(views: [swatch, caption])
-        captionRow.spacing = 5
-        let stack = NSStackView(views: [captionRow, value])
-        stack.orientation = .vertical
-        stack.alignment = .trailing
-        stack.spacing = 1
-        pinned(stack)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel(title)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(_ bytes: UInt64?) {
-        value.stringValue = Format.bytes(bytes)
-        setAccessibilityValue(value.stringValue)
-    }
-}
-
 /// The selected group: header, sortable process table and footnotes.
 @MainActor
 final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
@@ -71,7 +42,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             case .pid: "PID"
             case .parent: "Родитель"
             case .footprint: "След в памяти"
-            case .compressed: "До сжатия"
+            case .compressed: "Сжатые страницы"
             }
         }
 
@@ -81,8 +52,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let icon = NSImageView()
     private let name = NSTextField.label(size: 18, weight: .semibold)
     private let subtitle = NSTextField.label(size: 11, color: .secondaryLabelColor)
-    private let footprintStat = StatView(title: "След в памяти", color: Palette.anonymous)
-    private let compressedStat = StatView(title: "До сжатия", color: Palette.compressed)
+    private let footprintStat = NSTextField.label(size: 16, weight: .semibold, monospacedDigits: true)
+    private let compressedStat = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
+    private let peakStat = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let breakdown = ProcessBreakdownView()
     private let chain = ProcessChainView()
     private let inspector = ProcessInspector()
@@ -103,7 +75,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var group: ProcessGroup?
     private var snapshot: ProcessSnapshot?
     private var rows: [ProcessMemory] = []
-    private var metric: Metric = .compressed
+    private var metric: Metric = .footprint
     private var replacingRows = false
 
     override init(frame frameRect: NSRect) {
@@ -130,10 +102,20 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         terminateButton.title = "Завершить"
         terminateButton.controlSize = .large
         terminateButton.toolTip = "Завершить выбранные процессы или всю группу (⌘⌫). С клавишей ⌥ — принудительно."
-        header = NSStackView(views: [icon, titles, NSView(), footprintStat, compressedStat, terminateButton])
-        header.spacing = 12
-        header.setCustomSpacing(22, after: footprintStat)
-        header.setCustomSpacing(20, after: compressedStat)
+        let titleRow = NSStackView(views: [icon, titles, NSView(), terminateButton])
+        titleRow.spacing = 12
+        let memoryRow = NSStackView(views: [footprintStat, compressedStat, peakStat])
+        memoryRow.spacing = 10
+        memoryRow.alignment = .firstBaseline
+        compressedStat.lineBreakMode = .byTruncatingTail
+        compressedStat.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footprintStat.toolTip = Metric.footprint.help
+        compressedStat.toolTip = Metric.compressed.help
+        peakStat.toolTip = "Наибольший след в памяти по замерам с момента открытия Memory Lens."
+        header = NSStackView(views: [titleRow, memoryRow])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 8
         header.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
 
         super.init(frame: frameRect)
@@ -141,6 +123,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 38),
             icon.heightAnchor.constraint(equalToConstant: 38),
+            titleRow.widthAnchor.constraint(equalTo: header.layoutMarginsGuide.widthAnchor),
+            memoryRow.widthAnchor.constraint(lessThanOrEqualTo: header.layoutMarginsGuide.widthAnchor),
         ])
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -212,7 +196,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.sortDescriptors = [NSSortDescriptor(key: Column.compressed.rawValue, ascending: false)]
+        tableView.sortDescriptors = [NSSortDescriptor(key: Column.footprint.rawValue, ascending: false)]
         tableView.setAccessibilityLabel("Процессы группы")
         let menu = NSMenu()
         menu.delegate = self
@@ -235,7 +219,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.sortDescriptors = [NSSortDescriptor(key: key, ascending: false)]
     }
 
-    func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, privilegedError: String?) {
+    func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, footprintPeak: UInt64?,
+              privilegedError: String?) {
         let groupChanged = group.id != self.group?.id
         if groupChanged { inspector.close() }
         self.group = group
@@ -260,8 +245,12 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .executable(nil): break
         }
         subtitle.stringValue = details.joined(separator: " · ")
-        footprintStat.update(group.footprint)
-        compressedStat.update(group.compressed)
+        let currentFootprint = Format.bytes(group.footprint)
+        let peakFootprint = Format.bytes(footprintPeak)
+        footprintStat.stringValue = "Сейчас \(currentFootprint)"
+        compressedStat.stringValue = "·  Сжатые страницы \(Format.bytes(group.compressed)) (исходный размер)"
+        peakStat.stringValue = "·  Пик \(peakFootprint)"
+        peakStat.isHidden = footprintPeak == nil || peakFootprint == currentFootprint
         breakdown.show(group: group, snapshot: snapshot, metric: metric)
 
         let (key, ascending) = sortKey
@@ -303,7 +292,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     private var sortKey: (ProcessSortKey, Bool) {
         guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key,
-              let sortKey = ProcessSortKey(rawValue: key) else { return (.compressed, false) }
+              let sortKey = ProcessSortKey(rawValue: key) else { return (.footprint, false) }
         return (sortKey, descriptor.ascending)
     }
 

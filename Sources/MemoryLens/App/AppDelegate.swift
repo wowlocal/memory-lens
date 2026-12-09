@@ -61,9 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Найти", action: #selector(MainWindowController.focusSearch(_:)), keyEquivalent: "f")
 
         let view = submenu(in: main, title: "Вид")
-        view.addItem(withTitle: Metric.compressed.title,
+        view.addItem(withTitle: "Группы по объёму сжатых страниц",
                      action: #selector(MainWindowController.showCompressed(_:)), keyEquivalent: "1")
-        view.addItem(withTitle: Metric.footprint.title,
+        view.addItem(withTitle: "Группы по следу в памяти",
                      action: #selector(MainWindowController.showFootprint(_:)), keyEquivalent: "2")
         view.addItem(.separator())
         view.addItem(withTitle: "Обновить", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")

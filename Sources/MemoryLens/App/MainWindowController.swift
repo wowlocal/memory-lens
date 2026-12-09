@@ -3,7 +3,6 @@ import MemoryLensCore
 
 private extension NSToolbarItem.Identifier {
     static let pressure = Self("pressure")
-    static let metric = Self("metric")
     static let refresh = Self("refresh")
     static let search = Self("search")
 }
@@ -16,12 +15,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
     private let pressureView = PressureView()
-    private var metricItem: NSToolbarItemGroup?
     private var searchItem: NSSearchToolbarItem?
 
-    private var metric: Metric = .compressed
+    private var metric: Metric = .footprint
     private var query = ""
     private var snapshot: ProcessSnapshot?
+    private var footprintPeaks: [ProcessGroup.ID: UInt64] = [:]
     private var processError: String?
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
@@ -91,6 +90,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             switch result {
             case let .success(snapshot):
                 self.snapshot = snapshot
+                for group in snapshot.groups {
+                    if let footprint = group.footprint {
+                        footprintPeaks[group.id] = max(footprintPeaks[group.id] ?? 0, footprint)
+                    }
+                }
                 processError = nil
             case let .failure(error):
                 processError = error.localizedDescription
@@ -142,7 +146,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
         let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
         let header = metric == .compressed
-            ? "\(Format.bytes(snapshot.compressedTotal)) до сжатия"
+            ? "\(Format.bytes(snapshot.compressedTotal)) сжатых страниц"
             : "всего \(Format.bytes(snapshot.footprintTotal))"
         sidebar.update(
             groups: visibleGroups, metric: metric, scale: scale, header: header,
@@ -162,7 +166,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, snapshot: snapshot, query: query,
+            group: group, snapshot: snapshot, query: query, footprintPeak: footprintPeaks[group.id],
             privilegedError: stale ?? privilegedError
         )
     }
@@ -170,7 +174,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func setMetric(_ metric: Metric) {
         guard metric != self.metric else { return }
         self.metric = metric
-        metricItem?.selectedIndex = metric.rawValue
         detail.processPanel.setMetric(metric)
         rebuildGroups()
     }
@@ -301,10 +304,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         searchItem?.beginSearchInteraction()
     }
 
-    @objc private func metricChanged(_ sender: NSToolbarItemGroup) {
-        setMetric(Metric(rawValue: sender.selectedIndex) ?? .compressed)
-    }
-
     @objc private func searchChanged(_ sender: NSSearchField) {
         guard sender.stringValue != query else { return }
         query = sender.stringValue
@@ -334,7 +333,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .pressure, .metric, .refresh, .search]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .pressure, .refresh, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -350,20 +349,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.label = "Нагрузка"
             item.visibilityPriority = .high
             return item
-        case .metric:
-            let group = NSToolbarItemGroup(
-                itemIdentifier: identifier,
-                titles: Metric.allCases.map(\.shortTitle),
-                selectionMode: .selectOne,
-                labels: Metric.allCases.map(\.title),
-                target: self, action: #selector(metricChanged(_:))
-            )
-            group.label = "Показатель"
-            group.selectedIndex = metric.rawValue
-            group.toolTip = Metric.allCases.map { "\($0.title): \($0.help)" }.joined(separator: "\n\n")
-            for (subitem, metric) in zip(group.subitems, Metric.allCases) { subitem.toolTip = metric.help }
-            metricItem = group
-            return group
         case .refresh:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Обновить")
