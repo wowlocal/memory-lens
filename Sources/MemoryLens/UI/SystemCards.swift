@@ -221,11 +221,13 @@ final class SparklineView: NSView {
     private let writeFill = CAShapeLayer()
     private let baseline = CALayer()
     private var points: [SwapPoint] = []
+    private var uptime: TimeInterval = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
+        layer?.masksToBounds = true
         for line in [readLine, writeLine] {
             line.fillColor = nil
             line.lineWidth = 1.6
@@ -251,8 +253,9 @@ final class SparklineView: NSView {
         baseline.backgroundColor = NSColor.separatorColor.cgColor
     }
 
-    func update(_ points: [SwapPoint]) {
+    func update(_ points: [SwapPoint], uptime: TimeInterval) {
         self.points = points
+        self.uptime = uptime
         rebuild()
     }
 
@@ -265,34 +268,49 @@ final class SparklineView: NSView {
         withLayerTransaction {
             for shape in [readLine, writeLine, writeFill] { shape.frame = bounds }
             baseline.frame = CGRect(x: 0, y: 0.5, width: bounds.width, height: 1)
-            guard let latest = points.last?.time, bounds.width > 0 else {
+            let window = MemoryMonitor.swapHistoryDuration
+            let cutoff = uptime - window
+            let visible = points.drop(while: { $0.time < cutoff })
+            guard !visible.isEmpty, bounds.width > 0 else {
                 readLine.path = nil; writeLine.path = nil; writeFill.path = nil
                 return
             }
-            let window = Double(MemoryMonitor.historyLength) * MemoryMonitor.systemInterval
-            let peak = max(1, points.reduce(0) { max($0, $1.rates.read, $1.rates.written) })
+            let peak = max(1, visible.reduce(0) { max($0, $1.rates.read, $1.rates.written) })
             let inset: CGFloat = 2
             let height = bounds.height - inset * 2
             let width = bounds.width
             func position(_ point: SwapPoint, _ value: Double) -> CGPoint {
                 CGPoint(
-                    x: width * CGFloat(1 - (latest - point.time) / window),
+                    x: width * CGFloat((point.time - cutoff) / window),
                     y: inset + height * CGFloat(value / peak)
                 )
             }
-            let read = CGMutablePath(), write = CGMutablePath()
-            for (index, point) in points.enumerated() {
-                let r = position(point, point.rates.read), w = position(point, point.rates.written)
-                if index == 0 { read.move(to: r); write.move(to: w) } else { read.addLine(to: r); write.addLine(to: w) }
-            }
-            readLine.path = read
-            writeLine.path = write
-            let fill = write.mutableCopy()!
-            if let first = points.first {
-                fill.addLine(to: CGPoint(x: bounds.width, y: 0))
-                fill.addLine(to: CGPoint(x: position(first, 0).x, y: 0))
+            let read = CGMutablePath(), write = CGMutablePath(), fill = CGMutablePath()
+            var previous: SwapPoint?
+            var segmentStartX: CGFloat = 0
+            func closeFill(at point: SwapPoint) {
+                fill.addLine(to: CGPoint(x: position(point, 0).x, y: 0))
+                fill.addLine(to: CGPoint(x: segmentStartX, y: 0))
                 fill.closeSubpath()
             }
+            for point in visible {
+                let r = position(point, point.rates.read), w = position(point, point.rates.written)
+                if previous?.time == point.startTime {
+                    read.addLine(to: r)
+                    write.addLine(to: w)
+                    fill.addLine(to: w)
+                } else {
+                    if let previous { closeFill(at: previous) }
+                    read.move(to: r)
+                    write.move(to: w)
+                    fill.move(to: w)
+                    segmentStartX = w.x
+                }
+                previous = point
+            }
+            if let previous { closeFill(at: previous) }
+            readLine.path = read
+            writeLine.path = write
             writeFill.path = fill
         }
     }
@@ -361,12 +379,12 @@ final class SwapCardView: NSView {
         return stack
     }
 
-    func update(used: UInt64?, history: [SwapPoint]) {
+    func update(used: UInt64?, history: [SwapPoint], uptime: TimeInterval) {
         let text = Format.bytes(used)
         if value.stringValue != text { value.stringValue = text }
-        sparkline.update(history)
+        sparkline.update(history, uptime: uptime)
         placeholder.isHidden = !history.isEmpty
-        let latest = history.last?.rates
+        let latest = history.last.flatMap { uptime - $0.time < MemoryMonitor.systemInterval ? $0.rates : nil }
         readRate.stringValue = latest.map { Format.rate($0.read) } ?? "—"
         writeRate.stringValue = latest.map { Format.rate($0.written) } ?? "—"
         setAccessibilityValue("\(text), чтение \(readRate.stringValue), запись \(writeRate.stringValue) страниц в секунду")

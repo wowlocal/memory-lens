@@ -51,7 +51,7 @@ final class DetailViewController: NSViewController {
         backdrop.pressure = latest?.pressure
         if let latest {
             ramCard.update(latest.physical)
-            swapCard.update(used: latest.swapUsed, history: history)
+            swapCard.update(used: latest.swapUsed, history: history, uptime: latest.uptime)
         }
         ramCard.setStatus(system == nil ? (latest == nil ? .unavailable : .stale) : .live)
     }

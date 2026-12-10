@@ -123,8 +123,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 38),
             icon.heightAnchor.constraint(equalToConstant: 38),
-            titleRow.widthAnchor.constraint(equalTo: header.layoutMarginsGuide.widthAnchor),
-            memoryRow.widthAnchor.constraint(lessThanOrEqualTo: header.layoutMarginsGuide.widthAnchor),
+            titleRow.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -header.edgeInsets.right),
+            memoryRow.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -header.edgeInsets.right),
         ])
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

@@ -5,8 +5,8 @@ import MemoryLensCore
 final class ShareBarView: NSView {
     private let fill = CALayer()
     private(set) var fraction: CGFloat = 0
-    var color: NSColor = Palette.compressed { didSet { needsDisplay = true } }
-    var emphasized = false { didSet { if emphasized != oldValue { needsDisplay = true } } }
+    var color: NSColor = Palette.compressed { didSet { if color != oldValue { updateColors() } } }
+    var emphasized = false { didSet { if emphasized != oldValue { updateColors() } } }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -16,17 +16,25 @@ final class ShareBarView: NSView {
         layer?.masksToBounds = true
         fill.cornerRadius = 1.5
         layer?.addSublayer(fill)
+        updateColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override var wantsUpdateLayer: Bool { true }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
 
-    override func updateLayer() {
+    private func updateColors() {
         let tint = emphasized ? NSColor.white : color
-        layer?.backgroundColor = tint.withAlphaComponent(emphasized ? 0.3 : 0.16).cgColor
-        fill.backgroundColor = tint.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            withLayerTransaction {
+                layer?.backgroundColor = tint.withAlphaComponent(emphasized ? 0.3 : 0.16).cgColor
+                fill.backgroundColor = tint.cgColor
+            }
+        }
     }
 
     func setFraction(_ value: CGFloat, animated: Bool) {

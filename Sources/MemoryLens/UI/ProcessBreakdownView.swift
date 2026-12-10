@@ -23,8 +23,8 @@ private extension ProcessBreakdown.Band {
 
 @MainActor
 final class ProcessBreakdownView: NSView {
-    private let scope = NSSegmentedControl(labels: ["Группа", "Все процессы"], trackingMode: .selectOne,
-                                           target: nil, action: nil)
+    private let groupScope = NSButton(title: "Группа", target: nil, action: nil)
+    private let allProcessesScope = NSButton(title: "Все процессы", target: nil, action: nil)
     private let summary = NSTextField.label(size: 11, color: .secondaryLabelColor, monospacedDigits: true)
     private let bar = ProcessShareBar()
     private let values = ProcessBreakdown.Band.allCases.map { _ in
@@ -36,15 +36,23 @@ final class ProcessBreakdownView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        scope.controlSize = .small
-        scope.selectedSegment = 0
-        scope.target = self
-        scope.action = #selector(update)
-        scope.setAccessibilityLabel("Какие процессы включить в разбивку")
-        scope.setToolTip("Все строки выбранной группы до применения поиска.", forSegment: 0)
-        scope.setToolTip("Все процессы из последнего замера.", forSegment: 1)
+        for button in [groupScope, allProcessesScope] {
+            button.setButtonType(.pushOnPushOff)
+            button.bezelStyle = .glass
+            button.borderShape = .capsule
+            button.controlSize = .small
+            button.target = self
+            button.action = #selector(changeScope(_:))
+        }
+        groupScope.toolTip = "Все строки выбранной группы до применения поиска."
+        allProcessesScope.toolTip = "Все процессы из последнего замера."
+        setScope(includeAllProcesses: false)
 
         let title = NSTextField.label("Вклад процессов по размеру", size: 12, weight: .semibold)
+        let scope = NSStackView(views: [groupScope, allProcessesScope])
+        scope.spacing = 6
+        scope.setAccessibilityRole(.group)
+        scope.setAccessibilityLabel("Какие процессы включить в разбивку")
         let heading = NSStackView(views: [title, NSView(), scope])
         let items = zip(ProcessBreakdown.Band.allCases, values).map { band, value in
             let swatch = SwatchView(color: band.color, size: 7, radius: 2)
@@ -86,11 +94,23 @@ final class ProcessBreakdownView: NSView {
         update()
     }
 
-    @objc private func update() {
+    @objc private func changeScope(_ sender: NSButton) {
+        setScope(includeAllProcesses: sender === allProcessesScope)
+        update()
+    }
+
+    private func setScope(includeAllProcesses: Bool) {
+        groupScope.state = includeAllProcesses ? .off : .on
+        allProcessesScope.state = includeAllProcesses ? .on : .off
+        groupScope.tintProminence = includeAllProcesses ? .none : .secondary
+        allProcessesScope.tintProminence = includeAllProcesses ? .secondary : .none
+    }
+
+    private func update() {
         guard let group, let snapshot else { return }
-        let breakdown = scope.selectedSegment == 0
-            ? ProcessBreakdown(group.processes, metric: metric)
-            : ProcessBreakdown(snapshot.groups.lazy.flatMap(\.processes), metric: metric)
+        let breakdown = allProcessesScope.state == .on
+            ? ProcessBreakdown(snapshot.groups.lazy.flatMap(\.processes), metric: metric)
+            : ProcessBreakdown(group.processes, metric: metric)
         let total = Format.bytes(breakdown.measuredCount > 0 ? breakdown.totalBytes : nil)
         let count = breakdown.missingCount == 0
             ? Format.processes(breakdown.processCount)

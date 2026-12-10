@@ -2,6 +2,8 @@ import Foundation
 import MemoryLensCore
 
 struct SwapPoint: Sendable {
+    /// Rates are measured over the interval from startTime to time.
+    let startTime: TimeInterval
     let time: TimeInterval
     let rates: SwapActivity
 }
@@ -13,7 +15,7 @@ final class MemoryMonitor {
     static let systemInterval: TimeInterval = 2
     static let processInterval: TimeInterval = 3
     static let privilegedInterval: TimeInterval = 20
-    static let historyLength = 60
+    static let swapHistoryDuration: TimeInterval = 120
 
     var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)?
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)?
@@ -64,6 +66,7 @@ final class MemoryMonitor {
     private func stop() {
         timers.forEach { $0.cancel() }
         timers.removeAll()
+        previousSwapSample = nil
     }
 
     private nonisolated func makeTimer(
@@ -85,17 +88,21 @@ final class MemoryMonitor {
             return
         }
         system = sample
-        if let previous = previousSwapSample, sample.uptime - previous.uptime >= 1 {
-            if let rates = SwapActivity(previous: previous, current: sample) {
-                swapHistory.append(SwapPoint(time: sample.uptime, rates: rates))
-                if swapHistory.count > Self.historyLength {
-                    swapHistory.removeFirst(swapHistory.count - Self.historyLength)
+        if let previous = previousSwapSample {
+            let elapsed = sample.uptime - previous.uptime
+            if elapsed >= 1 {
+                // After a stall, start a new interval instead of averaging across the gap.
+                if elapsed <= 3 * Self.systemInterval,
+                   let rates = SwapActivity(previous: previous, current: sample) {
+                    swapHistory.append(SwapPoint(startTime: previous.uptime, time: sample.uptime, rates: rates))
                 }
+                previousSwapSample = sample
             }
-            previousSwapSample = sample
-        } else if previousSwapSample == nil {
+        } else {
             previousSwapSample = sample
         }
+        let cutoff = sample.uptime - Self.swapHistoryDuration
+        swapHistory.removeAll { $0.time < cutoff }
         onSystem?(sample, swapHistory)
     }
 
