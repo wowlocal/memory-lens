@@ -477,7 +477,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(showSection(_:)): menuItem.state = menuItem.tag == section.rawValue ? .on : .off
+        case #selector(showSection(_:)):
+            menuItem.state = menuItem.tag == section.rawValue ? .on : .off
+            if let section = MachineSection(rawValue: menuItem.tag) { menuItem.title = section.title }
         case #selector(goUp(_:)): return section == .disk
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
             return monitor.isLocal && section.listsPrograms && detail.processPanel.terminationTargets != nil

@@ -64,8 +64,8 @@ private let now: TimeInterval = 1_800_000_000
 }
 
 @Test func theFocusWidensOneResource() {
-    #expect(MachineSection.allCases.map { OverviewFocus.cpu.form(of: $0) } == [.brief, .wide, .brief, .brief])
-    #expect(MachineSection.allCases.allSatisfy { OverviewFocus.all.form(of: $0) == .full })
+    #expect(MachineSection.resources.map { OverviewFocus.cpu.form(of: $0) } == [.brief, .wide, .brief, .brief])
+    #expect(MachineSection.resources.allSatisfy { OverviewFocus.all.form(of: $0) == .full })
     #expect(OverviewFocus.allCases.filter(\.showsLoad) == [.cpu, .gpu, .all])
     #expect(OverviewFocus(rawValue: MachineSection.disk.rawValue) == .disk)
 }

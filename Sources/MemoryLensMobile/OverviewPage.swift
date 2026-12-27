@@ -78,7 +78,7 @@ struct OverviewPage: View {
         // The captions of the summary stand in one line.
         HStack(alignment: source.isTotal ? .top : .center, spacing: 18) {
             title().frame(width: nameWidth, alignment: .leading)
-            ForEach(MachineSection.allCases, id: \.self) { section in
+            ForEach(MachineSection.resources, id: \.self) { section in
                 let form = focus.form(of: section)
                 ResourceView(source: source, section: section, form: form, isColumn: true)
                     .frame(width: form == .brief ? 88 : nil)

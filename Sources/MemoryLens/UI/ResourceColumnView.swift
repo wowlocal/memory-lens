@@ -36,7 +36,7 @@ final class ResourceColumnView: NSView {
             let histogram = HistogramView()
             histogram.color = (section.metric ?? .cpu).color
             picture = histogram
-        case .disk:
+        case .disk, .agents:
             let bar = ShareBarView()
             bar.radius = 6
             picture = bar
@@ -97,7 +97,7 @@ final class ResourceColumnView: NSView {
         switch section {
         case .memory: legend.attributedStringValue = reading.memory.map(kinds) ?? NSAttributedString()
         case .cpu, .gpu: legend.show("10 минут назад")
-        case .disk: legend.show("")
+        case .disk, .agents: legend.show("")
         }
     }
 
@@ -178,7 +178,7 @@ final class ResourceColumnsView: NSView {
     }
 
     init(isTotal: Bool) {
-        columns = MachineSection.allCases.map { ResourceColumnView($0, isTotal: isTotal) }
+        columns = MachineSection.resources.map { ResourceColumnView($0, isTotal: isTotal) }
         super.init(frame: .zero)
         columns.forEach(addSubview)
     }

@@ -10,7 +10,7 @@ package enum OverviewFocus: Int, CaseIterable, Sendable {
     /// How much room a resource gets.
     package enum Form: Sendable { case brief, full, wide }
 
-    package var section: MachineSection? { MachineSection(rawValue: rawValue) }
+    package var section: MachineSection? { self == .all ? nil : MachineSection(rawValue: rawValue) }
     package var title: String { section?.title ?? "Всё" }
     /// Whether the load of the last minutes is on screen.
     package var showsLoad: Bool { self == .cpu || self == .gpu || self == .all }

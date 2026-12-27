@@ -4,6 +4,9 @@ import Foundation
 package enum MachineSection: Int, CaseIterable, Sendable {
     case memory, cpu, gpu, disk, agents
 
+    /// Those the overview compares machines by.
+    package static let resources: [MachineSection] = [.memory, .cpu, .gpu, .disk]
+
     package var title: String { ["Память", "CPU", "GPU", "Диски", "Агенты"][rawValue] }
     package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive", "person.2.wave.2"][rawValue] }
     /// Programs are not listed among the disks and the agents: those have the whole window.

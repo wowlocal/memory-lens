@@ -195,12 +195,13 @@ extension FleetWindowController {
 
     /// ⌘1–⌘4 as in the window of a machine, ⌘5 for everything.
     @objc func showSection(_ sender: NSMenuItem) { OverviewFocus(rawValue: sender.tag).map(setFocus) }
-    @objc func showEverything(_ sender: Any?) { setFocus(.all) }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(showSection(_:)): menuItem.state = menuItem.tag == focus.rawValue ? .on : .off
-        case #selector(showEverything(_:)): menuItem.state = focus == .all ? .on : .off
+        case #selector(showSection(_:)):
+            menuItem.state = menuItem.tag == focus.rawValue ? .on : .off
+            // ⌘5 is the agents of one machine, and everything about all of them.
+            if let focus = OverviewFocus(rawValue: menuItem.tag) { menuItem.title = focus == .all ? "Все ресурсы" : focus.title }
         default: break
         }
         return true

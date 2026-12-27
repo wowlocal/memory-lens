@@ -94,12 +94,12 @@ private struct ResourceCards: View {
                 ResourceView(source: source, section: section, form: .wide).id(section).transition(.opacity)
                 let rest = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
                 rest {
-                    ForEach(MachineSection.allCases.filter { $0 != section }, id: \.self) { ResourceView(source: source, section: $0, form: .brief) }
+                    ForEach(MachineSection.resources.filter { $0 != section }, id: \.self) { ResourceView(source: source, section: $0, form: .brief) }
                 }
             } else {
                 let columns = [GridItem](repeating: GridItem(.flexible(), spacing: 18, alignment: .top), count: isLarge ? 1 : 2)
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
-                    ForEach(MachineSection.allCases, id: \.self) { ResourceView(source: source, section: $0, form: .full) }
+                    ForEach(MachineSection.resources, id: \.self) { ResourceView(source: source, section: $0, form: .full) }
                 }
             }
         }

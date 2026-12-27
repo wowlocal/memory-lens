@@ -85,7 +85,7 @@ extension RemoteMachine {
         switch section {
         case .cpu: (live, recorded) = ({ $0.cpu }, { $0.cpu })
         case .gpu: (live, recorded) = ({ $0.gpu }, { $0.gpu })
-        case .memory, .disk: return .empty
+        case .memory, .disk, .agents: return .empty
         }
         // Readings carry the machine's own clock.
         let last = history.last?.time ?? 0, seen = sampledAt?.timeIntervalSince1970 ?? 0, now = now.timeIntervalSince1970

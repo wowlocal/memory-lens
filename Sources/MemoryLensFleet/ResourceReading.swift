@@ -80,6 +80,7 @@ extension RemoteMachine {
         case .disk:
             guard let sample, let total = sample.diskTotal, let free = sample.diskFree, total > 0 else { return ResourceReading(nil) }
             return .disk(used: total - min(free, total), total: total)
+        case .agents: return ResourceReading(nil)
         }
     }
 }
@@ -121,6 +122,7 @@ extension FleetTotals {
             return reading
         case .disk:
             return disk.total > 0 ? .disk(used: disk.used, total: disk.total) : ResourceReading(nil)
+        case .agents: return ResourceReading(nil)
         }
     }
 }
