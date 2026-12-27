@@ -77,7 +77,7 @@ final class GlassSegmentedControl: NSGlassEffectView {
         for segment in segments {
             let isSelected = segment.tag == selected
             segment.attributedTitle = NSAttributedString(string: segment.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: isSelected ? NSColor.labelColor : .secondaryLabelColor,
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.labelColor.withAlphaComponent(isSelected ? 1 : 0.8),
             ])
             segment.setAccessibilityValue(isSelected ? 1 : 0)
         }
