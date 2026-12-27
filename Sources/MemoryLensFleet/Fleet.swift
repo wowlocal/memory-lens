@@ -65,6 +65,12 @@ package final class Fleet {
         // A test machine must never reach the person's real list.
         let environment = ProcessInfo.processInfo.environment
         if environment["MEMORY_LENS_FLEET"] != nil || environment["MEMORY_LENS_PAIR"] != nil { discoversMachines = false }
+        if Self.isDemo {
+            canSave = false
+            discoversMachines = false
+            machines = Self.demoMachines()
+            home = machines.first { $0.name == "home-server" }?.id
+        }
         #endif
     }
 
@@ -75,6 +81,9 @@ package final class Fleet {
     // MARK: Activity
 
     private func resume() {
+        #if DEBUG
+        if Self.isDemo { return }
+        #endif
         updateDemand()
         machines.forEach(start)
         let monitor = NWPathMonitor()
@@ -109,6 +118,9 @@ package final class Fleet {
     }
 
     private func suspend() {
+        #if DEBUG
+        if Self.isDemo { return }
+        #endif
         monitor?.cancel()
         monitor = nil
         search?.cancel()

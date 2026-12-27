@@ -110,6 +110,8 @@ final class LoadCardView: NSView {
                 .sorted { $0.1 > $1.1 }.prefix(History.topCount).map { HistoryPoint.Share(name: $0.0, load: UInt32(clamping: $0.1)) }
         }
         let now = Date().timeIntervalSince1970
+        // Nobody measured here for a while. The agent did.
+        if now - (liveTimes.last ?? 0) > 30 { onNeedHistory?(.live) }
         live.append(HistoryPoint(minute: UInt32(now / 60), cpu: sample.cpu.map { UInt16(clamping: $0) }, gpu: gpu.map { UInt16(clamping: $0 * 10) },
                                  memory: 0, swap: 0, topCPU: top(.cpu), topGPU: top(.gpu)))
         liveTimes.append(now)
@@ -154,14 +156,19 @@ final class LoadCardView: NSView {
     var recordedPeriod: Period? { period == .live ? nil : period }
 
     private func redraw() {
-        let points = period == .live ? live : recorded[period]?.points ?? []
-        let times = period == .live ? liveTimes : points.map { TimeInterval($0.minute) * 60 }
+        let now = Date().timeIntervalSince1970
+        var points = recorded[period]?.points ?? [], times = points.map { TimeInterval($0.minute) * 60 }
+        if period == .live {
+            let missing = recorded[.live].map { LiveHistory.missing(from: $0, live: liveTimes, since: now - period.length) } ?? []
+            let all = (missing + zip(liveTimes, live).map { (time: $0, point: $1) }).sorted { $0.time < $1.time }
+            points = all.map(\.point)
+            times = all.map(\.time)
+        }
         let isGPU = section == .gpu
         let known = points.indices.filter { (isGPU ? points[$0].gpu : points[$0].cpu) != nil }
         shown = known.map { points[$0] }
         shownTimes = known.map { times[$0] }
-        let now = Date().timeIntervalSince1970
-        let step: TimeInterval = [12, 150, 40 * 60][period.rawValue]
+        let step: TimeInterval = [LiveHistory.longestStep, 150, 40 * 60][period.rawValue]
         chart.update(zip(shown, shownTimes).map { point, time in
             let (value, peak) = isGPU ? (point.gpu, point.gpuPeak) : (point.cpu, point.cpuPeak)
             return LoadChartView.Point(time: time, value: Double(value ?? 0) / 1000, peak: period == .month ? peak.map { Double($0) / 1000 } : nil)
@@ -184,8 +191,9 @@ final class LoadCardView: NSView {
             parts += top.map { "\($0.name) \(Format.percent(Double($0.load) / 1000))" }
             note.stringValue = parts.joined(separator: " · ")
         } else if let peak = shown.indices.max(by: { (isGPU ? shown[$0].gpuPeak : shown[$0].cpuPeak) ?? 0 < (isGPU ? shown[$1].gpuPeak : shown[$1].cpuPeak) ?? 0 }) {
-            let values = shown.compactMap { isGPU ? $0.gpu : $0.cpu }
-            let average = UInt16(values.reduce(0) { $0 + Int($1) } / max(1, values.count))
+            let values = shown.map { Double((isGPU ? $0.gpu : $0.cpu) ?? 0) }
+            let average = UInt16(period == .live ? LiveHistory.average(zip(shownTimes, values).map { (time: $0, value: $1) })
+                : values.reduce(0, +) / Double(max(1, values.count)))
             note.stringValue = "В среднем \(percent(average)) · пик \(percent(isGPU ? shown[peak].gpuPeak : shown[peak].cpuPeak)), \(when(peak)) · наведите на график, чтобы увидеть, кто грузил"
         } else {
             note.stringValue = period == .live ? "Измеряем…" : problem ?? "Записи пока нет. Агент добавляет по точке в минуту."

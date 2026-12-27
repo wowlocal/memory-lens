@@ -60,6 +60,11 @@ final class RemoteMonitor: MachineMonitor {
         return isLong ? machine.month : machine.day
     }
 
+    func recentHistory() async -> History {
+        await machine.updateRecent()
+        return machine.recent
+    }
+
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
         machine.browse(path, refresh: refresh, handler: handler)
     }

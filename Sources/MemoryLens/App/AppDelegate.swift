@@ -1,6 +1,7 @@
 import AppKit
 import LensWire
 import MemoryLensCore
+import MemoryLensFleet
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -36,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #if DEBUG
         if let window = controller.window { DebugCapture.install(window: window) }
-        if let coordinator, ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil { DebugCapture.showFleet(coordinator) }
+        if let coordinator, Fleet.isDemo || ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil { DebugCapture.showFleet(coordinator) }
         #endif
     }
 

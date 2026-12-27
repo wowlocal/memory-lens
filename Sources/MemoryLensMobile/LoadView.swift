@@ -16,7 +16,13 @@ struct LoadCard: View {
         case live = "10 минут", day = "Сутки", month = "Месяц"
         var length: TimeInterval { self == .live ? 600 : self == .day ? 86_400 : 30 * 86_400 }
         /// A longer distance between points is a gap in the record.
-        var step: TimeInterval { self == .live ? 12 : self == .day ? 150 : 2400 }
+        var step: TimeInterval { self == .live ? LiveHistory.longestStep : self == .day ? 150 : 2400 }
+    }
+
+    /// Coming back from the background reconnects, and then the chart has a gap to fill.
+    private struct Need: Equatable {
+        let period: Period
+        let isOnline: Bool
     }
 
     private struct Point: Identifiable {
@@ -32,7 +38,13 @@ struct LoadCard: View {
         let raw: [(Date, Double, HistoryPoint?)]
         if period == .live {
             let now = Date.now, end = machine.history.last?.time ?? 0
-            raw = machine.history.compactMap { point in (isGPU ? point.gpu : point.cpu).map { (now.addingTimeInterval(point.time - end), $0, nil) } }
+            let live: [(Date, Double, HistoryPoint?)] = machine.history.compactMap { point in
+                (isGPU ? point.gpu : point.cpu).map { (now.addingTimeInterval(point.time - end), $0, nil) }
+            }
+            // While the app was in the background only the agent measured.
+            let missing = LiveHistory.missing(from: machine.recent, live: live.map(\.0.timeIntervalSince1970), since: now.timeIntervalSince1970 - period.length)
+                .compactMap { item in (isGPU ? item.point.gpu : item.point.cpu).map { (Date(timeIntervalSince1970: item.time), Double($0) / 1000, Optional(item.point)) } }
+            raw = (missing + live).sorted { $0.0 < $1.0 }
         } else {
             let start = UInt32(max(0, Date.now.timeIntervalSince1970 - period.length) / 60)
             raw = (period == .day ? machine.day : machine.month).points.compactMap { point in
@@ -73,7 +85,8 @@ struct LoadCard: View {
             Text(note(points, picked)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
         }
         .padding(.vertical, 6)
-        .task(id: period) {
+        .task(id: Need(period: period, isOnline: machine.isOnline)) {
+            if period == .live, machine.isOnline { await machine.updateRecent() }
             // The record gains a point a minute.
             while !Task.isCancelled, period != .live {
                 await machine.updateHistory(isLong: period == .month)
@@ -97,7 +110,9 @@ struct LoadCard: View {
         func when(_ date: Date) -> String { period == .month ? "\(Format.day(date)), \(Format.clock(date))" : Format.clock(date) }
         guard let picked else {
             let peak = points.max { $0.value < $1.value }!
-            return "В среднем \(Format.percent(points.reduce(0) { $0 + $1.value } / Double(points.count))) · пик \(Format.percent(peak.value)), \(when(peak.date))"
+            let average = period == .live ? LiveHistory.average(points.map { ($0.date.timeIntervalSince1970, $0.value) })
+                : points.reduce(0) { $0 + $1.value } / Double(points.count)
+            return "В среднем \(Format.percent(average)) · пик \(Format.percent(peak.value)), \(when(peak.date))"
         }
         let top = picked.source.map { isGPU ? $0.topGPU : $0.topCPU } ?? []
         return ([when(picked.date), Format.percent(picked.value)] + top.map { "\($0.name) \(Format.percent(Double($0.load) / 1000))" }).joined(separator: " · ")

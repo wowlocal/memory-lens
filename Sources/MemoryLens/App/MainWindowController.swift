@@ -306,7 +306,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         historyLoadedAt = .now
         detail.loadCard.problem = monitor.historyProblem
         Task {
-            let history = await monitor.history(isLong: period == .month)
+            let history = period == .live ? await monitor.recentHistory() : await monitor.history(isLong: period == .month)
             detail.loadCard.update(history, for: period)
         }
     }

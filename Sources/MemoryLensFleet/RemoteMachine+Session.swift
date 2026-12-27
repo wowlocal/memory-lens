@@ -209,9 +209,21 @@ extension RemoteMachine {
         if isLong { month.append(news) } else { day.append(news) }
     }
 
+    /// Fetches the last ten minutes, a point a minute, without the rest of the day.
+    package func updateRecent() async {
+        guard !isOutdated else { return }
+        let start = UInt32(max(0, Date.now.timeIntervalSince1970 / 60 - 11)), last = max(start, recent.points.last?.minute ?? 0)
+        guard case let .history(_, news)? = try? await request({ .history(request: $0, isLong: false, after: last) }), !news.points.isEmpty else { return }
+        recent.points.removeAll { $0.minute < start }
+        recent.append(news)
+    }
+
     /// Asks what a folder holds, or for the volumes when the path is empty. The handler may hear
     /// several times how a scan goes before the answer. A new request cancels the previous one.
     package func browse(_ path: String, limit: UInt32 = 500, refresh: Bool = false, handler: @escaping @MainActor (DiskReply) -> Void) {
+        #if DEBUG
+        if Fleet.isDemo { return handler(demoReply(path)) }
+        #endif
         guard state == .online, let link, !isOutdated else { return handler(.failed) }
         let id = nextRequest
         nextRequest += 1

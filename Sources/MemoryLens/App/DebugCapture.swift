@@ -21,7 +21,7 @@ enum DebugCapture {
         guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
         if environment["MEMORY_LENS_TOUR"] != nil {
             Task {
-                if environment["MEMORY_LENS_FLEET"] == nil, let controller = window.windowController as? MainWindowController {
+                if environment["MEMORY_LENS_FLEET"] == nil, !Fleet.isDemo, let controller = window.windowController as? MainWindowController {
                     await tour(controller, prefix: prefix)
                     NSApp.terminate(nil)
                 }
@@ -75,6 +75,10 @@ enum DebugCapture {
             }
             guard let machine = coordinator.fleet.machines.first(where: { $0.name == environment["MEMORY_LENS_SELECT"] }) else { return }
             coordinator.open(machine)
+            if Fleet.isDemo, let window = NSApp.windows.first(where: { ($0.windowController as? MainWindowController)?.machine === machine }) {
+                window.setFrame(NSRect(x: 60, y: 60, width: 1280, height: 800), display: true)
+                window.makeKeyAndOrderFront(nil)
+            }
             if environment["MEMORY_LENS_TOUR"] != nil,
                let controller = NSApp.windows.lazy.compactMap({ $0.windowController as? MainWindowController }).first(where: { $0.machine === machine }) {
                 await tour(controller, prefix: "\(prefix)-remote")

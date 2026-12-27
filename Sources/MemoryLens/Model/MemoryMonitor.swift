@@ -32,6 +32,8 @@ protocol MachineMonitor: AnyObject {
     func refreshNow()
     func inspect(_ pid: Int32) async -> ProcessInspection?
     func history(isLong: Bool) async -> History
+    /// At least the last ten minutes of the record.
+    func recentHistory() async -> History
     /// Lists a folder, or the volumes for an empty path. A new call cancels the previous one.
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void)
 }
@@ -228,6 +230,8 @@ final class MemoryMonitor: MachineMonitor {
             return isLong ? month : day
         }.value
     }
+
+    func recentHistory() async -> History { await history(isLong: false) }
 
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
         worker?.cancel()

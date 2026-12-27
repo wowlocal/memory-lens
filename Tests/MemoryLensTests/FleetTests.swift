@@ -76,6 +76,8 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         // The agent runs inside this test, which is not a program that can list disks.
         try await eventually("an answer about disks") { !replies.isEmpty }
         await machine.updateHistory(isLong: false)
+        await machine.updateRecent()
+        #expect(machine.recent.points.count == machine.day.points.count)
         #expect(machine.day.minutesPerPoint == 1)
         let details = await machine.inspect(getpid())
         #expect(details?.pid == getpid())
@@ -259,6 +261,18 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     let hosts = [host("a", ["192.168.0.5", "fd7a:115c:a1e0::1", "100.64.0.1"]), host("b", ["100.64.0.2"]), host("c", ["100.64.0.3"]), host("d", ["192.168.0.9"])]
     // Known and removed machines are left out, and so is one that is not on the tailnet.
     #expect(Fleet.candidates(hosts, known: ["b"], ignored: ["c"]) == [.init(address: "100.64.0.1", port: 7717)])
+}
+
+@Test func theAgentsRecordFillsGapsInTheLiveChart() {
+    let record = History(minutesPerPoint: 1, points: (90...100).map { HistoryPoint(minute: $0, cpu: 500, gpu: nil, memory: 0, swap: 0) })
+    // Watched until 94:00, then again from 98:10.
+    let live = Array(stride(from: 5520.0, through: 5640, by: 3)) + Array(stride(from: 5890.0, through: 6000, by: 3))
+    let missing = LiveHistory.missing(from: record, live: live, since: 5430)
+    #expect(missing.map(\.point.minute) == [91, 96, 97, 98])
+    let all = (live + missing.map(\.time)).sorted()
+    #expect(zip(all, all.dropFirst()).allSatisfy { $1 - $0 <= LiveHistory.longestStep })
+    // One minute at 50 % and one at 100 % make 75 %, however many readings each has.
+    #expect(LiveHistory.average([(0, 0.5), (60, 0.5), (60, 1), (90, 1), (120, 1)]) == 0.75)
 }
 
 /// The computer that keeps the list was slow to answer a new iPad, which then started a second list.
