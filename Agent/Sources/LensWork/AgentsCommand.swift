@@ -12,7 +12,7 @@ enum AgentsCommand {
                     who 4123, who ./target (agents that work on the same project)
 
       -j, --json    One JSON object. What is not known is null; "evidence" says how a user was found:
-                    lease, process-tree, environment, command or project
+                    lease, mark, process-tree, environment, command or project
 
     Exit status: 0 done, 1 failed, 2 wrong usage or nothing found.
     """
@@ -169,7 +169,7 @@ enum AgentsCommand {
 
         var text: String {
             let who = kind.isEmpty ? "process \(pid ?? 0)" : CodingAgent.title(of: kind) + (pid.map { " (\($0))" } ?? "")
-            let why = ["lease": "by lease", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command", "project": "works on this project"][evidence] ?? evidence
+            let why = ["lease": "by lease", "mark": "marked for this task", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command", "project": "works on this project"][evidence] ?? evidence
             return "\(who)\(folder.isEmpty ? "" : " in \(folder)"): \(task ?? "task not named") [\(why)]"
         }
     }
@@ -196,6 +196,23 @@ enum AgentsCommand {
         }
     }
 
+    /// Walk up once. A task may have its own subtree, even on a worker with no agent parent.
+    static func users(ofProcess chain: [ProcessKey], in report: WorkReport) -> [User] {
+        for key in chain {
+            if let device = report.devices.first(where: { $0.pid == key.pid }) { return users(of: device.resource, in: report) }
+            if let claim = report.claims.first(where: { $0.state == .held && ($0.processes.contains(key) || ($0.isCommand && $0.owner == key)) }) {
+                return [User(kind: claim.agentKind, pid: claim.agent?.pid ?? claim.owner.pid, folder: claim.folder,
+                             task: claim.task, evidence: claim.isMark ? "mark" : "lease")]
+            }
+            if let index = report.sessions.firstIndex(where: { $0.pid == key.pid || $0.detached.contains(key.pid) }) {
+                let session = report.sessions[index]
+                return [User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index),
+                             evidence: session.detached.contains(key.pid) ? "environment" : "process-tree")]
+            }
+        }
+        return []
+    }
+
     /// For the list of builds of the command `disk`.
     static func builders(_ paths: [String]) -> [String: [DiskCommand.User]] {
         guard !paths.isEmpty else { return [:] }
@@ -212,14 +229,7 @@ enum AgentsCommand {
         var found: [User] = [], waiting: [Claim] = []
         if let pid = Int32(word) {
             guard let entry = Processes.entry(pid) else { throw UsageProblem("no process \(pid)") }
-            if let index = watch.session(of: pid, in: report) {
-                let session = report.sessions[index]
-                let isDetached = Processes.chain(from: pid).contains { session.detached.contains($0.key.pid) }
-                found = [User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index),
-                              evidence: isDetached ? "environment" : "process-tree")]
-            } else if let device = report.devices.first(where: { device in Processes.chain(from: pid).contains { $0.key.pid == device.pid } }) {
-                found = users(of: device.resource, in: report)
-            }
+            found = users(ofProcess: Processes.chain(from: pid).map(\.key), in: report)
             if !isJSON, found.isEmpty { print("\(entry.name) (\(pid)): no coding agent is known to use it") }
         } else if let first = word.first, "/.~".contains(first) {
             guard let resolved = realpath(word, nil) else { throw UsageProblem("no such file or folder: \(word)") }

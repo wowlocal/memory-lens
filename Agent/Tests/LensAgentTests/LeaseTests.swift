@@ -418,11 +418,22 @@ private func facts(_ arguments: [String], program: String? = nil, marks: [String
     #expect(table.claims.filter(\.isMark).map(\.task) == ["one", "three"] && table.claims[0].processes == [process(10)])
     let report = WorkReport(sessions: [.init(kind: "codex", pid: 1)], claims: table.claims)
     #expect(report.task(of: 0) == "Both")
+    let who = AgentsCommand.users(ofProcess: [process(20), process(11), process(12), process(1)], in: report)
+    #expect(who.map(\.task) == ["three"] && who.first?.evidence == "mark")
     // A marked process below another marked one counts once.
     let usage = WorkUsage(report, processes: [(1, 0), (10, 1), (12, 1), (11, 12), (20, 11)].map { .init(pid: $0.0, parent: $0.1, name: "p", memory: 5, cpu: nil) })
     #expect(table.claims.filter(\.isMark).map { usage.claims[$0.id]?.memory } == [5, 15])
     #expect(table.unmark(task: "one", for: agent(1)).count == 1 && table.unmark(task: nil, for: agent(2)).isEmpty)
     #expect(table.unmark(task: nil, for: agent(1)).map(\.task) == ["three"] && table.claims.count == 1)
+}
+
+@Test func exitedProcessesCannotReappearInAMarkWithAReusedPID() {
+    var table = LeaseTable()
+    _ = table.mark([process(10)], ["/work"], task: "project", for: agent(1), duration: 100, now: 1, id: 8)
+    _ = table.mark([process(11)], [], task: "job", for: agent(1), duration: 100, now: 1, id: 9)
+    table.prune(now: 2) { [process(1), ProcessKey(pid: 11, started: 12)].contains($0) }
+    #expect(table.claims.map(\.task) == ["project"])
+    #expect(table.claims.first?.processes.isEmpty == true && table.claims.first?.folders == ["/work"])
 }
 
 // MARK: Wire
@@ -478,6 +489,9 @@ private let sample = WorkReport(
     report.traffic[5] = .init(read: 0, written: 1024)
     let usage = WorkUsage(report, processes: [.init(pid: 11, parent: 10, name: "swiftc", memory: 100, cpu: 0.003, gpu: 0)])
     let json = AgentsCommand.json(report, usage).encoded
+    let who = AgentsCommand.users(ofProcess: [process(11), process(10)], in: report)
+    #expect(who.map(\.task) == ["Compile"] && who.first?.evidence == "lease")
+    #expect(AgentsCommand.users(ofProcess: [ProcessKey(pid: 10, started: 88)], in: report).isEmpty)
     #expect(json.contains(#""cpuCores":0.003"#) && json.contains(#""diskWrittenBytesPerSecond":1024"#))
     #expect(AgentsCommand.text(report, usage).contains("CPU 0.3%, GPU 0%"))
 }

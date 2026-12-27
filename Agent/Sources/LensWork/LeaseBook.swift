@@ -62,11 +62,19 @@ public struct LeaseTable: Sendable {
     /// Forgets claims that ran out or whose owner is gone.
     public mutating func prune(now: UInt64, isAlive: (ProcessKey) -> Bool) {
         var known: [ProcessKey: Bool] = [:]
-        claims.removeAll { claim in
-            if claim.expiresAt <= now { return true }
-            let alive = known[claim.owner] ?? isAlive(claim.owner)
-            known[claim.owner] = alive
-            return !alive
+        func alive(_ key: ProcessKey) -> Bool {
+            if let value = known[key] { return value }
+            let value = isAlive(key)
+            known[key] = value
+            return value
+        }
+        claims = claims.compactMap { claim in
+            guard claim.expiresAt > now, alive(claim.owner) else { return nil }
+            guard claim.isMark else { return claim }
+            // A reused PID must not bring a new process into the task. Keep folder-only marks.
+            var mark = claim
+            mark.processes.removeAll { !alive($0) }
+            return mark.isMark ? mark : nil
         }
     }
 
