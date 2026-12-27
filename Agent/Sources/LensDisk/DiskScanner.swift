@@ -201,7 +201,7 @@ public final class DiskScanner: @unchecked Sendable {
             let isReadable = reader.read(path) { entry in
                 if entry.isDirectory {
                     allocated += entry.allocated
-                    if !entry.isDataless, devices.contains(entry.device & 0xFFFF_FFFF) { found.append((entry.name, entry)) }
+                    if !entry.isDataless, !entry.isMountPoint, devices.contains(entry.device & 0xFFFF_FFFF) { found.append((entry.name, entry)) }
                 } else if entry.links > 1 {
                     linked.append(entry)
                 } else {
@@ -209,10 +209,6 @@ public final class DiskScanner: @unchecked Sendable {
                     files += 1
                 }
             }
-            #if canImport(Darwin)
-            // The data volume is reached through firmlinks already.
-            if path.dropLast().elementsEqual("/System/Volumes".utf8.map { CChar(bitPattern: $0) }) { found = [] }
-            #endif
             if !skipped.isEmpty, !found.isEmpty { skipPrivate(&found, in: path) }
             finish(folder, isReadable: isReadable, allocated: allocated, files: files, found: found, linked: linked)
         }
