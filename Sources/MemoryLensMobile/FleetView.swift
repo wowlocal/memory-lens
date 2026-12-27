@@ -3,22 +3,34 @@ import MemoryLensCore
 import MemoryLensFleet
 import SwiftUI
 
-/// All machines: the totals, then a card for each.
+/// All machines. On a phone, a list of cards. On an iPad, a short list beside the overview or the
+/// chosen machine.
 struct FleetView: View {
     @Environment(AppModel.self) private var model
     @Environment(Fleet.self) private var fleet
     @Environment(\.horizontalSizeClass) private var width
-    @State private var selection: MachineID?
+    @AppStorage(OverviewFocus.key) private var focus = OverviewFocus.all
+    @State private var selection: Place?
     @State private var sheet: Sheet?
+    @State private var sidebar = NavigationSplitViewVisibility.automatic
+
+    /// What the list can open. Only an iPad has room for the overview beside it.
+    enum Place: Hashable { case overview, machine(MachineID) }
 
     enum Sheet: Identifiable {
         case pair, settings
         var id: Self { self }
     }
 
+    private var isCompact: Bool { width == .compact }
+    private var chosen: RemoteMachine? {
+        if case let .machine(id) = selection { fleet.machine(id) } else { nil }
+    }
+    private var showsLoad: Bool { focus.showsLoad && (isCompact || chosen == nil) }
+
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $sidebar) {
             list
                 .navigationTitle("Компьютеры")
                 .toolbar {
@@ -29,28 +41,37 @@ struct FleetView: View {
                         Button("Добавить компьютер", systemImage: "plus") { sheet = .pair }
                     }
                 }
-                .navigationSplitViewColumnWidth(min: 320, ideal: 370, max: 440)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
         } detail: {
             NavigationStack {
-                if let selection, let machine = fleet.machine(selection) {
-                    MachineView(machine: machine).id(selection)
+                if let machine = chosen {
+                    MachineView(machine: machine).id(machine.id)
+                } else if !isCompact, !fleet.machines.isEmpty {
+                    OverviewPage(focus: $focus) { selection = .machine($0) }
                 } else {
                     ContentUnavailableView("Выберите компьютер", systemImage: "desktopcomputer")
                 }
             }
         }
         // On a phone the open machine covers the list, so the others stop sending.
-        .onChange(of: [selection == nil, width == .compact], initial: true) {
-            fleet.showsOverview = selection == nil || width != .compact
+        .onChange(of: [chosen == nil, isCompact], initial: true) {
+            fleet.showsOverview = chosen == nil || !isCompact
         }
-        .onChange(of: selection, initial: true) {
-            fleet.opened = selection.map { [$0: .memory] } ?? [:]
+        .onChange(of: showsLoad, initial: true) { fleet.overviewShowsLoad = showsLoad }
+        .onChange(of: chosen?.id, initial: true) {
+            fleet.opened = chosen.map { [$0.id: .memory] } ?? [:]
+        }
+        // The window of an iPad can become as narrow as a phone and back.
+        .onChange(of: isCompact, initial: true) {
+            if isCompact, selection == .overview { selection = nil }
+            if !isCompact, selection == nil { selection = .overview }
         }
         #if DEBUG
         // Opens a machine by name, for screenshots taken in a simulator.
         .task(id: fleet.machines.count) {
+            if ProcessInfo.processInfo.environment["MEMORY_LENS_SIDEBAR"] == "hidden" { sidebar = .detailOnly }
             guard let name = ProcessInfo.processInfo.environment["MEMORY_LENS_SELECT"] else { return }
-            selection = fleet.machines.first { $0.name == name }?.id
+            selection = fleet.machines.first { $0.name == name }.map { .machine($0.id) }
         }
         #endif
         .sheet(item: $sheet) { sheet in
@@ -73,14 +94,7 @@ struct FleetView: View {
             }
         } else {
             List(selection: $selection) {
-                if fleet.machines.count > 1 {
-                    TotalsView(totals: fleet.totals, online: fleet.machines.filter(\.isOnline).count, count: fleet.machines.count)
-                        .listRowSeparator(.hidden)
-                        .selectionDisabled()
-                }
-                ForEach(fleet.machines) { machine in
-                    MachineRow(machine: machine).tag(machine.id)
-                }
+                if isCompact { cards } else { names }
                 if let error = fleet.storageError {
                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -88,63 +102,34 @@ struct FleetView: View {
             .refreshable { fleet.refresh() }
         }
     }
-}
 
-struct TotalsView: View {
-    let totals: FleetTotals
-    let online: Int
-    let count: Int
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(online == count ? "Память всех компьютеров" : "Память \(online) из \(count) компьютеров")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text(online == 0 ? "—" : Format.bytes(totals.memory.used)).font(.largeTitle.weight(.semibold)).monospacedDigit()
-                Text(online == 0 ? "Ни один компьютер не отвечает" : "занято из \(Format.bytes(totals.memory.total)), без файлового кэша").font(.footnote).foregroundStyle(.secondary)
-            }
-            ProgressView(value: totals.memory.fraction ?? 0).tint(Palette.meter)
-            HStack(spacing: 22) {
-                Stat(title: "Swap", value: totals.swap.machines == 0 ? "—" : Format.bytes(totals.swap.used))
-                Stat(title: "CPU", value: totals.cpu.fraction.percent)
-                Stat(title: "GPU", value: totals.gpu.fraction.percent)
-                Stat(title: "Диски", value: totals.disk.fraction.percent)
-            }
+    @ViewBuilder private var cards: some View {
+        Section {
+            FocusPicker(focus: $focus).listRowBackground(Color.clear).listRowInsets(EdgeInsets()).selectionDisabled()
+        } header: {
+            Text("Подробно")
         }
-        .padding(.vertical, 6)
+        if fleet.machines.count > 1 {
+            TotalsCard(fleet: fleet, focus: focus).listRowSeparator(.hidden).selectionDisabled()
+        }
+        ForEach(fleet.machines) { machine in
+            MachineCard(machine: machine, focus: focus).tag(Place.machine(machine.id))
+        }
     }
-}
 
-struct MachineRow: View {
-    let machine: RemoteMachine
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 10) {
-                Image(systemName: machine.symbol).font(.title3).frame(width: 28).foregroundStyle(Color(.label))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(machine.name).font(.headline).lineLimit(1).foregroundStyle(Color(.label))
-                    StateLabel(machine: machine)
+    /// Beside the overview or a machine, a name and one number are enough.
+    @ViewBuilder private var names: some View {
+        Label("Все вместе", systemImage: "square.grid.2x2").tag(Place.overview)
+        Section {
+            ForEach(fleet.machines) { machine in
+                MachineTitle(machine: machine) {
+                    Text(machine.reading(focus.section ?? .memory).value).font(.subheadline.weight(.semibold)).monospacedDigit()
                 }
-                Spacer(minLength: 8)
-                Text(machine.memoryUse.percent).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color(.label))
+                .tag(Place.machine(machine.id))
             }
-            if let memory = machine.memory {
-                RAMBar(memory: memory.physical, terms: machine.terms)
-                Text(summary(memory)).font(.caption).foregroundStyle(Color(.secondaryLabel)).monospacedDigit()
-            }
+        } header: {
+            Text(focus == .all ? "Память" : focus.title)
         }
-        .padding(.vertical, 6)
-        // The last reading of a machine that went away stays, visibly out of date.
-        .opacity(machine.isOnline || machine.memory == nil ? 1 : 0.5)
-    }
-
-    private func summary(_ memory: SystemMemory) -> String {
-        var parts = ["\(Format.bytes(memory.physical.used)) из \(Format.bytes(memory.physical.total))"]
-        if machine.cpuUse != nil { parts.append("CPU \(machine.cpuUse.percent)") }
-        if machine.gpuUse != nil { parts.append("GPU \(machine.gpuUse.percent)") }
-        if let swap = memory.swapUsed, swap > 0 { parts.append("swap \(Format.bytes(swap))") }
-        return parts.joined(separator: " · ")
     }
 }
 
@@ -156,7 +141,7 @@ struct StateLabel: View {
             Image(systemName: machine.isOnline ? "circle.fill" : "circle")
                 .font(.system(size: 7))
                 .foregroundStyle(machine.isOnline ? Palette.color(machine.memory?.pressure) : Color.secondary)
-            Text(machine.stateText).font(.caption).foregroundStyle(Color(.secondaryLabel))
+            Text(machine.stateText).font(.caption).foregroundStyle(Color(.secondaryLabel)).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 }

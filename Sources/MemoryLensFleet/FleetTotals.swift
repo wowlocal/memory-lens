@@ -19,6 +19,8 @@ package struct FleetTotals: Equatable, Sendable {
     }
 
     package private(set) var memory = Amount()
+    /// What all the RAM together consists of.
+    package private(set) var composition: PhysicalMemory?
     package private(set) var swap = Amount()
     package private(set) var disk = Amount()
     /// Dedicated video memory. Apple GPUs share RAM, which `memory` already counts.
@@ -29,6 +31,9 @@ package struct FleetTotals: Equatable, Sendable {
     package private(set) var gpu = Amount()
 
     package init(_ machines: [(sample: SystemSample, cores: Int)]) {
+        func sum(_ part: (SystemSample) -> UInt64) -> UInt64 { machines.reduce(0) { $0 + part($1.sample) } }
+        composition = PhysicalMemory(total: sum { $0.total }, anonymous: sum { $0.anonymous }, compressed: sum { $0.compressed },
+                                     wired: sum { $0.wired }, files: sum { $0.files }, free: sum { $0.free })
         for (sample, cores) in machines {
             memory.add(used: sample.total - min(sample.total, sample.free + sample.files), total: sample.total)
             swap.add(used: sample.swapUsed, total: sample.swapTotal)

@@ -43,6 +43,9 @@ package final class Fleet {
     package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
     /// Whether all machines are visible, or only the ones opened in detail.
     package var showsOverview = true { didSet { if showsOverview != oldValue { updateDemand() } } }
+    /// Whether the overview draws the load of the last minutes. Machines then tell once about the
+    /// minutes nobody watched. Their streams stay the same.
+    package var overviewShowsLoad = false { didSet { if overviewShowsLoad != oldValue { updateDemand() } } }
     /// Machines open in detail, and the section on screen.
     package var opened: [MachineID: MachineSection] = [:] { didSet { if opened != oldValue { updateDemand() } } }
 
@@ -160,6 +163,7 @@ package final class Fleet {
 
     private func updateDemand() {
         for machine in machines {
+            machine.fillsGaps = showsOverview && overviewShowsLoad
             if let section = opened[machine.id] {
                 machine.demand = .opened(section)
             } else {

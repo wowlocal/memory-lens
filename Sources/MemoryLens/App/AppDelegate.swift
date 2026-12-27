@@ -99,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             view.addItem(withTitle: section.title, action: #selector(MainWindowController.showSection(_:)),
                          keyEquivalent: String(section.rawValue + 1)).tag = section.rawValue
         }
+        view.addItem(withTitle: "Все ресурсы", action: #selector(FleetWindowController.showEverything(_:)), keyEquivalent: "5")
         view.addItem(.separator())
         view.addItem(withTitle: "Папка выше", action: #selector(MainWindowController.goUp(_:)), keyEquivalent: "\u{F700}")
         view.addItem(.separator())

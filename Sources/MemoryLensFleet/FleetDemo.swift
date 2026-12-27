@@ -8,7 +8,31 @@ import MemoryLensCore
 extension Fleet {
     package static var isDemo: Bool { ProcessInfo.processInfo.environment["MEMORY_LENS_DEMO"] != nil }
 
+    /// `MEMORY_LENS_DEMO=one` and `many` show how the overview copes with few and many machines.
     static func demoMachines() -> [RemoteMachine] {
+        let kind = ProcessInfo.processInfo.environment["MEMORY_LENS_DEMO"]
+        let usual = usualMachines()
+        return kind == "one" ? [usual[0]] : kind == "many" ? usual + otherMachines() : usual
+    }
+
+    private static func otherMachines() -> [RemoteMachine] {
+        let away = RemoteMachine.demo(8, "Old MacBook Pro", .macOS, "macOS 13.7", "Intel Core i7", cores: 8, memory: 16, use: 0.61, cpu: 0.22, gpu: 0.12, disk: (500, 31), swap: 2.1, programs: mac)
+        let stranger = RemoteMachine.demo(9, "pi", .linux, "Debian 13", "Cortex-A76", cores: 4, memory: 8, use: 0.3, cpu: 0.05, gpu: nil, disk: (64, 40), swap: 0, programs: linux)
+        for (machine, error) in [(away, LinkError.timedOut), (stranger, .rejected(.notPaired))] {
+            machine.worker?.cancel()
+            machine.state = .offline(error)
+        }
+        (stranger.info, stranger.sample, stranger.memory, stranger.history, stranger.snapshot) = (nil, nil, nil, [], nil)
+        return [
+            .demo(5, "render-box-with-a-long-name", .linux, "Arch Linux", "AMD Ryzen 9", cores: 32, memory: 64, use: 0.38, cpu: 0.21, gpu: 0.74, disk: (2000, 96), swap: 0, programs: linux),
+            .demo(6, "Mac mini", .macOS, "macOS 27.2", "Apple M4", cores: 10, memory: 24, use: 0.85, cpu: 0.29, gpu: 0.7, disk: (500, 170), swap: 2, programs: mac),
+            .demo(7, "nas", .linux, "Debian 13", "Intel N100", cores: 4, memory: 16, use: 0.24, cpu: 0.02, gpu: nil, disk: (16000, 3100), swap: 0, programs: linux),
+            away, stranger,
+            .demo(10, "Work MacBook Pro", .macOS, "macOS 27.2", "Apple M4 Pro", cores: 14, memory: 48, use: 0.74, cpu: 0.28, gpu: 0.18, disk: (1000, 310), swap: 16.4, programs: mac),
+        ]
+    }
+
+    private static func usualMachines() -> [RemoteMachine] {
         [
             .demo(1, "Mac Studio", .macOS, "macOS 27.2", "Apple M4 Max", cores: 16, memory: 64, use: 0.71, cpu: 0.34, gpu: 0.46, disk: (2000, 612), swap: 1.2, programs: mac),
             .demo(2, "MacBook Air", .macOS, "macOS 27.2", "Apple M4", cores: 10, memory: 24, use: 0.83, cpu: 0.18, gpu: 0.09, disk: (500, 58), swap: 3.4, programs: Array(mac.dropFirst(2))),

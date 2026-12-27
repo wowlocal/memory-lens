@@ -111,6 +111,7 @@ extension RemoteMachine {
         address = link.address
         change(to: .online)
         subscribe()
+        fillGap()
         onEvent(self, .welcomed(info))
     }
 
