@@ -31,6 +31,13 @@ final class GlassSegmentedControl: NSGlassEffectView {
         }
     }
 
+    /// `withAlphaComponent` alone would keep the color of the appearance it was called in.
+    private static let dimmed = NSColor(name: nil) { appearance in
+        var color = NSColor.labelColor
+        appearance.performAsCurrentDrawingAppearance { color = NSColor.labelColor.withAlphaComponent(0.8) }
+        return color
+    }
+
     private let row = NSStackView()
     private let pill = Pill()
     private var segments: [Segment] = []
@@ -77,7 +84,7 @@ final class GlassSegmentedControl: NSGlassEffectView {
         for segment in segments {
             let isSelected = segment.tag == selected
             segment.attributedTitle = NSAttributedString(string: segment.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.labelColor.withAlphaComponent(isSelected ? 1 : 0.8),
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: isSelected ? NSColor.labelColor : Self.dimmed,
             ])
             segment.setAccessibilityValue(isSelected ? 1 : 0)
         }
