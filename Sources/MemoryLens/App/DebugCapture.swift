@@ -94,6 +94,10 @@ enum DebugCapture {
             guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
             if let window = NSApp.windows.first(where: { $0.windowController is FleetWindowController }) {
                 capture(window, to: "\(prefix)-fleet.png")
+                if environment["MEMORY_LENS_FOCUS"] != nil {
+                    await focusTour(window, prefix: prefix)
+                    return NSApp.terminate(nil)
+                }
             }
             guard let machine = coordinator.fleet.machines.first(where: { $0.name == environment["MEMORY_LENS_SELECT"] }) else { return }
             coordinator.open(machine)
@@ -113,13 +117,13 @@ enum DebugCapture {
         }
     }
 
-    private static func cpuSeconds() -> Double {
+    static func cpuSeconds() -> Double {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         return [usage.ru_utime, usage.ru_stime].reduce(0) { $0 + Double($1.tv_sec) + Double($1.tv_usec) / 1e6 }
     }
 
-    private static func capture(_ window: NSWindow, to path: String) {
+    static func capture(_ window: NSWindow, to path: String) {
         // Off-screen render of the view tree: works while the window is covered, without glass.
         if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: rep)

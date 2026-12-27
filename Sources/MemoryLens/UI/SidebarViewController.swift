@@ -6,6 +6,12 @@ final class ShareBarView: NSView {
     private let fill = CALayer()
     private(set) var fraction: CGFloat = 0
     var color: NSColor = Palette.compressed { didSet { if color != oldValue { updateColors() } } }
+    var radius: CGFloat = 1.5 {
+        didSet {
+            layer?.cornerRadius = radius
+            fill.cornerRadius = radius
+        }
+    }
     var emphasized = false { didSet { if emphasized != oldValue { updateColors() } } }
 
     override init(frame frameRect: NSRect) {

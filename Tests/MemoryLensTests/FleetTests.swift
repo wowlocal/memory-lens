@@ -65,6 +65,13 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         try await eventually("overview") { machine.memory != nil }
         #expect(machine.snapshot == nil)  // nobody asked for processes yet
         #expect(fleet.totals.memory.total == machine.memory?.physical.total)
+        // Bars ask for the record once and leave the stream alone.
+        let demand = machine.demand
+        fleet.overviewShowsLoad = true
+        #expect(machine.fillsGaps && machine.demand == demand)
+        fleet.showsOverview = false
+        #expect(!machine.fillsGaps)
+        fleet.showsOverview = true
 
         fleet.opened = [machine.id: .memory]
         try await eventually("processes") { machine.snapshot != nil }

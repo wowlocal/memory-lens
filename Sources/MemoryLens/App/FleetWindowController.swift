@@ -13,11 +13,15 @@ private extension NSToolbarItem.Identifier {
 /// "Компьютеры": the totals and a row for each machine. A click opens the machine.
 @MainActor
 final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
-    NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
+    NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     private unowned let coordinator: FleetCoordinator
     private var fleet: Fleet { coordinator.fleet }
     private let totals = FleetTotalsView()
-    private let tableView = NSTableView()
+    private let focusControl = GlassSegmentedControl(labels: OverviewFocus.allCases.map(\.title))
+    private var focus = (UserDefaults.standard.object(forKey: OverviewFocus.key) as? Int).flatMap(OverviewFocus.init) ?? .all
+    private let tableView = MachineTableView()
+    /// Everything that makes no sense without machines.
+    private var whenFilled: [NSView] = []
     private let empty = NSStackView()
     private var rows: [MachineID] = []
     private var isUpdateScheduled = false
@@ -26,14 +30,14 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
     init(coordinator: FleetCoordinator) {
         self.coordinator = coordinator
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 520),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 620),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Компьютеры"
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
-        window.minSize = NSSize(width: 760, height: 360)
+        window.minSize = NSSize(width: 840, height: 400)
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -53,10 +57,14 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     private func makeContent() -> NSView {
         tableView.addTableColumn(NSTableColumn(identifier: MachineCellView.identifier))
         tableView.headerView = nil
-        tableView.style = .inset
-        tableView.rowHeight = MachineCellView.height
+        // The cells keep their own margins, the same as in the summary above.
+        tableView.style = .plain
+        tableView.intercellSpacing = .zero
+        tableView.rowHeight = MachineCellView.height(for: focus)
         tableView.backgroundColor = .clear
-        tableView.selectionHighlightStyle = .none
+        tableView.onOpen = { [weak self] row in
+            if let self, let machine = machine(at: row) { coordinator.open(machine) }
+        }
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -87,16 +95,30 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         empty.orientation = .vertical
         empty.spacing = 14
 
-        let totalsGlass = GlassCard(content: totals)
-        let listGlass = GlassCard(content: scroll, padding: NSEdgeInsets(top: 8, left: 4, bottom: 8, right: 4))
+        let focusLabel = NSTextField.label("Подробно:", size: 13, color: .secondaryLabelColor)
+        focusControl.selected = focus.rawValue
+        focusControl.setAccessibilityLabel("Что показать подробно")
+        focusControl.onChange = { [weak self] in OverviewFocus(rawValue: $0).map { self?.setFocus($0) } }
+        totals.focus = focus
+        fleet.overviewShowsLoad = focus.showsLoad
+
+        let none = NSEdgeInsetsZero
+        let totalsGlass = GlassCard(content: totals, padding: none)
+        let listGlass = GlassCard(content: scroll, padding: NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0))
+        whenFilled = [focusLabel, focusControl, totalsGlass]
         let backdrop = AmbientBackgroundView()
-        for view in [totalsGlass, listGlass, empty] as [NSView] {
+        for view in [focusLabel, focusControl, totalsGlass, listGlass, empty] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             backdrop.addSubview(view)
         }
         let safe = backdrop.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            totalsGlass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10),
+            focusControl.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            focusLabel.leadingAnchor.constraint(equalTo: totalsGlass.leadingAnchor, constant: 20),
+            focusLabel.centerYAnchor.constraint(equalTo: focusControl.centerYAnchor),
+            focusControl.leadingAnchor.constraint(equalTo: focusLabel.trailingAnchor, constant: 10),
+            totalsGlass.topAnchor.constraint(equalTo: focusControl.bottomAnchor, constant: 12),
+            totalsGlass.heightAnchor.constraint(equalToConstant: FleetTotalsView.height),
             totalsGlass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
             totalsGlass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
             listGlass.topAnchor.constraint(equalTo: totalsGlass.bottomAnchor, constant: 14),
@@ -133,18 +155,25 @@ extension FleetWindowController {
 
     private func update() {
         let machines = fleet.machines
-        totals.update(fleet.totals, online: machines.filter(\.isOnline).count, count: machines.count)
+        totals.update(fleet)
         empty.isHidden = !machines.isEmpty
+        whenFilled.forEach { $0.isHidden = machines.isEmpty }
         window?.subtitle = fleet.storageError ?? Format.plural(machines.count, "компьютер", "компьютера", "компьютеров")
-        let ids = machines.map(\.id)
-        if ids != rows {
-            rows = ids
-            tableView.reloadData()
+        rows = machines.map(\.id)
+        // Any row can show any machine, so a new or renamed one does not rebuild the list.
+        var shown = IndexSet()
+        tableView.refreshRows { row in
+            guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView else { return }
+            shown.insert(row)
+            cell.focus = focus
+            cell.configure(machines[row], isHome: machines[row].id == fleet.home)
         }
-        // Reads every machine, visible or not, so that a change in any of them is noticed.
-        for (row, machine) in machines.enumerated() {
+        // Reads the others too, so that a change in any of them is noticed.
+        for (row, machine) in machines.enumerated() where !shown.contains(row) {
             let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView
-            (cell ?? probe).configure(machine, isHome: machine.id == fleet.home)
+            let view = cell ?? probe
+            view.focus = focus
+            view.configure(machine, isHome: machine.id == fleet.home)
         }
     }
 
@@ -152,11 +181,61 @@ extension FleetWindowController {
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: MachineCellView.identifier, owner: nil) as? MachineCellView ?? MachineCellView()
+        cell.focus = focus
         if let machine = machine(at: row) { cell.configure(machine, isHome: machine.id == fleet.home) }
         return cell
     }
 
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { MachineCellView.height(for: focus) }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { MachineRowView() }
+
     private func machine(at row: Int) -> RemoteMachine? { rows.indices.contains(row) ? fleet.machine(rows[row]) : nil }
+
+    // MARK: Focus
+
+    /// ⌘1–⌘4 as in the window of a machine, ⌘5 for everything.
+    @objc func showSection(_ sender: NSMenuItem) { OverviewFocus(rawValue: sender.tag).map(setFocus) }
+    @objc func showEverything(_ sender: Any?) { setFocus(.all) }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(showSection(_:)): menuItem.state = menuItem.tag == focus.rawValue ? .on : .off
+        case #selector(showEverything(_:)): menuItem.state = focus == .all ? .on : .off
+        default: break
+        }
+        return true
+    }
+
+    func setFocus(_ focus: OverviewFocus) {
+        guard focus != self.focus else { return }
+        self.focus = focus
+        UserDefaults.standard.set(focus.rawValue, forKey: OverviewFocus.key)
+        focusControl.selected = focus.rawValue
+        totals.focus = focus
+        fleet.overviewShowsLoad = focus.showsLoad
+        // Fills the new pictures before they widen, and follows what they are made of.
+        track()
+        let everyRow = IndexSet(integersIn: 0..<tableView.numberOfRows)
+        NSAnimationContext.runAnimationGroup { context in
+            let isStill = window?.isVisible != true || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            context.duration = isStill ? 0 : 0.28
+            context.allowsImplicitAnimation = !isStill
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            tableView.noteHeightOfRows(withIndexesChanged: everyRow)
+            totals.layoutSubtreeIfNeeded()
+            tableView.enumerateAvailableRowViews { view, _ in view.layoutSubtreeIfNeeded() }
+        }
+    }
+
+    #if DEBUG
+    func selectForCapture() {
+        window?.makeFirstResponder(tableView)
+        tableView.selectRowIndexes([rows.count - 1], byExtendingSelection: false)
+        tableView.scrollRowToVisible(rows.count - 1)
+        // A window in the background does not mark the row.
+        tableView.rowView(atRow: rows.count - 1, makeIfNecessary: true)?.isEmphasized = true
+    }
+    #endif
 
     // MARK: Window
 

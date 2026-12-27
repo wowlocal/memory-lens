@@ -110,6 +110,7 @@ extension RemoteMachine {
         address = link.address
         change(to: .online)
         subscribe()
+        fillGap()
         if browsing != nil { sendBrowsing() }
         onEvent(self, .welcomed(info))
     }

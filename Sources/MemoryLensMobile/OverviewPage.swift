@@ -1,0 +1,90 @@
+#if os(iOS)
+import MemoryLensCore
+import MemoryLensFleet
+import SwiftUI
+
+/// The overview on an iPad: a table when it fits, otherwise the cards of the phone.
+struct OverviewPage: View {
+    @Binding var focus: OverviewFocus
+    let open: (MachineID) -> Void
+    @Environment(Fleet.self) private var fleet
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @State private var width: CGFloat = 0
+
+    /// Leaves room for a picture in the wide column, on an 11-inch iPad held upright too.
+    private static let tableWidth: CGFloat = 820
+    private var isTable: Bool { width >= Self.tableWidth && !textSize.isAccessibilitySize }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Text("Подробно:").font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
+                    FocusPicker(focus: $focus).frame(maxWidth: 460)
+                }
+                if fleet.machines.count > 1 || isTable {
+                    Card {
+                        if isTable {
+                            row(.all(fleet, fleet.totals)) { TotalsTitle(fleet: fleet) }
+                        } else {
+                            TotalsCard(fleet: fleet, focus: focus)
+                        }
+                    }
+                }
+                if isTable {
+                    Card {
+                        ForEach(fleet.machines) { machine in
+                            if machine.id != fleet.machines.first?.id { Divider() }
+                            button(machine) { tableRow(machine) }
+                        }
+                    }
+                } else {
+                    ForEach(fleet.machines) { machine in
+                        button(machine) { Card { MachineCard(machine: machine, focus: focus) } }
+                    }
+                }
+            }
+            .padding(.horizontal, 20).padding(.bottom, 20)
+            .animation(isStill ? nil : .smooth(duration: 0.3), value: focus)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Color(.systemGroupedBackground))
+        .refreshable { fleet.refresh() }
+        .navigationTitle("Все вместе")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func button(_ machine: RemoteMachine, @ViewBuilder label: () -> some View) -> some View {
+        Button { open(machine.id) } label: { label().contentShape(.rect) }.buttonStyle(.plain).hoverEffect(.highlight)
+    }
+
+    @ViewBuilder private func tableRow(_ machine: RemoteMachine) -> some View {
+        if machine.sample != nil {
+            row(.machine(machine)) { MachineTitle(machine: machine) {} }.opacity(machine.isOnline ? 1 : 0.5)
+        } else {
+            HStack(spacing: 18) {
+                MachineTitle(machine: machine) {}.frame(width: nameWidth)
+                Text(machine.problem ?? "Ждём первый замер…").font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var nameWidth: CGFloat { min(230, width * 0.24) }
+
+    /// The same columns in the summary and in every machine.
+    private func row(_ source: ResourceSource, @ViewBuilder title: () -> some View) -> some View {
+        // The captions of the summary stand in one line.
+        HStack(alignment: source.isTotal ? .top : .center, spacing: 18) {
+            title().frame(width: nameWidth, alignment: .leading)
+            ForEach(MachineSection.allCases, id: \.self) { section in
+                let form = focus.form(of: section)
+                ResourceView(source: source, section: section, form: form, isColumn: true)
+                    .frame(width: form == .brief ? 88 : nil)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+#endif
