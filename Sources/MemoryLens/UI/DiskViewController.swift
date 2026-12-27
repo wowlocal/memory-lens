@@ -293,6 +293,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         map.show(folder, kinds: kinds)
         showLegend()
         table.reloadData()
+        // The list was hidden while the window took its size, so its columns may not fit yet.
+        view.layoutSubtreeIfNeeded()
+        table.sizeToFit()
         table.scrollRowToVisible(0)
         trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
         warning.isHidden = true
