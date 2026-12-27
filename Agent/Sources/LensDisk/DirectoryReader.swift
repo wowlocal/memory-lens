@@ -13,6 +13,9 @@ struct DiskEntry {
     var links: UInt32
     /// Contents live in the cloud. Opening such a folder would download it.
     var isDataless = false
+    /// Another volume starts here, or would be mounted by opening the folder. It may be a network
+    /// disk that no longer answers.
+    var isMountPoint = false
 }
 
 /// Lists a directory with sizes, using the fewest system calls each system allows. One reader
@@ -35,6 +38,8 @@ final class DirectoryReader {
         list.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_NAME) | attrgroup_t(ATTR_CMN_ERROR)
             | attrgroup_t(ATTR_CMN_DEVID) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_MODTIME)
             | attrgroup_t(ATTR_CMN_FLAGS) | attrgroup_t(ATTR_CMN_FILEID)
+        // The device of a mount point is that of the folder it covers, so ask for the mount itself.
+        list.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         list.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
         while true {
             let count = getattrlistbulk(descriptor, &list, buffer, capacity, UInt64(FSOPT_NOFOLLOW))
@@ -77,6 +82,9 @@ final class DirectoryReader {
         if has(ATTR_CMN_MODTIME), let value = take(timespec.self) { result.modified = Int64(value.tv_sec) }
         if has(ATTR_CMN_FLAGS), let value = take(UInt32.self) { result.isDataless = value & UInt32(SF_DATALESS) != 0 }
         if has(ATTR_CMN_FILEID), let value = take(UInt64.self) { result.inode = value }
+        if returned.dirattr & attrgroup_t(ATTR_DIR_MOUNTSTATUS) != 0, let value = take(UInt32.self) {
+            result.isMountPoint = value & UInt32(DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER) != 0
+        }
         if returned.fileattr & attrgroup_t(ATTR_FILE_LINKCOUNT) != 0, let value = take(UInt32.self) { result.links = value }
         if returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0, let value = take(Int64.self) { result.allocated = UInt64(max(0, value)) }
         return result.name.isEmpty ? nil : result

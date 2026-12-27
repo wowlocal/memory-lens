@@ -42,6 +42,20 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     }
 }
 
+#if canImport(Darwin)
+/// `getattrlistbulk` gives a mount point the device of the folder below it, so the device alone
+/// would lead a scan into network disks.
+@Test func otherVolumesAreRecognized() {
+    var mounted: [String: Bool] = [:]
+    for folder in ["/", "/System/Volumes"] {
+        _ = DirectoryReader().read(folder) { mounted[String(decoding: $0.name, as: UTF8.self)] = $0.isMountPoint }
+    }
+    #expect(mounted["Data"] == true && mounted["dev"] == true)
+    // Joined to the data volume by firmlinks, and part of the same disk.
+    #expect(mounted["Users"] == false && mounted["Applications"] == false)
+}
+#endif
+
 @Test func scanMatchesDu() throws {
     let path = "/usr/lib"
     let tree = try #require(DiskScanner(path)?.run())
