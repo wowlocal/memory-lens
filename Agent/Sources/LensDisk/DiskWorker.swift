@@ -11,11 +11,13 @@ public enum DiskWorker {
     }
 
     public static func run(_ arguments: [String]) -> Never {
+        if arguments == ["access"] { exit(ProtectedFolders.isLimited ? 1 : 0) }
         guard arguments.count == 3, let limit = Int(arguments[1]) else { exit(2) }
         let path = arguments[0]
         if path.isEmpty {
             let home = getenv("HOME").map { String(cString: $0) } ?? "/"
-            send(.volumes(DiskVolumes.list(), home: home, places: DiskPlaces.list(home: home, cache: DiskCache())))
+            send(.volumes(DiskVolumes.list(), home: home, places: DiskPlaces.list(home: home, cache: DiskCache()),
+                          lacksAccess: ProtectedFolders.isLimited ? program : ""))
             exit(0)
         }
         let cache = DiskCache()
@@ -31,6 +33,15 @@ public enum DiskWorker {
         guard let tree = scanner.run(), let report = DiskReport(tree, path: tree.root, limit: limit, previews: true) else { finish(.failed) }
         cache?.save(tree)
         finish(.folder(report.message))
+    }
+
+    /// This program's file, as System Settings wants to have it.
+    private static var program: String {
+        #if canImport(Darwin)
+        KernelProcesses.executablePath(for: getpid()) ?? ""
+        #else
+        ""
+        #endif
     }
 
     private static func finish(_ reply: DiskReply) -> Never {

@@ -112,8 +112,9 @@ public enum DiskReply: Equatable, Sendable {
     /// before 2.3 send none.
     case scanning(files: UInt64, allocated: UInt64, soFar: [Item] = [])
     case folder(Folder)
-    /// The home folder of the agent's user is where a look usually starts.
-    case volumes([Volume], home: String, places: [Place])
+    /// The home folder of the agent's user is where a look usually starts. `lacksAccess` is the
+    /// path of the program that macOS keeps out of some folders, or empty.
+    case volumes([Volume], home: String, places: [Place], lacksAccess: String = "")
     case failed
 
     public func write(to writer: inout WireWriter) {
@@ -134,7 +135,7 @@ public enum DiskReply: Equatable, Sendable {
             writer.byte(folder.isPartial ? 1 : 0)
             writer.varint(folder.items.count)
             folder.items.forEach { $0.write(to: &writer) }
-        case let .volumes(volumes, home, places):
+        case let .volumes(volumes, home, places, lacksAccess):
             writer.byte(2)
             writer.string(home)
             writer.varint(volumes.count)
@@ -152,6 +153,7 @@ public enum DiskReply: Equatable, Sendable {
                 writer.varint(place.allocated.map { ($0 >> 12) + 1 } ?? 0)
                 if place.allocated != nil { writer.varint(place.scannedAt) }
             }
+            if !lacksAccess.isEmpty { writer.string(lacksAccess) }
         case .failed: writer.byte(3)
         }
     }
@@ -195,7 +197,7 @@ public enum DiskReply: Equatable, Sendable {
                     places.append(Place(kind: kind, path: path.hasPrefix("~") ? home + path.dropFirst() : path, allocated: size == 0 ? nil : size - 4096, scannedAt: scannedAt))
                 }
             }
-            self = .volumes(volumes, home: home, places: places)
+            self = .volumes(volumes, home: home, places: places, lacksAccess: reader.remaining > 0 ? try reader.string(limit: 16_384).singleLine() : "")
         default: self = .failed
         }
     }

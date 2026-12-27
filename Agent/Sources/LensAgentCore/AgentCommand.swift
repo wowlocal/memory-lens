@@ -17,6 +17,7 @@ public enum AgentCommand {
       clients     List paired devices
       revoke KEY  Remove a paired device, by the start of its key or by its name
       status      Print one reading and check whether the agent is running
+      access      On macOS, show how to let the agent look into all folders
       disk PATH   Show what takes space in a folder; see disk --help
       run         Run in the foreground
       connect     Join standard input and output with the agent. Memory Lens runs this over ssh
@@ -93,6 +94,7 @@ public enum AgentCommand {
             case "clients": try clients(options)
             case "revoke": try revoke(options)
             case "status": try status(options)
+            case "access": try access(options)
             case "benchmark": benchmark()
             case "install": try Service.install(options)
             case "uninstall": try Service.uninstall(options)

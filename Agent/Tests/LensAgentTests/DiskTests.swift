@@ -108,7 +108,8 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .scanning(files: 3, allocated: 8192, soFar: folder.items), .folder(folder),
                                 .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x", places: [
                                     .init(kind: .gradle, path: "/Users/x/.gradle", allocated: 8192), .init(kind: .npm, path: "/Users/x/.npm", allocated: 0),
-                                    .init(kind: .homebrew, path: "/opt/homebrew", allocated: nil)]), .failed]
+                                    .init(kind: .homebrew, path: "/opt/homebrew", allocated: nil)]),
+                                .volumes([], home: "/h", places: [], lacksAccess: "/bin/agent"), .failed]
     var bytes: [UInt8] = []
     for reply in replies {
         var writer = WireWriter()
@@ -166,12 +167,12 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     let place = 1 + 1 + 6 + 1  // kind, length, "~/.npm", size
     // An agent before 2.3 ends after the volumes.
     var old = WireReader(Array(bytes.dropLast(place + 1)))
-    guard case let .volumes(volumes, _, places) = try DiskReply(from: &old) else { Issue.record("not volumes"); return }
+    guard case let .volumes(volumes, _, places, _) = try DiskReply(from: &old) else { Issue.record("not volumes"); return }
     #expect(volumes.count == 1 && places.isEmpty)
     // A kind this version has never heard of.
     bytes[bytes.count - place] = 250
     var newer = WireReader(bytes)
-    guard case let .volumes(_, _, unknown) = try DiskReply(from: &newer) else { Issue.record("not volumes"); return }
+    guard case let .volumes(_, _, unknown, _) = try DiskReply(from: &newer) else { Issue.record("not volumes"); return }
     #expect(unknown.isEmpty && newer.remaining == 0)
 }
 

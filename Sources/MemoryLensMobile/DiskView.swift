@@ -29,8 +29,23 @@ struct DiskSection: View {
     @State private var progress: String?
     @State private var stamp = 0
     @State private var hasFailed = false
+    @State private var lacksAccess = ""
+    @State private var showsAccess = false
 
     var body: some View {
+        if !lacksAccess.isEmpty {
+            Section {
+                Button { showsAccess = true } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Открыть доступ ко всем папкам").foregroundStyle(Color.accentColor)
+                            Text("macOS закрывает часть папок, их размер не попадёт в подсчёт").font(.footnote).foregroundStyle(Color.secondary)
+                        }
+                    } icon: { Image(systemName: "lock.shield").foregroundStyle(.orange) }
+                }
+            }
+            .sheet(isPresented: $showsAccess) { DiskAccessView(machine: machine, lacksAccess: $lacksAccess) }
+        }
         Section {
             if machine.isOutdated {
                 Text("Агент на этом компьютере нужно обновить до версии 2.1.").foregroundStyle(.secondary)
@@ -55,7 +70,12 @@ struct DiskSection: View {
         } footer: {
             Text("Компьютер обойдёт папки с низким приоритетом. По сети передаётся только открытая папка.")
         }
-        .task { load() }
+        .task {
+            load()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["MEMORY_LENS_ACCESS"] != nil { showsAccess = true }
+            #endif
+        }
         .onAppear {
             if progress != nil { recountAll() } else if !home.isEmpty, stamp != machine.diskStamp { reload() }
         }
@@ -115,7 +135,7 @@ struct DiskSection: View {
         hasFailed = false
         stamp = machine.diskStamp
         machine.browse("") { reply in
-            if case let .volumes(volumes, home, places) = reply { (self.volumes, self.home, self.places) = (volumes, home, places) } else { hasFailed = true }
+            if case let .volumes(volumes, home, places, lacksAccess) = reply { (self.volumes, self.home, self.places, self.lacksAccess) = (volumes, home, places, lacksAccess) } else { hasFailed = true }
         }
     }
 }
@@ -211,7 +231,7 @@ struct FolderView: View {
 
     private func note(_ folder: DiskReply.Folder) -> String? {
         if folder.isPartial {
-            return "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Чтобы учесть их, дайте memory-lens-agent на том Mac полный доступ к диску."
+            return "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Как открыть их, написано в начале раздела «Диски»."
         }
         return folder.unreadable > 0 ? "Недоступных агенту папок: \(folder.unreadable). Их размер не учтён." : nil
     }

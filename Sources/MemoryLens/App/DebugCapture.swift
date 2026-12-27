@@ -55,6 +55,17 @@ enum DebugCapture {
             try? await Task.sleep(for: .seconds(section == .disk ? 2 : 5))
             if section == .disk, let folder = ProcessInfo.processInfo.environment["MEMORY_LENS_FOLDER"] {
                 if let window = controller.window { capture(window, to: "\(prefix)-start.png") }
+                if ProcessInfo.processInfo.environment["MEMORY_LENS_LIMITED"] != nil, let window = controller.window {
+                    controller.openAccess()
+                    for name in ["remote", "local"] {
+                        if name == "local" { DiskAccessPanel.showLocal(over: window) {} }
+                        try? await Task.sleep(for: .seconds(2))
+                        guard let sheet = window.attachedSheet else { continue }
+                        capture(sheet, to: "\(prefix)-access-\(name).png")
+                        window.endSheet(sheet)
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
                 controller.openFolder(folder)
                 try? await Task.sleep(for: .seconds(2))
                 if let window = controller.window { capture(window, to: "\(prefix)-scan.png") }

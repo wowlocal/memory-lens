@@ -285,6 +285,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     #if DEBUG
     func openFolder(_ path: String) { disks.openFolder(path) }
+    func openAccess() { disks.openAccess() }
 
     /// The views that ask for more width than the window should ever need.
     func widest() -> String {

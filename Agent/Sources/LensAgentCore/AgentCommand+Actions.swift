@@ -79,4 +79,25 @@ extension AgentCommand {
             print("GPU        \(gpu.name): \(percent(gpu.utilization.map { $0 * 10 })), \(size(gpu.memoryUsed)) of \(size(gpu.memoryTotal))")
         }
     }
+
+    static func access(_ options: Options) throws {
+        #if canImport(Darwin)
+        let (state, program) = try Service.access(try store(options))
+        if options.arguments == ["status"] { return print(state ?? "unknown") }
+        print("""
+        Full Disk Access of the agent: \(state ?? "unknown, the agent is not running")
+
+        macOS lets no program turn this on by itself. Without it, disk scans pass over Documents,
+        Downloads, Desktop and the data of other apps. On this Mac:
+
+          1. Open System Settings, Privacy & Security, Full Disk Access:
+             open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+          2. Drag the agent from Finder into the list, or press +, then Cmd-Shift-G and enter its path:
+             open -R \(program)
+          3. Turn on the switch next to memory-lens-agent and run this command again.
+        """)
+        #else
+        print(options.arguments == ["status"] ? "full" : "Linux has no such setting. The agent reads what its user may read.")
+        #endif
+    }
 }

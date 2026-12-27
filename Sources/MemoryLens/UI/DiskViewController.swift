@@ -25,6 +25,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var volumes: [DiskReply.Volume] = []
     private var folders: [DiskReply.Place] = []
     private var home = "/"
+    /// Path of the program macOS keeps out of some folders, or empty.
+    private var lacksAccess = ""
+    private let accessButton = NSButton()
     private var root = ""
     private var rootName = ""
     /// Bytes in use on the chosen disk, for the progress bar.
@@ -59,6 +62,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         placesButton.action = #selector(choosePlace)
         places.onChoose = { [weak self] in self?.choose($0) }
         places.onRecount = { [weak self] in self?.recountAll() }
+        places.onAccess = { [weak self] in self?.openAccess() }
+        accessButton.title = "Открыть доступ…"
+        accessButton.bezelStyle = .glass
+        accessButton.controlSize = .small
+        accessButton.target = self
+        accessButton.action = #selector(openAccess)
+        accessButton.isHidden = true
         progress.onCancel = { [weak self] in self?.cancelScan() }
         trail.spacing = 2
         trail.setHuggingPriority(.defaultLow, for: .horizontal)
@@ -144,7 +154,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             progress.centerXAnchor.constraint(equalTo: body.centerXAnchor), progress.centerYAnchor.constraint(equalTo: body.centerYAnchor),
             overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
         ])
-        let content = NSStackView(views: [bar, legend, body, warning])
+        let foot = NSStackView(views: [warning, accessButton])
+        foot.spacing = 10
+        let content = NSStackView(views: [bar, legend, body, foot])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
@@ -176,10 +188,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         wait("Узнаём, какие есть диски…")
         monitor.browse("", refresh: false) { [weak self] reply in
             guard let self else { return }
-            guard case let .volumes(volumes, home, folders) = reply else { return fail() }
+            guard case let .volumes(volumes, home, folders, lacksAccess) = reply else { return fail() }
             self.volumes = volumes
             self.folders = folders
             self.home = home
+            self.lacksAccess = lacksAccess
             offer()
         }
     }
@@ -190,7 +203,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         parts.forEach { $0.isHidden = state != nil }
         // A folder that cannot be read must leave a way back to the other places.
         if state === overlay, !volumes.isEmpty { parts.first?.isHidden = false }
-        if state != nil { warning.isHidden = true }
+        if state != nil { (warning.isHidden, accessButton.isHidden) = (true, true) }
     }
 
     private func offer() {
@@ -209,7 +222,29 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }, folders: folders.filter { $0.kind != .home && $0.kind != .wholeDisk }.map { folder in
             .init(title: folder.title, detail: folder.allocated.map(Format.bytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil)
         }, counted: counted.map { "Размеры посчитаны \(Format.age(since: $0.scannedAt))" })
+        places.lacksAccess = !lacksAccess.isEmpty
         display(places)
+    }
+
+    @objc func openAccess() {
+        guard let window = view.window else { return }
+        // Afterwards the list of disks is asked for again, and with it whether the access is there.
+        let end = { [weak self] in
+            guard let self, folder == nil else { return }
+            volumes = []
+            activate()
+        }
+        guard !monitor.isLocal else { return DiskAccessPanel.showLocal(over: window, onEnd: end) }
+        DiskAccessPanel.showRemote(window.title, path: lacksAccess.isEmpty ? DiskAccessSteps.usualPath : lacksAccess, over: window, check: { [weak self] in
+            await withCheckedContinuation { continuation in
+                guard let self else { return continuation.resume(returning: false) }
+                self.monitor.browse("", refresh: false) { [weak self] reply in
+                    guard case let .volumes(_, _, _, lacksAccess) = reply else { return continuation.resume(returning: false) }
+                    self?.lacksAccess = lacksAccess
+                    continuation.resume(returning: lacksAccess.isEmpty)
+                }
+            }
+        }, onEnd: end)
     }
 
     private func choose(_ place: DiskPlacesView.Place) {
@@ -393,7 +428,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         table.sizeToFit()
         table.scrollRowToVisible(0)
         trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        warning.isHidden = true
+        (warning.isHidden, accessButton.isHidden) = (true, true)
         guard let folder else {
             summary.stringValue = ""
             return
@@ -417,8 +452,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             trail.addArrangedSubview(button)
         }
         if folder.isPartial {
-            warning.isHidden = false
-            warning.stringValue = "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Чтобы учесть их, дайте \(monitor.isLocal ? "Memory Lens" : "memory-lens-agent на том Mac") полный доступ к диску в Системных настройках."
+            (warning.isHidden, accessButton.isHidden) = (false, false)
+            warning.stringValue = "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений."
         } else if folder.unreadable > 0 {
             warning.isHidden = false
             warning.stringValue = "\(Format.plural(Int(folder.unreadable), "папка недоступна", "папки недоступны", "папок недоступны")) агенту, размер не учтён."

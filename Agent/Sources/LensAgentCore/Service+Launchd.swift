@@ -54,6 +54,18 @@ extension Service {
         return try StateStore(directory: directory)
     }
 
+    /// What the running agent may read: "full", "limited", or nil when it does not answer.
+    static func access(_ store: StateStore) throws -> (state: String?, program: String) {
+        let location = Location(user: try User.current())
+        store.access = nil
+        guard Spawn.quiet("/bin/launchctl", ["kill", "SIGUSR1", "\(location.domain)/\(label)"]) == 0 else { return (nil, location.program) }
+        for _ in 0..<40 {
+            if let access = store.access { return (access, location.program) }
+            usleep(50_000)
+        }
+        return (nil, location.program)
+    }
+
     static func uninstall(_ options: AgentCommand.Options) throws {
         let location = Location(user: try User.current())
         _ = Spawn.quiet("/bin/launchctl", ["bootout", "\(location.domain)/\(label)"])

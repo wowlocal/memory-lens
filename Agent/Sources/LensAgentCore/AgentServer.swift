@@ -3,6 +3,7 @@ import LensWire
 
 /// Set by the signal handler, which may do nothing else.
 nonisolated(unsafe) private var isStopping: sig_atomic_t = 0
+nonisolated(unsafe) private var checksAccess: sig_atomic_t = 0
 
 /// Serves paired devices from one thread and one `poll` call.
 ///
@@ -76,7 +77,15 @@ public final class AgentServer {
     public func run() -> Never {
         // The service manager asks politely before it kills. `poll` returns early on a signal.
         signal(SIGTERM) { _ in isStopping = 1 }
-        while isStopping == 0 { step() }
+        // `memory-lens-agent access` asks this way. Only the agent itself can tell what macOS lets it read.
+        signal(SIGUSR1) { _ in checksAccess = 1 }
+        while isStopping == 0 {
+            step()
+            guard checksAccess != 0 else { continue }
+            checksAccess = 0
+            // A new process, as for a scan: one that runs already may not notice a changed setting.
+            if let program = (try? Service.programPath()) ?? nil { store.access = Spawn.run(program, ["disk-worker", "access"], quiet: true) == 0 ? "full" : "limited" }
+        }
         history?.save(now: Clock.monotonic())
         exit(0)
     }

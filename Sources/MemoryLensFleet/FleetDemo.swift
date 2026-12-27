@@ -168,7 +168,8 @@ extension RemoteMachine {
                 .init(path: "/", name: "", total: sample?.diskTotal ?? 0, free: sample?.diskFree ?? 0),
                 .init(path: "/Volumes/Archive", name: "Archive", total: 4_000_000_000_000, free: 1_460_000_000_000),
             ]
-            return .volumes(volumes, home: "/Users/sam", places: places)
+            return .volumes(volumes, home: "/Users/sam", places: places,
+                            lacksAccess: ProcessInfo.processInfo.environment["MEMORY_LENS_LIMITED"] == nil ? "" : "/Users/sam/.local/bin/memory-lens-agent")
         }
         func item(_ name: String, _ size: Double, _ files: UInt64, _ inside: [(String, Double)] = []) -> DiskReply.Item {
             .init(name: name, isFolder: files > 1, allocated: UInt64(size * gib), files: files,

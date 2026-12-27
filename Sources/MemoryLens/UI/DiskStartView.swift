@@ -20,6 +20,8 @@ final class DiskPlacesView: NSStackView {
     private let age = NSTextField.label(size: 13, color: .secondaryLabelColor)
     private let recount = NSButton()
     var onRecount: (() -> Void)?
+    var onAccess: (() -> Void)?
+    private let access = NSStackView()
 
     init() {
         super.init(frame: .zero)
@@ -37,7 +39,18 @@ final class DiskPlacesView: NSStackView {
         recount.target = self
         recount.action = #selector(recountAll)
         let footer = NSStackView(views: [age, NSView(), recount])
-        [title, detail, list, folderTitle, folderList, footer].forEach(addArrangedSubview)
+        let lock = NSImageView(image: Icons.symbol("lock.shield", size: 18))
+        lock.contentTintColor = .systemOrange
+        let closed = NSTextField.label("macOS закрывает часть папок, их размер не попадёт в подсчёт", size: 13)
+        closed.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let allow = NSButton(title: "Открыть доступ…", target: self, action: #selector(allowAccess))
+        allow.bezelStyle = .glass
+        [lock, closed, NSView(), allow].forEach(access.addArrangedSubview)
+        access.spacing = 10
+        access.isHidden = true
+        [title, detail, access, list, folderTitle, folderList, footer].forEach(addArrangedSubview)
+        access.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        setCustomSpacing(16, after: access)
         setCustomSpacing(16, after: folderList)
         footer.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         setCustomSpacing(22, after: detail)
@@ -51,6 +64,13 @@ final class DiskPlacesView: NSStackView {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func recountAll() { onRecount?() }
+    @objc private func allowAccess() { onAccess?() }
+
+    /// Says that macOS keeps some folders closed, and offers to change that.
+    var lacksAccess: Bool {
+        get { !access.isHidden }
+        set { access.isHidden = !newValue }
+    }
 
     /// `folders` go below in two columns: caches and other places that grow large unnoticed.
     /// `counted` says how old the sizes are, or is nil before the first scan.

@@ -77,4 +77,10 @@ public final class StateStore {
         get { (try? lines("port"))?.first?.first.flatMap { UInt16($0) } }
         set { if let newValue { try? locked { try write([String(newValue)], to: "port") } } }
     }
+
+    /// "full" or "limited", as the running agent found when it was last asked. Nil before that.
+    var access: String? {
+        get { (try? lines("access"))?.first?.first.map(String.init) }
+        set { try? locked { try write(newValue.map { [$0] } ?? [], to: "access") } }
+    }
 }

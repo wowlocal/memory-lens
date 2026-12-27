@@ -67,7 +67,9 @@ public enum DiskVolumes {
 /// macOS asks the person at the Mac before a program may read certain folders. A scan started
 /// from another device must not make such questions pop up there, so without Full Disk Access
 /// these folders are passed over and the result says so.
-enum ProtectedFolders {
+public enum ProtectedFolders {
+    public static var isLimited: Bool { !list().isEmpty }
+
     static func list() -> Set<String> {
         #if canImport(Darwin)
         guard let home = getenv("HOME").map({ String(cString: $0) }) else { return [] }

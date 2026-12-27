@@ -87,6 +87,35 @@ enum LocalAgent {
         return Bundle.main.bundleURL.appending(path: "Contents/Helpers/memory-lens-agent")
     }
 
+    /// The agent that serves other devices, if this Mac has one.
+    static var installed: URL? {
+        ["\(NSHomeDirectory())/.local/bin/memory-lens-agent", "/usr/local/libexec/memory-lens-agent"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    }
+
+    /// Whether macOS lets the disk worker of this app into all folders.
+    static func hasDiskAccess() async -> Bool { await output(of: program, ["disk-worker", "access"])?.status == 0 }
+
+    /// The same for the installed agent, which is another program to macOS and answers itself.
+    static func agentHasDiskAccess() async -> Bool {
+        guard let installed else { return false }
+        return await output(of: installed, ["access", "status"])?.text.hasPrefix("full") == true
+    }
+
+    private static func output(of program: URL, _ arguments: [String]) async -> (status: Int32, text: String)? {
+        await Task.detached {
+            let process = Process(), output = Pipe()
+            process.executableURL = program
+            process.arguments = arguments
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (process.terminationStatus, text)
+        }.value
+    }
+
     /// Returns the link the agent printed.
     static func install() async throws -> PairingLink {
         let program = program
