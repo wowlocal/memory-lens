@@ -33,20 +33,18 @@ enum Sockets {
         return descriptor
     }
 
-    /// Whether something accepts connections on this port of this machine.
-    static func isListening(port: UInt16) -> Bool {
-        let descriptor = socket(AF_INET, streamType, 0)
+    /// Whether something on this machine accepts connections at this address and port.
+    static func isListening(address: String = "127.0.0.1", port: UInt16) -> Bool {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_socktype = streamType
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(address, String(port), &hints, &result) == 0, let info = result?.pointee else { return false }
+        defer { freeaddrinfo(result) }
+        let descriptor = socket(info.ai_family, info.ai_socktype, info.ai_protocol)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
-        return withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
-            }
-        }
+        return connect(descriptor, info.ai_addr, info.ai_addrlen) == 0
     }
 
     static func port(of descriptor: Int32) -> UInt16 {

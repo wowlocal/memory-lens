@@ -157,3 +157,18 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     #expect(totals.gpu.fraction == 0.5 && totals.graphicsMemory.total == 24 * gib)
     #expect(FleetTotals([]).memory.fraction == nil)
 }
+
+/// Not a check: holds a real connection so that traffic can be measured from outside.
+/// `MEMORY_LENS_PROBE="LINK overview|detail|paused SECONDS"`
+@Test(.enabled(if: ProcessInfo.processInfo.environment["MEMORY_LENS_PROBE"] != nil))
+@MainActor func probe() async throws {
+    let fields = (ProcessInfo.processInfo.environment["MEMORY_LENS_PROBE"] ?? "").split(separator: " ").map(String.init)
+    let fleet = try makeFleet("probe")
+    defer { fleet.isActive = false }
+    let machine = try await fleet.pair(try #require(PairingLink(fields[0])))
+    try await eventually("online") { machine.memory != nil }
+    if fields[1] == "detail" { fleet.opened = [machine.id: true] }
+    if fields[1] == "paused" { fleet.showsOverview = false }
+    try await Task.sleep(for: .seconds(Double(fields[2])!))
+    #expect(machine.isOnline)
+}

@@ -12,8 +12,9 @@ enum Service {
         let store = try installSystemd(options)
         #endif
         let port = options.port ?? Wire.defaultPort
-        for _ in 0..<50 where !Sockets.isListening(port: port) && options.bind.isEmpty { usleep(100_000) }
-        if options.bind.isEmpty, !Sockets.isListening(port: port) {
+        let address = options.bind.first ?? "127.0.0.1"
+        for _ in 0..<50 where !Sockets.isListening(address: address, port: port) { usleep(100_000) }
+        guard Sockets.isListening(address: address, port: port) else {
             throw AgentError("The agent is installed but does not answer on port \(port). \(logHint)")
         }
         print("Memory Lens agent is installed and running.\n")

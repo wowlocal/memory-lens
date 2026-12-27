@@ -66,7 +66,7 @@ extension AgentCommand {
         func percent(_ tenths: UInt64?) -> String { tenths.map { "\($0 / 10).\($0 % 10)%" } ?? "-" }
         print("""
         \(info.name): \(info.systemVersion), \(info.processor), \(info.cores) cores
-        Agent      \(Sockets.isListening(port: port) ? "running" : "not running") on port \(port)
+        Agent      \(Sockets.isListening(address: options.bind.first ?? "127.0.0.1", port: port) ? "running" : "not running") on port \(port)
         Addresses  \(info.addresses.joined(separator: ", "))
         RAM        \(size(sample.total)) total, \(size(sample.free)) free
                    \(size(sample.anonymous)) data, \(size(sample.compressed)) compressed, \(size(sample.wired)) kernel, \(size(sample.files)) files
