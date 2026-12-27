@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import LensWire
 import MemoryLensCore
 
 /// Debug builds only: `MEMORY_LENS_CAPTURE=/path/prefix` writes PNGs of the app's own window,
@@ -17,10 +18,34 @@ enum DebugCapture {
         default: break
         }
         guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
-        for (index, delay) in [8.0, 12.0].enumerated() {
+        for (index, delay) in [8.0, 18.0].enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 capture(window, to: "\(prefix)-\(index).png")
                 if index == 1 { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    /// `MEMORY_LENS_FLEET=link link…` pairs with agents, then captures the overview, and
+    /// `MEMORY_LENS_SELECT=name` one machine's window. Use a scratch `HOME`.
+    static func showFleet(_ coordinator: FleetCoordinator) {
+        let environment = ProcessInfo.processInfo.environment
+        coordinator.showOverview()
+        Task {
+            for text in (environment["MEMORY_LENS_FLEET"] ?? "").split(separator: " ") {
+                guard let link = PairingLink(String(text)) else { continue }
+                do { try await coordinator.fleet.pair(link) } catch { NSLog("pairing failed: \(error)") }
+            }
+            try? await Task.sleep(for: .seconds(4))
+            guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
+            if let window = NSApp.windows.first(where: { $0.windowController is FleetWindowController }) {
+                capture(window, to: "\(prefix)-fleet.png")
+            }
+            guard let machine = coordinator.fleet.machines.first(where: { $0.name == environment["MEMORY_LENS_SELECT"] }) else { return }
+            coordinator.open(machine)
+            try? await Task.sleep(for: .seconds(5))
+            if let window = NSApp.windows.first(where: { ($0.windowController as? MainWindowController)?.machine === machine }) {
+                capture(window, to: "\(prefix)-machine.png")
             }
         }
     }

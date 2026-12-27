@@ -8,10 +8,51 @@ struct SwapPoint: Sendable {
     let rates: SwapActivity
 }
 
+/// Where a window gets its readings: this Mac or an agent on another machine.
+@MainActor
+protocol MachineMonitor: AnyObject {
+    var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)? { get set }
+    var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)? { get set }
+    var system: SystemMemory? { get }
+    var isActive: Bool { get set }
+    var terms: MemoryTerms { get }
+    /// Processes can be ended and files shown in Finder only on this Mac.
+    var isLocal: Bool { get }
+    func refreshNow()
+    func inspect(_ pid: Int32) async -> ProcessInspection?
+}
+
+/// Turns running swap totals into rates for the chart.
+@MainActor
+struct SwapHistory {
+    private(set) var points: [SwapPoint] = []
+    private var previous: SystemMemory?
+
+    mutating func add(_ sample: SystemMemory) {
+        if let previous {
+            let elapsed = sample.uptime - previous.uptime
+            if elapsed >= 1 {
+                // After a stall, start a new interval instead of averaging across the gap.
+                if elapsed <= 3 * MemoryMonitor.systemInterval,
+                   let rates = SwapActivity(previous: previous, current: sample) {
+                    points.append(SwapPoint(startTime: previous.uptime, time: sample.uptime, rates: rates))
+                }
+                self.previous = sample
+            }
+        } else {
+            previous = sample
+        }
+        let cutoff = sample.uptime - MemoryMonitor.swapHistoryDuration
+        points.removeAll { $0.time < cutoff || $0.time > sample.uptime }
+    }
+
+    mutating func pause() { previous = nil }
+}
+
 /// Drives sampling. System counters are read on the main thread (a few microseconds);
 /// process sampling runs on a background queue. Everything stops while the window is hidden.
 @MainActor
-final class MemoryMonitor {
+final class MemoryMonitor: MachineMonitor {
     static let systemInterval: TimeInterval = 2
     static let processInterval: TimeInterval = 3
     static let privilegedInterval: TimeInterval = 20
@@ -21,8 +62,13 @@ final class MemoryMonitor {
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)?
 
     private(set) var system: SystemMemory?
-    private(set) var swapHistory: [SwapPoint] = []
-    private var previousSwapSample: SystemMemory?
+    private var swapHistory = SwapHistory()
+    let terms = MemoryTerms.mac
+    let isLocal = true
+
+    func inspect(_ pid: Int32) async -> ProcessInspection? {
+        await Task.detached(priority: .utility) { ProcessInspection.read(pid: pid) }.value
+    }
 
     private let samplingQueue = DispatchQueue(label: "memory-lens.processes", qos: .utility)
     private let privilegedQueue = DispatchQueue(label: "memory-lens.privileged", qos: .background)
@@ -66,7 +112,7 @@ final class MemoryMonitor {
     private func stop() {
         timers.forEach { $0.cancel() }
         timers.removeAll()
-        previousSwapSample = nil
+        swapHistory.pause()
     }
 
     private nonisolated func makeTimer(
@@ -84,26 +130,12 @@ final class MemoryMonitor {
 
     private func sampleSystem() {
         guard let sample = SystemMemory.read() else {
-            onSystem?(nil, swapHistory)
+            onSystem?(nil, swapHistory.points)
             return
         }
         system = sample
-        if let previous = previousSwapSample {
-            let elapsed = sample.uptime - previous.uptime
-            if elapsed >= 1 {
-                // After a stall, start a new interval instead of averaging across the gap.
-                if elapsed <= 3 * Self.systemInterval,
-                   let rates = SwapActivity(previous: previous, current: sample) {
-                    swapHistory.append(SwapPoint(startTime: previous.uptime, time: sample.uptime, rates: rates))
-                }
-                previousSwapSample = sample
-            }
-        } else {
-            previousSwapSample = sample
-        }
-        let cutoff = sample.uptime - Self.swapHistoryDuration
-        swapHistory.removeAll { $0.time < cutoff }
-        onSystem?(sample, swapHistory)
+        swapHistory.add(sample)
+        onSystem?(sample, swapHistory.points)
     }
 
     // MARK: Processes

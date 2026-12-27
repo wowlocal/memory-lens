@@ -78,7 +78,8 @@ struct HistoryRow: View {
                 }
             }
             .chartYScale(domain: 0...1)
-            .chartXScale(domain: (end - RemoteMachine.historyDuration)...end)
+            // The scale grows with the session, from two minutes up to ten.
+            .chartXScale(domain: min(points.first?.time ?? end, end - 120)...end)
             .chartXAxis(.hidden)
             .chartYAxis { AxisMarks(values: [0, 1]) { AxisGridLine() } }
             .chartXSelection(value: $selected)

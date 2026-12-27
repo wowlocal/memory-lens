@@ -34,13 +34,14 @@ final class TextCellView: NSTableCellView {
 @MainActor
 final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum Column: String, CaseIterable {
-        case name, pid, parent, footprint, compressed
+        case name, pid, parent, cpu, footprint, compressed
 
         var title: String {
             switch self {
             case .name: "Процесс"
             case .pid: "PID"
             case .parent: "Родитель"
+            case .cpu: "CPU"
             case .footprint: "След в памяти"
             case .compressed: "Сжатые страницы"
             }
@@ -77,6 +78,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var rows: [ProcessMemory] = []
     private var metric: Metric = .footprint
     private var replacingRows = false
+    private var isLocal = true
+    private var terms = MemoryTerms.mac
 
     override init(frame frameRect: NSRect) {
         spinner.style = .spinning
@@ -170,6 +173,28 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// For another machine: no way to end a process, and an extra CPU column.
+    func configure(isLocal: Bool, inspect: @escaping @MainActor (Int32) async -> ProcessInspection?) {
+        self.isLocal = isLocal
+        terminateButton.isHidden = !isLocal
+        // Before the first layout, so that the name column fills exactly what is left.
+        if isLocal, let cpu = tableView.tableColumn(withIdentifier: Column.cpu.identifier) {
+            tableView.removeTableColumn(cpu)
+            tableView.tableColumn(withIdentifier: Column.name.identifier)?.width = 280
+        }
+        inspector.isLocal = isLocal
+        inspector.read = inspect
+    }
+
+    func setTerms(_ terms: MemoryTerms) {
+        guard terms != self.terms else { return }
+        self.terms = terms
+        tableView.tableColumn(withIdentifier: Column.compressed.identifier)?.title = terms.compressedColumn
+        footprintStat.toolTip = terms.help(.footprint)
+        compressedStat.toolTip = terms.help(.compressed)
+        breakdown.terms = terms
+    }
+
     private func configureTable() {
         for column in Column.allCases {
             let tableColumn = NSTableColumn(identifier: column.identifier)
@@ -179,9 +204,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             let key = ProcessSortKey(rawValue: column.rawValue)!
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
-            case .name: tableColumn.minWidth = 140; tableColumn.width = 280; tableColumn.resizingMask = .autoresizingMask
+            case .name: tableColumn.minWidth = 140; tableColumn.width = 204; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
             case .parent: tableColumn.width = 172; tableColumn.minWidth = 120; tableColumn.maxWidth = 260
+            case .cpu: tableColumn.width = 66; tableColumn.minWidth = 56; tableColumn.maxWidth = 90
             case .footprint, .compressed: tableColumn.width = 120; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
             }
             tableView.addTableColumn(tableColumn)
@@ -248,7 +274,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let currentFootprint = Format.bytes(group.footprint)
         let peakFootprint = Format.bytes(footprintPeak)
         footprintStat.stringValue = "Сейчас \(currentFootprint)"
-        compressedStat.stringValue = "·  Сжатые страницы \(Format.bytes(group.compressed)) (исходный размер)"
+        compressedStat.stringValue = "·  \(terms.compressedColumn) \(Format.bytes(group.compressed))\(terms.compressedNote)"
         peakStat.stringValue = "·  Пик \(peakFootprint)"
         peakStat.isHidden = footprintPeak == nil || peakFootprint == currentFootprint
         breakdown.show(group: group, snapshot: snapshot, metric: metric)
@@ -259,8 +285,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
         let totals = ProcessTotals(filtered)
         let counts = "\(Format.count(filtered.count)) из \(Format.count(group.processes.count))"
-        footnote.stringValue = "Итого по строкам (\(counts)) · След \(Format.bytes(totals.footprint)) · До сжатия \(Format.bytes(totals.compressed))"
-        var notes = [footnote.stringValue, metric.help]
+        footnote.stringValue = "Итого по строкам (\(counts)) · След \(Format.bytes(totals.footprint)) · \(terms.beforeCompression) \(Format.bytes(totals.compressed))"
+        var notes = [footnote.stringValue, terms.help(metric)]
         if snapshot.missingCompressedCount > 0 {
             notes.append("Без данных о сжатии: \(Format.processes(snapshot.missingCompressedCount))")
         }
@@ -373,8 +399,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             cell.text = "—"
             if let pid = process.parentPID {
                 cell.text = process.parentName.map { "\($0) · \(pid)" } ?? "PID \(pid)"
-                cell.toolTip = "\(cell.text)\nТекущий родитель по данным macOS."
+                cell.toolTip = "\(cell.text)\nТекущий родитель по данным \(terms.systemName)."
             }
+        case .cpu: cell.text = process.cpu.map { Format.percent(($0 * 1000).rounded() / 1000) } ?? "—"
         case .footprint: cell.text = Format.bytes(process.footprint)
         case .compressed: cell.text = Format.bytes(process.compressed)
         }
@@ -400,6 +427,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             menu.addItem(withTitle: "Сведения о процессе", action: #selector(inspectSelection(_:)),
                          keyEquivalent: "").target = self
         }
+        guard isLocal else { return }
         menu.addItem(.separator())
         let count = selectedProcesses.count
         let suffix = count > 1 ? " (\(Format.processes(count)))" : ""

@@ -1,5 +1,6 @@
 import AppKit
 import MemoryLensCore
+import MemoryLensFleet
 
 private extension NSToolbarItem.Identifier {
     static let pressure = Self("pressure")
@@ -10,7 +11,11 @@ private extension NSToolbarItem.Identifier {
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
     NSMenuItemValidation, NSSearchFieldDelegate {
-    private let monitor = MemoryMonitor()
+    private let monitor: any MachineMonitor
+    /// The machine this window shows, or nil for this Mac.
+    let machine: RemoteMachine?
+    var onClose: (() -> Void)?
+    var onVisibility: ((Bool) -> Void)?
     private let splitController = NSSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
@@ -28,7 +33,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// A group asked for by the CLI, selected once a snapshot can resolve it.
     private var pendingGroupQuery: String?
 
-    init() {
+    /// Shows this Mac, or another machine through its agent.
+    init(machine: RemoteMachine? = nil, fleet: Fleet? = nil) {
+        self.machine = machine
+        if let machine, let fleet {
+            monitor = RemoteMonitor(machine: machine, fleet: fleet)
+        } else {
+            monitor = MemoryMonitor()
+        }
+        let frameName = machine == nil ? "MemoryLensMain" : "MemoryLensRemote"
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1220, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -47,7 +60,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         splitController.addSplitViewItem(contentItem)
         splitController.splitView.autosaveName = "MemoryLensSplit"
 
-        window.title = "Память Mac"
+        window.title = machine?.name ?? "Память Mac"
         window.subtitle = "Состояние RAM и вклад приложений"
         window.contentViewController = splitController
         window.titlebarAppearsTransparent = true
@@ -56,12 +69,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.isRestorable = false
         window.delegate = self
         window.setContentSize(NSSize(width: 1220, height: 820))
-        if !window.setFrameUsingName("MemoryLensMain") { window.center() }
+        if !window.setFrameUsingName(frameName) { window.center() }
         if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames MemoryLensSplit") == nil {
             splitController.splitView.layoutSubtreeIfNeeded()
             splitController.splitView.setPosition(310, ofDividerAt: 0)
         }
-        window.setFrameAutosaveName("MemoryLensMain")
+        window.setFrameAutosaveName(frameName)
 
         let toolbar = NSToolbar(identifier: "MemoryLensToolbar")
         toolbar.delegate = self
@@ -69,6 +82,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
 
+        sidebar.isLocal = monitor.isLocal
+        detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
+        applyTerms()
         sidebar.onSelect = { [weak self] id in
             self?.selectedGroupID = id
             self?.showSelectedGroup()
@@ -82,6 +98,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
+            applyTerms()
             detail.update(system: sample, latest: monitor.system, history: history)
             pressureView.update(monitor.system?.pressure)
         }
@@ -146,7 +163,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
         let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
         let header = metric == .compressed
-            ? "\(Format.bytes(snapshot.compressedTotal)) сжатых страниц"
+            ? "\(Format.bytes(snapshot.compressedTotal)) \(monitor.terms.isLinux ? "в swap" : "сжатых страниц")"
             : "всего \(Format.bytes(snapshot.footprintTotal))"
         sidebar.update(
             groups: visibleGroups, metric: metric, scale: scale, header: header,
@@ -154,8 +171,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             isSearching: !MemoryQuery.normalized(query).isEmpty,
             selectedID: selectedGroupID
         )
-        window?.subtitle = "\(Format.processes(snapshot.processCount)) · \(Format.plural(snapshot.groups.count, "группа", "группы", "групп"))"
+        updateSubtitle()
         showSelectedGroup()
+    }
+
+    /// The system behind an agent is known only after it answers.
+    private func applyTerms() {
+        detail.setTerms(monitor.terms)
+        pressureView.terms = monitor.terms
+        if let machine {
+            window?.title = machine.name
+            updateSubtitle()
+        }
+    }
+
+    private func updateSubtitle() {
+        var parts: [String] = []
+        if let machine {
+            if !machine.isOnline { parts.append(machine.stateText) }
+            if let system = machine.info?.systemVersion { parts.append(system) }
+        }
+        if let snapshot {
+            parts.append(Format.processes(snapshot.processCount))
+            parts.append(Format.plural(snapshot.groups.count, "группа", "группы", "групп"))
+        }
+        if let cpu = machine?.cpuUse { parts.append("CPU \(Format.percent((cpu * 100).rounded() / 100))") }
+        if let gpu = machine?.gpuUse { parts.append("GPU \(Format.percent(gpu))") }
+        window?.subtitle = parts.joined(separator: " · ")
     }
 
     private func showSelectedGroup() {
@@ -205,7 +247,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Termination
 
     private func confirmTermination(_ processes: [ProcessMemory], groupName: String, force: Bool) {
-        guard let window, !processes.isEmpty else { return }
+        guard monitor.isLocal, let window, !processes.isEmpty else { return }
         let targets = processes.filter { ProcessTerminator.protectionReason($0.id) == nil }
         guard !targets.isEmpty else {
             let alert = NSAlert()
@@ -289,6 +331,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func updateActivity() {
         guard let window else { return }
         monitor.isActive = window.isVisible && window.occlusionState.contains(.visible)
+        defer { onVisibility?(monitor.isActive) }
         #if DEBUG
         if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { monitor.isActive = true }
         #endif
@@ -319,7 +362,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(showCompressed(_:)): menuItem.state = metric == .compressed ? .on : .off
         case #selector(showFootprint(_:)): menuItem.state = metric == .footprint ? .on : .off
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
-            return detail.processPanel.terminationTargets != nil
+            return monitor.isLocal && detail.processPanel.terminationTargets != nil
         default: break
         }
         return true
@@ -328,7 +371,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Window
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateActivity() }
-    func windowWillClose(_ notification: Notification) { monitor.isActive = false }
+    func windowWillClose(_ notification: Notification) {
+        monitor.isActive = false
+        onClose?()
+    }
 
     // MARK: Toolbar
 

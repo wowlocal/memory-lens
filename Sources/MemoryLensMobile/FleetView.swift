@@ -46,6 +46,13 @@ struct FleetView: View {
         .onChange(of: selection, initial: true) {
             fleet.opened = selection.map { [$0: true] } ?? [:]
         }
+        #if DEBUG
+        // Opens a machine by name, for screenshots taken in a simulator.
+        .task(id: fleet.machines.count) {
+            guard let name = ProcessInfo.processInfo.environment["MEMORY_LENS_SELECT"] else { return }
+            selection = fleet.machines.first { $0.name == name }?.id
+        }
+        #endif
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .pair: PairView()
@@ -114,17 +121,17 @@ struct MachineRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                Image(systemName: machine.symbol).font(.title3).frame(width: 28)
+                Image(systemName: machine.symbol).font(.title3).frame(width: 28).foregroundStyle(Color(.label))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(machine.name).font(.headline).lineLimit(1)
+                    Text(machine.name).font(.headline).lineLimit(1).foregroundStyle(Color(.label))
                     StateLabel(machine: machine)
                 }
                 Spacer(minLength: 8)
-                Text(machine.memoryUse.percent).font(.title3.weight(.semibold)).monospacedDigit()
+                Text(machine.memoryUse.percent).font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(Color(.label))
             }
             if let memory = machine.memory {
                 RAMBar(memory: memory.physical, terms: machine.terms)
-                Text(summary(memory)).font(.caption).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                Text(summary(memory)).font(.caption).foregroundStyle(Color(.secondaryLabel)).monospacedDigit()
             }
         }
         .padding(.vertical, 6)
@@ -149,7 +156,7 @@ struct StateLabel: View {
             Image(systemName: machine.isOnline ? "circle.fill" : "circle")
                 .font(.system(size: 7))
                 .foregroundStyle(machine.isOnline ? Palette.color(machine.memory?.pressure) : Color.secondary)
-            Text(machine.stateText).font(.caption).foregroundStyle(.secondary)
+            Text(machine.stateText).font(.caption).foregroundStyle(Color(.secondaryLabel))
         }
     }
 }

@@ -47,6 +47,12 @@ final class DetailViewController: NSViewController {
         view = backdrop
     }
 
+    func setTerms(_ terms: MemoryTerms) {
+        ramCard.setTerms(terms)
+        processPanel.setTerms(terms)
+        swapCard.setTitle(terms.isLinux ? "Swap" : "Swap на SSD")
+    }
+
     func update(system: SystemMemory?, latest: SystemMemory?, history: [SwapPoint]) {
         backdrop.pressure = latest?.pressure
         if let latest {

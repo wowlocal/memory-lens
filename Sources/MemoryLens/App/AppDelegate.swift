@@ -1,9 +1,17 @@
 import AppKit
+import LensWire
 import MemoryLensCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
+    /// Created on first use: somebody who never adds a machine never gets a key or a file.
+    private lazy var coordinator: FleetCoordinator? = {
+        do { return try FleetCoordinator() } catch {
+            NSAlert(error: error).runModal()
+            return nil
+        }
+    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
@@ -28,7 +36,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #if DEBUG
         if let window = controller.window { DebugCapture.install(window: window) }
+        if let coordinator, ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil { DebugCapture.showFleet(coordinator) }
         #endif
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        guard let link = PairingLink(url.absoluteString) else {
+            let alert = NSAlert()
+            alert.messageText = "Это не ссылка привязки Memory Lens"
+            alert.informativeText = "Или она скопирована не полностью. Создайте новую: memory-lens-agent pair."
+            alert.runModal()
+            return
+        }
+        coordinator?.confirm(link)
+    }
+
+    /// The window of this Mac may have been closed while others stay open.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { windowController?.showWindow(nil) }
+        return true
+    }
+
+    @objc func showMachines(_ sender: Any?) { coordinator?.showOverview() }
+    @objc func showThisMac(_ sender: Any?) {
+        windowController?.showWindow(nil)
+        windowController?.window?.makeKeyAndOrderFront(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -82,6 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         keyEquivalent: "\u{8}").keyEquivalentModifierMask = [.command, .option]
 
         let window = submenu(in: main, title: "Окно")
+        window.addItem(withTitle: "Компьютеры", action: #selector(showMachines(_:)), keyEquivalent: "0").target = self
+        window.addItem(withTitle: "Этот Mac", action: #selector(showThisMac(_:)), keyEquivalent: "0")
+            .keyEquivalentModifierMask = [.command, .option]
+        window.items.last?.target = self
+        window.addItem(.separator())
         window.addItem(withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "Масштаб", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         window.addItem(.separator())

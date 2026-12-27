@@ -90,7 +90,9 @@ enum Icons {
         let image: NSImage
         switch group.kind {
         case let .app(bundlePath):
-            image = NSWorkspace.shared.icon(forFile: bundlePath)
+            // An app of another machine may not be installed here.
+            image = FileManager.default.fileExists(atPath: bundlePath)
+                ? NSWorkspace.shared.icon(forFile: bundlePath) : NSWorkspace.shared.icon(for: .applicationBundle)
         case .simulator:
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iphonesimulator") {
                 image = NSWorkspace.shared.icon(forFile: url.path)

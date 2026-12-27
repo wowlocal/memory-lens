@@ -5,10 +5,9 @@ import MemoryLensCore
 
 @MainActor
 struct RAMSegment {
-    let title: String
-    let explanation: String
+    let category: RAMCategory
     let color: NSColor
-    let bytes: (PhysicalMemory) -> UInt64
+    var bytes: (PhysicalMemory) -> UInt64 { category.bytes }
 
     private static let colors: [String: NSColor] = [
         "anonymous": Palette.anonymous, "compressed": Palette.compressed, "wired": Palette.wired,
@@ -16,8 +15,7 @@ struct RAMSegment {
     ]
 
     static let all: [RAMSegment] = RAMCategory.all.map { category in
-        RAMSegment(title: category.title, explanation: category.explanation,
-                   color: colors[category.id] ?? Palette.other, bytes: category.bytes)
+        RAMSegment(category: category, color: colors[category.id] ?? Palette.other)
     }
 }
 
@@ -25,6 +23,7 @@ struct RAMSegment {
 final class RAMBarView: NSView, NSViewToolTipOwner {
     private let segmentLayers = RAMSegment.all.map { _ in CALayer() }
     private var memory: PhysicalMemory?
+    var terms = MemoryTerms.mac
     private var hasLaidOut = false
 
     override init(frame frameRect: NSRect) {
@@ -87,7 +86,7 @@ final class RAMBarView: NSView, NSViewToolTipOwner {
             return ""
         }
         let segment = RAMSegment.all[raw]
-        return "\(segment.title) · \(Format.bytes(segment.bytes(memory)))\n\(segment.explanation)"
+        return "\(terms.title(segment.category)) · \(Format.bytes(segment.bytes(memory)))\n\(terms.explanation(segment.category))"
     }
 }
 
@@ -115,12 +114,15 @@ final class SwatchView: NSView {
 }
 
 final class LegendItemView: NSView {
+    private let caption: NSTextField
+    private let category: RAMCategory
     private let value = NSTextField.label(size: 15, weight: .semibold, monospacedDigits: true)
 
     init(segment: RAMSegment) {
+        category = segment.category
+        caption = NSTextField.label(size: 11, color: .secondaryLabelColor)
         super.init(frame: .zero)
         let swatch = SwatchView(color: segment.color)
-        let caption = NSTextField.label(segment.title, size: 11, color: .secondaryLabelColor)
         let column = NSStackView(views: [caption, value])
         column.orientation = .vertical
         column.alignment = .leading
@@ -130,10 +132,15 @@ final class LegendItemView: NSView {
         row.spacing = 7
         swatch.topAnchor.constraint(equalTo: caption.topAnchor, constant: 3).isActive = true
         pinned(row)
-        toolTip = segment.explanation
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel(segment.title)
+        setTerms(.mac)
+    }
+
+    func setTerms(_ terms: MemoryTerms) {
+        caption.stringValue = terms.title(category)
+        toolTip = terms.explanation(category)
+        setAccessibilityLabel(caption.stringValue)
     }
 
     @available(*, unavailable)
@@ -151,6 +158,7 @@ final class RAMCardView: NSView {
     private let summary = NSTextField.label("Читаем счётчики RAM…", size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let bar = RAMBarView()
     private let legend = RAMSegment.all.map { LegendItemView(segment: $0) }
+    private let note = NSTextField.label(MemoryTerms.mac.filesNote, size: 11, color: .tertiaryLabelColor)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -175,10 +183,6 @@ final class RAMCardView: NSView {
             row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
         }
 
-        let note = NSTextField.label(
-            "Файлы в RAM включают кэш. Часть этой памяти macOS может освободить.",
-            size: 11, color: .tertiaryLabelColor
-        )
 
         let stack = NSStackView(views: [header, bar, grid, note])
         stack.orientation = .vertical
@@ -196,6 +200,13 @@ final class RAMCardView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setTerms(_ terms: MemoryTerms) {
+        guard terms != bar.terms else { return }
+        bar.terms = terms
+        note.stringValue = terms.filesNote
+        legend.forEach { $0.setTerms(terms) }
+    }
 
     func setStatus(_ status: Status) {
         switch status {
@@ -317,6 +328,7 @@ final class SparklineView: NSView {
 }
 
 final class SwapCardView: NSView {
+    private let title = NSTextField.label("Swap на SSD", size: 15, weight: .semibold)
     private let value = NSTextField.label("—", size: 28, weight: .semibold, monospacedDigits: true)
     private let sparkline = SparklineView()
     private let placeholder = NSTextField.label("Измеряем чтение и запись…", size: 11, color: .secondaryLabelColor)
@@ -325,7 +337,6 @@ final class SwapCardView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        let title = NSTextField.label("Swap на SSD", size: 15, weight: .semibold)
         let caption = NSTextField.label("на диске", size: 12, color: .secondaryLabelColor)
         let valueRow = NSStackView(views: [value, caption])
         valueRow.alignment = .firstBaseline
@@ -371,6 +382,11 @@ final class SwapCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func setTitle(_ text: String) {
+        title.stringValue = text
+        setAccessibilityLabel(text)
+    }
+
     private func rateLabel(_ title: String, _ color: NSColor, _ value: NSTextField) -> NSView {
         let dot = SwatchView(color: color, size: 7, radius: 3.5)
         let label = NSTextField.label(title, size: 11, color: .secondaryLabelColor)
@@ -395,6 +411,7 @@ final class SwapCardView: NSView {
 
 /// Toolbar status: a coloured dot and the current memory pressure.
 final class PressureView: NSView {
+    var terms = MemoryTerms.mac
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 8))
     private let label = NSTextField.label("Нет данных", size: 12, weight: .medium)
 
@@ -417,7 +434,9 @@ final class PressureView: NSView {
         dot.contentTintColor = Palette.pressure(pressure)
         let title = pressure?.title ?? "Нет данных"
         label.stringValue = "Нагрузка: \(title.lowercased())"
-        toolTip = "Нагрузка на память по оценке macOS: \(title.lowercased())"
+        toolTip = terms.isLinux
+            ? "Нагрузка на память по времени ожидания программ и доступной памяти: \(title.lowercased())"
+            : "Нагрузка на память по оценке macOS: \(title.lowercased())"
         setAccessibilityValue(title)
     }
 }

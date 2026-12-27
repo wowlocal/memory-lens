@@ -12,6 +12,8 @@ if (( jobs > 4 )); then jobs=4; fi
 taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product MemoryLens
 taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product memory-lens
 binary_dir="$(xcrun swift build -c release --show-bin-path)"
+taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --package-path Agent --product memory-lens-agent
+agent_dir="$(xcrun swift build -c release --package-path Agent --show-bin-path)"
 mkdir -p "$project_dir/dist"
 stage="$(mktemp -d "$project_dir/dist/.memory-lens.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
@@ -32,6 +34,10 @@ xcrun actool --compile "$bundle/Contents/Resources" \
 mkdir -p "$bundle/Contents/Helpers"
 install -m 755 "$binary_dir/memory-lens" "$bundle/Contents/Helpers/memory-lens"
 codesign --force --sign - "$bundle/Contents/Helpers/memory-lens"
+# The agent shares this Mac with paired devices. It runs only after the user installs it.
+install -m 755 "$agent_dir/memory-lens-agent" "$bundle/Contents/Helpers/memory-lens-agent"
+strip -x "$bundle/Contents/Helpers/memory-lens-agent"
+codesign --force --sign - "$bundle/Contents/Helpers/memory-lens-agent"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 

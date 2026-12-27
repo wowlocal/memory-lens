@@ -210,6 +210,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Asks to terminate every process of a group; `force` sends SIGKILL.
     var onTerminateGroup: ((ProcessGroup, _ force: Bool) -> Void)?
 
+    /// Files and signals reach only this Mac.
+    var isLocal = true
+
     private enum Row: Equatable {
         case header, section(GroupListSections.Band), group(ProcessGroup.ID)
     }
@@ -384,7 +387,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         menu.removeAllItems()
         guard let group = group(at: tableView.clickedRow) else { return }
         switch group.kind {
-        case let .app(path), let .executable(path?):
+        case let .app(path) where isLocal, let .executable(path?) where isLocal:
             let item = menu.addItem(withTitle: "Показать в Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "")
             item.representedObject = path
             item.target = self
@@ -394,6 +397,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let copy = menu.addItem(withTitle: "Скопировать PID процессов", action: #selector(copyPIDs(_:)), keyEquivalent: "")
         copy.representedObject = group.processes.map { String($0.id) }.joined(separator: " ")
         copy.target = self
+        guard isLocal else { return }
         menu.addItem(.separator())
         let processes = Format.processes(group.processes.count)
         let quit = menu.addItem(withTitle: "Завершить группу (\(processes))…",

@@ -3,6 +3,11 @@ import MemoryLensCore
 
 @MainActor
 final class ProcessInspector: NSObject, NSPopoverDelegate {
+    /// Reads a process of the machine the window shows.
+    var read: @MainActor (Int32) async -> ProcessInspection? = { _ in nil }
+    /// Paths of another machine cannot be shown in Finder.
+    var isLocal = true
+
     private let popover = NSPopover()
     private let content = NSStackView()
     private let name = NSTextField.label(size: 16, weight: .semibold)
@@ -73,8 +78,8 @@ final class ProcessInspector: NSObject, NSPopoverDelegate {
         }
 
         let pid = process.id
-        loading = Task { [weak self] in
-            let inspection = await Task.detached(priority: .utility) { ProcessInspection.read(pid: pid) }.value
+        loading = Task { [weak self, read] in
+            let inspection = await read(pid)
             guard !Task.isCancelled, let self else { return }
             updateFields(inspection)
             if let role = inspection?.options.role {
@@ -109,7 +114,7 @@ final class ProcessInspector: NSObject, NSPopoverDelegate {
         port.show(inspection?.options.debuggingPort.map { $0 == 0 ? "Автовыбор" : String($0) })
         revealExecutableButton.isHidden = executablePath == nil
         revealProfileButton.isHidden = profileDirectory == nil
-        finderActions.isHidden = executablePath == nil && profileDirectory == nil
+        finderActions.isHidden = !isLocal || (executablePath == nil && profileDirectory == nil)
     }
 
     private func resize() {
