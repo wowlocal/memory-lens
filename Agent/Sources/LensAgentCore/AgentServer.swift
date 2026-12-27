@@ -30,6 +30,11 @@ public final class AgentServer {
     /// The Tailscale program, unless introductions are turned off.
     let tailscale: String?
     var connections: [Connection] = []
+    var diskJobs: [DiskJob] = []
+    /// Folders whose count ended with nobody listening, and when.
+    var unheardDisks: [String: UInt64] = [:]
+    /// Looks at disks. This program itself, except in tests.
+    var diskProgram: String?
     var roster: Roster
     var fingerprint: [Int64]
     var systemCache: (time: UInt64, sample: SystemSample)?
@@ -81,18 +86,18 @@ public final class AgentServer {
         var now = Clock.monotonic()
         let checks = connections.flatMap { connection in (connection.ownerCheck?.helpers ?? []).map { ($0, connection) } }.filter { $0.0.isRunning }
         let helpers = [nvidia, top].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
-        let disks = connections.filter { $0.disk != nil }
+        let disks = diskJobs
         let accepting = acceptAgainAt.map { now >= $0 } ?? true
         if accepting { acceptAgainAt = nil }
 
         var entries = helpers.map { pollfd(fd: $0.descriptor, events: Int16(POLLIN), revents: 0) }
-        entries += disks.map { pollfd(fd: $0.disk?.worker.descriptor ?? -1, events: Int16(POLLIN), revents: 0) }
+        entries += disks.map { pollfd(fd: $0.worker.descriptor, events: Int16(POLLIN), revents: 0) }
         entries += connections.map {
             pollfd(fd: $0.descriptor, events: Int16($0.hasOutput ? POLLIN | POLLOUT : POLLIN), revents: 0)
         }
         if accepting { entries += listeners.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) } }
 
-        let deadlines = connections.compactMap(\.deadline) + helpers.compactMap(\.deadline) + [acceptAgainAt, history?.due].compactMap { $0 }
+        let deadlines = connections.compactMap(\.deadline) + helpers.compactMap(\.deadline) + disks.compactMap(\.worker.deadline) + [acceptAgainAt, history?.due].compactMap { $0 }
         var wait: Int32 = -1
         if let next = (deadlines + [limit.map { now + $0 }].compactMap { $0 }).min() {
             wait = Int32(clamping: next > now ? next - now : 0)
@@ -109,8 +114,8 @@ public final class AgentServer {
                     finish(helper, now: now)
                 }
             }
-            for (connection, entry) in zip(disks, entries.dropFirst(helpers.count)) where entry.revents != 0 {
-                continueDisk(connection, now: now)
+            for (job, entry) in zip(disks, entries.dropFirst(helpers.count)) where entry.revents != 0 {
+                continueDisk(job, now: now)
             }
             for (connection, entry) in zip(current, entries.dropFirst(helpers.count + disks.count)) {
                 if entry.revents & Int16(POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 { read(connection, now: now) }
@@ -120,6 +125,7 @@ public final class AgentServer {
             }
         }
         for helper in helpers where helper.deadline.map({ now >= $0 }) == true { helper.stop() }
+        for job in disks where job.worker.deadline.map({ now >= $0 }) == true { finish(job, with: .failed, now: now) }
         connections.filter { $0.hasExpired(now: now) }.forEach(drop)
         if let history, now >= history.due { history.record(sampler.averages(), now: now) }
         serve(now: now)
@@ -131,5 +137,8 @@ public final class AgentServer {
 
     func pauseAccepting(until time: UInt64) { acceptAgainAt = time }
     func allowHandshake(now: UInt64) -> Bool { handshakes.take(now: now) }
-    func drop(_ connection: Connection) { connections.removeAll { $0 === connection } }
+    func drop(_ connection: Connection) {
+        connections.removeAll { $0 === connection }
+        leaveDisks(connection)
+    }
 }

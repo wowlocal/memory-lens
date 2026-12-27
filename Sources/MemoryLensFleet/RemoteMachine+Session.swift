@@ -24,6 +24,8 @@ extension RemoteMachine {
                     if Task.isCancelled { return }
                     change(to: .offline(error as? LinkError ?? .closed))
                     if error as? LinkError == .rejected(.notPaired) { onEvent(self, .refused) }
+                    // The first failure is often only a changed network. After the second one say so.
+                    if failures > 0 { failBrowsing() }
                 }
                 failures += 1
                 // 1, 2, 4 … 30 s, spread out so that many machines do not reconnect in step.
@@ -47,9 +49,6 @@ extension RemoteMachine {
         let waiting = requests.values
         requests = [:]
         waiting.forEach { $0.resume(throwing: error) }
-        let handler = browsing?.handler
-        browsing = nil
-        handler?(.failed)
     }
 
     private func session(identity: IdentityKey, deviceName: String,
@@ -112,6 +111,7 @@ extension RemoteMachine {
         change(to: .online)
         subscribe()
         fillGap()
+        if browsing != nil { sendBrowsing() }
         onEvent(self, .welcomed(info))
     }
 
@@ -220,16 +220,39 @@ extension RemoteMachine {
     }
 
     /// Asks what a folder holds, or for the volumes when the path is empty. The handler may hear
-    /// several times how a scan goes before the answer. A new request cancels the previous one.
+    /// several times how a scan goes before the answer. A new request takes the place of the
+    /// previous one, whose scan goes on over there.
     package func browse(_ path: String, limit: UInt32 = 500, refresh: Bool = false, handler: @escaping @MainActor (DiskReply) -> Void) {
         #if DEBUG
-        if Fleet.isDemo { return handler(demoReply(path)) }
+        if Fleet.isDemo { return demoScan(path, handler) }
         #endif
-        guard state == .online, let link, !isOutdated else { return handler(.failed) }
-        let id = nextRequest
+        if case .offline = state { return handler(.failed) }
+        browsing = Browsing(request: 0, path: path, limit: limit, refresh: refresh, handler: handler)
+        // While connecting, the question waits for the welcome.
+        if state == .online { sendBrowsing() }
+    }
+
+    private func sendBrowsing() {
+        guard let link, !isOutdated else { return failBrowsing() }
         nextRequest += 1
-        browsing = (id, handler)
-        link.send(.disk(request: id, path: path, limit: limit, refresh: refresh))
+        browsing?.request = nextRequest
+        if let browsing { link.send(.disk(request: browsing.request, path: browsing.path, limit: browsing.limit, refresh: browsing.refresh)) }
+        nextRequest += 1
+    }
+
+    private func failBrowsing() {
+        let handler = browsing?.handler
+        browsing = nil
+        handler?(.failed)
+    }
+
+    /// Ends the scan this app is waiting for, unless another device waits for it too.
+    package func cancelBrowsing() {
+        browsing = nil
+        guard state == .online, let link else { return }
+        nextRequest += 1
+        link.send(.disk(request: nextRequest, path: "", limit: 0, refresh: true))
+        nextRequest += 1
     }
 }
 

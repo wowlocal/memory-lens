@@ -146,41 +146,6 @@ extension AgentServer {
         }
     }
 
-    // MARK: Disks
-
-    private func startDisk(_ connection: Connection, request: UInt64, path: String, limit: UInt32, refresh: Bool, now: UInt64) {
-        connection.disk = nil  // ends a scan nobody waits for any more
-        guard path.isEmpty || path.utf8.first == 47, let program = (try? Service.programPath()) ?? nil else {
-            return connection.send(.disk(request: request, .failed), now: now)
-        }
-        let worker = Helper(path: program, arguments: DiskWorker.arguments(path: path, limit: limit, refresh: refresh), timeout: 3_600_000)
-        worker.start(now: now)
-        guard worker.isRunning else { return connection.send(.disk(request: request, .failed), now: now) }
-        connection.disk = (request, worker, [])
-    }
-
-    func continueDisk(_ connection: Connection, now: UInt64) {
-        guard var disk = connection.disk else { return }
-        let (bytes, isOver) = disk.worker.drain()
-        disk.buffer += bytes
-        guard let replies = try? DiskWorker.replies(from: &disk.buffer) else {
-            connection.disk = nil
-            return connection.send(.disk(request: disk.request, .failed), now: now)
-        }
-        var isAnswered = false
-        for reply in replies {
-            if case .scanning = reply {
-                // A slow connection does without some of the progress.
-                if connection.hasOutput { continue }
-            } else {
-                isAnswered = true
-            }
-            connection.send(.disk(request: disk.request, reply), now: now)
-        }
-        if isOver, !isAnswered { connection.send(.disk(request: disk.request, .failed), now: now) }
-        connection.disk = isOver || isAnswered ? nil : disk
-    }
-
     private func change(_ message: ClientMessage, for connection: Connection, now: UInt64) throws {
         let request: UInt64
         var payload: [UInt8] = []

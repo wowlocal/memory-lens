@@ -162,6 +162,25 @@ extension RemoteMachine {
     }
 
     /// Volumes and one made-up home folder.
+    /// With `MEMORY_LENS_GROW` a folder is counted for some seconds first.
+    func demoScan(_ path: String, _ handler: @escaping @MainActor (DiskReply) -> Void) {
+        let answer = demoReply(path)
+        guard ProcessInfo.processInfo.environment["MEMORY_LENS_GROW"] != nil, case let .folder(folder) = answer else { return handler(answer) }
+        Task {
+            for step in 1...12 {
+                let shares = folder.items.indices.map { min(1, max(0, Double(step) / 4 - Double($0 * 7 % folder.items.count) / 6)) }
+                func part(_ item: DiskReply.Item, _ share: Double) -> DiskReply.Item {
+                    .init(name: item.name, isFolder: item.isFolder, allocated: UInt64(Double(item.allocated) * share), files: UInt64(Double(item.files) * share),
+                          inside: item.inside.enumerated().map { part($1, min(1, max(0, share * 2 - Double($0) / 4))) }.filter { $0.allocated > 0 })
+                }
+                let soFar = zip(folder.items, shares).map { part($0, $1) }.filter { $0.allocated > 0 }.sorted { $0.allocated > $1.allocated }
+                handler(.scanning(files: soFar.reduce(0) { $0 + $1.files }, allocated: soFar.reduce(0) { $0 + $1.allocated }, soFar: soFar))
+                try? await Task.sleep(for: .seconds(1))
+            }
+            handler(answer)
+        }
+    }
+
     func demoReply(_ path: String) -> DiskReply {
         guard !path.isEmpty else {
             let sizes: [(DiskReply.Place.Kind, String, Double)] = [

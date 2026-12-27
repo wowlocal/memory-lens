@@ -13,6 +13,10 @@ package struct TreemapTile: Sendable {
     package var frame = CGRect.zero
     package var level = 0
     package var hasInside = false
+    /// The folder a gathered rest belongs to.
+    var owner = ""
+    /// The same for the same thing after its size changed.
+    package var identity: String { path.isEmpty ? owner + "/…" : path }
 
     /// Height of the line above the parts of a folder.
     package static let header: CGFloat = 24
@@ -49,7 +53,7 @@ package struct TreemapTile: Sendable {
                      kind: DiskKind.of("\(tile.path)/\(part.name)", isFolder: part.isFolder), row: tile.row, level: 1)
             }
             let left = tile.bytes - min(tile.bytes, parts.reduce(0) { $0 + $1.bytes })
-            if left * 200 >= tile.bytes { parts.append(TreemapTile(title: "Остальное", path: "", bytes: left, isFolder: false, kind: tile.kind, row: tile.row, level: 1)) }
+            if left * 200 >= tile.bytes { parts.append(TreemapTile(title: "Остальное", path: "", bytes: left, isFolder: false, kind: tile.kind, row: tile.row, level: 1, owner: tile.path)) }
             parts.sort { $0.bytes > $1.bytes }
             for (part, frame) in zip(parts, squarify(parts.map { Double($0.bytes) }, in: inner)) {
                 var part = part

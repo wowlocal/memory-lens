@@ -59,3 +59,13 @@ extension DiskReply.Place {
     /// The path as people write it, with `~` for the home folder.
     package func shortPath(home: String) -> String { path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path }
 }
+
+extension DiskReply.Folder {
+    /// A folder that is still being counted, with what is known so far.
+    package init(counting path: String, files: UInt64, allocated: UInt64, soFar: [DiskReply.Item]) {
+        let shown = soFar.reduce(0) { $0 + $1.allocated }
+        // Counted a moment apart, the parts may be ahead of the sum.
+        self.init(path: path, scannedAt: 0, allocated: max(allocated, shown), files: files, unreadable: 0, isPartial: false, items: soFar,
+                  omitted: 0, omittedBytes: allocated - min(allocated, shown))
+    }
+}

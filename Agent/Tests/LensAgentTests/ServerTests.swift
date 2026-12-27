@@ -13,9 +13,10 @@ private final class RunningAgent: @unchecked Sendable {
     private var isStopped = false
     private let done = DispatchSemaphore(value: 0)
 
-    init() throws {
+    init(diskProgram: String? = nil) throws {
         store = try temporaryStore()
         nonisolated(unsafe) let server = try AgentServer(store: store, port: 0, addresses: ["127.0.0.1"], name: "test")
+        server.diskProgram = diskProgram
         port = server.port
         key = server.publicKey
         Thread.detachNewThread { [self] in
@@ -52,6 +53,7 @@ private final class Client {
     }
 
     deinit { close(descriptor) }
+    func hangUp() { shutdown(descriptor, SHUT_RDWR) }
 
     func write(_ bytes: [UInt8]) { #expect(Darwin.send(descriptor, bytes, bytes.count, 0) == bytes.count) }
 
@@ -241,6 +243,71 @@ extension Client {
         let cores = try client.first { if case let .cores(loads) = $0 { loads } else { nil } }
         #expect((cores?.count ?? 0) > 0)
         #expect(try client.first { if case .graphics = $0 { true } else { nil } } == true)
+    }
+
+    @Test func aScanOutlivesTheConnection() throws {
+        // Stands in for the disk worker: tells of some progress and then waits for `go`.
+        let folder = FileManager.default.temporaryDirectory.appending(path: "job-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func frame(_ reply: DiskReply) -> String {
+            var writer = WireWriter()
+            reply.write(to: &writer)
+            return ([0, 0, 0, UInt8(writer.bytes.count)] + writer.bytes).map { "\\" + String(repeating: "0", count: 3 - String($0, radix: 8).count) + String($0, radix: 8) }.joined()
+        }
+        let progress = DiskReply.scanning(files: 7, allocated: 8192, soFar: [.init(name: "a", isFolder: true, allocated: 8192, files: 7)])
+        let answer = DiskReply.folder(.init(path: "/x", scannedAt: 1, allocated: 4096, files: 1, unreadable: 0, isPartial: false, items: [], omitted: 0, omittedBytes: 0))
+        let program = folder.appending(path: "worker"), starts = folder.appending(path: "starts"), go = folder.appending(path: "go")
+        try """
+        #!/bin/sh
+        echo "$2 $4" >> '\(starts.path)'
+        printf '\(frame(progress))'
+        while [ ! -e '\(go.path)' ]; do sleep 0.05; done
+        printf '\(frame(answer))'
+        touch '\(folder.path)/ended'
+        """.write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        func started() throws -> [String] { try String(contentsOf: starts, encoding: .utf8).split(separator: "\n").map(String.init) }
+
+        let agent = try RunningAgent(diskProgram: program.path)
+        defer { agent.stop() }
+        let identity = IdentityKey(), token = try agent.store.invite().token
+        func reply(_ client: Client, _ request: UInt64) throws -> DiskReply? {
+            try client.first { if case .disk(request, let reply) = $0 { reply } else { nil } }
+        }
+        do {
+            let phone = try Client.paired(with: agent, identity: identity, token: token)
+            try phone.send(.disk(request: 1, path: "/x", limit: 9, refresh: true))
+            #expect(try reply(phone, 1) == progress)
+            phone.hangUp()
+        }
+        // Back again, it joins the scan and sees at once how far that got.
+        do {
+            let phone = try Client.paired(with: agent, identity: identity)
+            try phone.send(.disk(request: 5, path: "/x", limit: 9, refresh: true))
+            #expect(try reply(phone, 5) == progress)
+            #expect(try started() == ["/x 1"])
+            phone.hangUp()
+        }
+        // It ends with nobody listening. Asking for new sizes afterwards takes the ones just counted.
+        Thread.sleep(forTimeInterval: 0.2)
+        try Data().write(to: go)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appending(path: "ended").path) { Thread.sleep(forTimeInterval: 0.05) }
+        Thread.sleep(forTimeInterval: 0.2)
+        let phone = try Client.paired(with: agent, identity: identity)
+        try phone.send(.disk(request: 6, path: "/x", limit: 9, refresh: true))
+        #expect(try reply(phone, 6) == progress)
+        #expect(try reply(phone, 6) == answer)
+        let runs = try started()
+        #expect(runs == ["/x 1", "/x 0"])
+        // An explicit stop ends the scan, so that the next request starts another.
+        try FileManager.default.removeItem(at: go)
+        try phone.send(.disk(request: 7, path: "/x", limit: 9, refresh: true))
+        #expect(try reply(phone, 7) == progress)
+        try phone.send(.disk(request: 8, path: "", limit: 0, refresh: true))
+        try phone.send(.disk(request: 9, path: "/x", limit: 9, refresh: true))
+        #expect(try reply(phone, 9) == progress)
+        #expect(try started().count == 4)
     }
 
     @Test func onlyTheTailnetIsIntroduced() throws {

@@ -30,6 +30,24 @@ public final class DiskScanner: @unchecked Sendable {
     private var progressValue = Progress()
     private var isCancelled = false
 
+    /// The upper two levels during a first scan, to show sizes while they grow. Every folder
+    /// knows its place here, so adding to it takes one step however deep the folder is.
+    private struct Place { var folder: Int32, parent: Int32, allocated: UInt64 = 0, files: UInt32 = 0 }
+    private var places: [Place] = []
+    private var placeOf: [Int32] = []
+
+    /// What each worker reads and since which second of the walk. Opening a folder can take for ever: a disk of the
+    /// network is gone, or macOS waits for somebody to allow the access.
+    private var reading: [Int: (folder: Int32, since: Int)] = [:]
+    /// Counted instead of read from a clock, which may go on while the machine sleeps.
+    private var second = 0
+    private var lastWorker = 0
+    private var over = pthread_cond_t()
+    /// In seconds. Longer than a sleeping disk needs to wake up.
+    var patience = 15
+    /// Lets a test hold up a folder.
+    var willRead: (([CChar]) -> Void)?
+
     /// Nil when `path` is not a readable folder. It must be absolute.
     public init?(_ path: String) {
         guard path.utf8.first == 47, let resolved = realpath(path, nil) else { return nil }
@@ -59,11 +77,13 @@ public final class DiskScanner: @unchecked Sendable {
         #endif
         pthread_mutex_init(&mutex, nil)
         pthread_cond_init(&wake, nil)
+        pthread_cond_init(&over, nil)
     }
 
     deinit {
         pthread_mutex_destroy(&mutex)
         pthread_cond_destroy(&wake)
+        pthread_cond_destroy(&over)
     }
 
     private func locked<T>(_ body: () -> T) -> T {
@@ -78,6 +98,7 @@ public final class DiskScanner: @unchecked Sendable {
         locked {
             isCancelled = true
             pthread_cond_broadcast(&wake)
+            pthread_cond_broadcast(&over)
         }
     }
 
@@ -87,8 +108,10 @@ public final class DiskScanner: @unchecked Sendable {
 
     /// Blocks until the walk ends. Nil when it was cancelled.
     public func run(threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
+        locked { (places, placeOf) = ([Place(folder: 0, parent: -1)], [0]) }
         walk(threads)
         return locked {
+            (places, placeOf) = ([], [])
             guard !isCancelled else { return nil }
             tree.links = links.map { .init(inode: $0.key, folder: $0.value) }
             tree.finish()
@@ -97,9 +120,65 @@ public final class DiskScanner: @unchecked Sendable {
     }
 
     private func walk(_ threads: Int) {
-        let workers = (0..<threads).compactMap { _ in Threads.start { self.work() } }
-        if workers.isEmpty { work() }
-        for worker in workers { pthread_join(worker, nil) }
+        for _ in 0..<threads { startWorker() }
+        locked {
+            while working > 0 || !waiting.isEmpty, !isCancelled {
+                var time = timespec()
+                clock_gettime(CLOCK_REALTIME, &time)
+                time.tv_sec += 1
+                if pthread_cond_timedwait(&over, &mutex, &time) == ETIMEDOUT { second += 1 }
+                giveUpOnStuckFolders()
+            }
+        }
+    }
+
+    private func startWorker() {
+        let id = locked {
+            lastWorker += 1
+            return lastWorker
+        }
+        if Threads.start({ self.work(id) }) == nil { work(id) }
+    }
+
+    /// The thread stays behind until its call returns; another one takes over.
+    private func giveUpOnStuckFolders() {
+        for (worker, job) in reading where second - job.since > patience {
+            reading[worker] = nil
+            tree.folders[Int(job.folder)].unreadable += 1
+            working -= 1
+            lastWorker += 1
+            let id = lastWorker
+            Threads.start { self.work(id) }
+            pthread_cond_broadcast(&wake)
+        }
+    }
+
+    /// The largest folders of the first level with what is counted so far, and the largest things
+    /// inside them. Empty outside of a first scan.
+    func soFar(limit: Int = 40) -> [DiskReply.Item] {
+        locked {
+            guard places.count > 1 else { return [] }
+            var inside: [Int32: [Int]] = [:], sums = places
+            for index in places.indices.dropFirst().reversed() where places[index].parent > 0 {
+                let parent = places[index].parent
+                sums[Int(parent)].allocated += places[index].allocated
+                sums[Int(parent)].files = sums[Int(parent)].files &+ places[index].files
+                if places[index].allocated > 0 { inside[parent, default: []].append(index) }
+            }
+            func item(_ index: Int) -> DiskReply.Item {
+                .init(name: String(decoding: tree.name(Int(places[index].folder)), as: UTF8.self), isFolder: true,
+                      allocated: sums[index].allocated, files: UInt64(sums[index].files))
+            }
+            let top = places.indices.dropFirst().filter { places[$0].parent == 0 && sums[$0].allocated > 0 }
+                .sorted { sums[$0].allocated > sums[$1].allocated }.prefix(limit)
+            return top.enumerated().map { rank, index in
+                var result = item(index)
+                if rank < 12, sums[index].allocated * 40 >= progressValue.allocated {
+                    result.inside = (inside[Int32(index)] ?? []).sorted { sums[$0].allocated > sums[$1].allocated }.prefix(8).map(item)
+                }
+                return result
+            }
+        }
     }
 
     // MARK: Update
@@ -182,23 +261,33 @@ public final class DiskScanner: @unchecked Sendable {
     /// A file with several names takes space once.
     private func count(_ inode: UInt64, _ allocated: UInt64, in folder: Int32) -> Bool {
         guard links.updateValue(links[inode] ?? folder, forKey: inode) == nil else { return false }
-        tree.folders[Int(folder)].allocated += allocated
-        tree.folders[Int(folder)].files += 1
+        add(allocated, files: 1, to: folder)
         return true
+    }
+
+    private func add(_ allocated: UInt64, files: UInt32, to folder: Int32) {
+        tree.folders[Int(folder)].allocated += allocated
+        tree.folders[Int(folder)].files += files
+        guard !places.isEmpty else { return }
+        let place = Int(placeOf[Int(folder)])
+        places[place].allocated += allocated
+        places[place].files = places[place].files &+ files
     }
 
     // MARK: Worker
 
-    private func work() {
+    private func work(_ id: Int) {
         lowerPriority()
         let reader = DirectoryReader()
         var path: [CChar] = []
         var found: [(name: [UInt8], entry: DiskEntry)] = [], linked: [DiskEntry] = []
-        while let folder = next(&path) {
+        while let folder = next(&path, for: id) {
             var allocated: UInt64 = 0, files: UInt32 = 0
             found.removeAll(keepingCapacity: true)
             linked.removeAll(keepingCapacity: true)
-            let isReadable = reader.read(path) { entry in
+            willRead?(path)
+            // A folder with a million files takes its time, but answers.
+            let isReadable = reader.read(path, progress: { self.locked { if self.reading[id] != nil { self.reading[id]?.since = self.second } } }) { entry in
                 if entry.isDirectory {
                     allocated += entry.allocated
                     if !entry.isDataless, !entry.isMountPoint, devices.contains(entry.device & 0xFFFF_FFFF) { found.append((entry.name, entry)) }
@@ -210,7 +299,7 @@ public final class DiskScanner: @unchecked Sendable {
                 }
             }
             if !skipped.isEmpty, !found.isEmpty { skipPrivate(&found, in: path) }
-            finish(folder, isReadable: isReadable, allocated: allocated, files: files, found: found, linked: linked)
+            guard finish(folder, for: id, isReadable: isReadable, allocated: allocated, files: files, found: found, linked: linked) else { return }
         }
     }
 
@@ -223,7 +312,7 @@ public final class DiskScanner: @unchecked Sendable {
     }
 
     /// Takes a folder to read and writes its path. Nil when there is nothing left to do.
-    private func next(_ path: inout [CChar]) -> Int32? {
+    private func next(_ path: inout [CChar], for id: Int) -> Int32? {
         locked {
             while waiting.isEmpty, working > 0, !isCancelled { pthread_cond_wait(&wake, &mutex) }
             guard !isCancelled, let folder = waiting.popLast() else {
@@ -231,6 +320,7 @@ public final class DiskScanner: @unchecked Sendable {
                 return nil
             }
             working += 1
+            reading[id] = (folder, second)
             var chain: [Int] = [], current = Int(folder)
             while current > 0 {
                 chain.append(current)
@@ -247,9 +337,11 @@ public final class DiskScanner: @unchecked Sendable {
         }
     }
 
-    private func finish(_ folder: Int32, isReadable: Bool, allocated: UInt64, files: UInt32,
-                        found: [(name: [UInt8], entry: DiskEntry)], linked: [DiskEntry]) {
+    /// False when the folder was given up meanwhile, and this worker with it.
+    private func finish(_ folder: Int32, for id: Int, isReadable: Bool, allocated: UInt64, files: UInt32,
+                        found: [(name: [UInt8], entry: DiskEntry)], linked: [DiskEntry]) -> Bool {
         locked {
+            guard reading.removeValue(forKey: id) != nil else { return false }
             var found = found
             if let known {
                 held += linked.map { (folder, $0.inode, $0.allocated) }
@@ -263,20 +355,25 @@ public final class DiskScanner: @unchecked Sendable {
                     progressValue.files += 1
                 }
             }
-            tree.folders[Int(folder)].allocated += allocated
-            tree.folders[Int(folder)].files += files
+            add(allocated, files: files, to: folder)
             if !isReadable { tree.folders[Int(folder)].unreadable += 1 }
             for (name, _) in found {
                 if known == nil { waiting.append(Int32(tree.folders.count)) } else { fresh.append(Int32(tree.folders.count)) }
                 tree.folders.append(.init(parent: folder, nameStart: UInt32(tree.names.count), nameLength: UInt16(name.count),
                                           allocated: 0, files: 0))
                 tree.names.append(contentsOf: name)
+                guard !places.isEmpty else { continue }
+                let place = placeOf[Int(folder)], isUpper = places[Int(place)].folder == folder && places[Int(place)].parent <= 0
+                placeOf.append(isUpper ? Int32(places.count) : place)
+                if isUpper { places.append(Place(folder: Int32(tree.folders.count - 1), parent: place)) }
             }
             progressValue.folders += 1
             progressValue.files += Int(files)
             progressValue.allocated += allocated
             working -= 1
             if found.count > 1 || (working == 0 && waiting.isEmpty) { pthread_cond_broadcast(&wake) } else if found.count == 1 { pthread_cond_signal(&wake) }
+            if working == 0, waiting.isEmpty { pthread_cond_signal(&over) }
+            return true
         }
     }
 

@@ -77,7 +77,8 @@ enum ProtectedFolders {
             return []
         }
         return Set(["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Library/Containers", "Library/Group Containers",
-                    "Library/Mobile Documents", "Library/CloudStorage"].map { "\(home)/\($0)" })
+                    "Library/Mobile Documents", "Library/CloudStorage", "Library/Calendars", "Library/Reminders",
+                    "Library/Application Support/AddressBook", "Library/Caches/com.apple.Music", "Library/Caches/com.apple.TV"].map { "\(home)/\($0)" })
         #else
         return []
         #endif

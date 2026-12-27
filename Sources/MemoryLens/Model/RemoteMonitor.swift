@@ -70,6 +70,8 @@ final class RemoteMonitor: MachineMonitor {
         machine.browse(path, refresh: refresh, handler: handler)
     }
 
+    func cancelBrowsing() { machine.cancelBrowsing() }
+
     func refreshNow() { machine.isOnline ? machine.refresh() : fleet.reconnect() }
 
     func inspect(_ pid: Int32) async -> ProcessInspection? { await machine.inspect(pid).map(ProcessInspection.init) }

@@ -29,7 +29,7 @@ final class DirectoryReader {
     deinit { buffer.deallocate() }
 
     /// False when the directory cannot be opened or read to the end.
-    func read(_ path: UnsafePointer<CChar>, _ body: (DiskEntry) -> Void) -> Bool {
+    func read(_ path: UnsafePointer<CChar>, progress: () -> Void = {}, _ body: (DiskEntry) -> Void) -> Bool {
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
@@ -48,6 +48,7 @@ final class DirectoryReader {
                 if errno == EINTR { continue }
                 return false
             }
+            if count > 100 { progress() }
             var entry = buffer
             for _ in 0..<count {
                 let length = Int(entry.loadUnaligned(as: UInt32.self))
@@ -90,7 +91,7 @@ final class DirectoryReader {
         return result.name.isEmpty ? nil : result
     }
     #else
-    func read(_ path: UnsafePointer<CChar>, _ body: (DiskEntry) -> Void) -> Bool {
+    func read(_ path: UnsafePointer<CChar>, progress: () -> Void = {}, _ body: (DiskEntry) -> Void) -> Bool {
         let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { return false }
         guard let stream = fdopendir(descriptor) else {
@@ -98,7 +99,10 @@ final class DirectoryReader {
             return false
         }
         defer { closedir(stream) }
+        var count = 0
         while let entry = readdir(stream) {
+            count += 1
+            if count % 4096 == 0 { progress() }
             withUnsafePointer(to: &entry.pointee.d_name) { field in
                 field.withMemoryRebound(to: CChar.self, capacity: 256) { name in
                     let length = strlen(name)

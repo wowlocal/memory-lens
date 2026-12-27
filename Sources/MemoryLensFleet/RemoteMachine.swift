@@ -101,7 +101,16 @@ package final class RemoteMachine: Identifiable {
     /// The folder being looked at. Replies to earlier requests are dropped.
     /// Grows when sizes of folders were counted again.
     @ObservationIgnored package var diskStamp = 0
-    @ObservationIgnored var browsing: (request: UInt64, handler: @MainActor (DiskReply) -> Void)?
+    /// The folder on its way. It survives a lost connection: the scan goes on over there, and
+    /// the same question asked again joins it.
+    struct Browsing {
+        var request: UInt64
+        var path: String
+        var limit: UInt32
+        var refresh: Bool
+        var handler: @MainActor (DiskReply) -> Void
+    }
+    @ObservationIgnored var browsing: Browsing?
 
     /// Set when this Mac reaches the machine through ssh. Such a machine stays in the list of
     /// this Mac only: other devices have neither its keys nor its configuration.

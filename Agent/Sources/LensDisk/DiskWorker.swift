@@ -65,12 +65,17 @@ public enum DiskWorker {
         pthread_mutex_unlock(&mutex)
         guard isFirst else { return }
         Threads.start {
+            var turn = 0
             while true {
                 usleep(500_000)
                 pthread_mutex_lock(&mutex)
-                let progress = current?.progress ?? .init()
+                let scanner = current
                 pthread_mutex_unlock(&mutex)
-                send(.scanning(files: UInt64(progress.files), allocated: progress.allocated))
+                let progress = scanner?.progress ?? .init()
+                // The folders are worth more bytes, but not twice a second.
+                let soFar = turn % 2 == 0 ? scanner?.soFar() ?? [] : []
+                turn += 1
+                send(.scanning(files: UInt64(progress.files), allocated: progress.allocated, soFar: soFar))
             }
         }
     }
