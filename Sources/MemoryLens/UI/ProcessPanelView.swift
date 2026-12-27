@@ -472,6 +472,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
         menu.addItem(withTitle: "Скопировать", action: #selector(copy(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Скопировать PID", action: #selector(copyPID(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: selectedProcesses.count == 1 ? "Скопировать путь" : "Скопировать пути", action: #selector(copyPaths(_:)), keyEquivalent: "").target = self
         if selectedProcesses.count == 1 {
             menu.addItem(withTitle: "Сведения о процессе", action: #selector(inspectSelection(_:)),
                          keyEquivalent: "").target = self
@@ -509,6 +510,18 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     @objc private func copyPID(_ sender: Any?) {
         write(selectedProcesses.map { String($0.id) }.joined(separator: " "))
+    }
+
+    /// Paths are read only when wanted, here or by the agent.
+    @objc private func copyPaths(_ sender: Any?) {
+        let read = inspector.read, processes = selectedProcesses
+        Task {
+            var paths: [String] = []
+            for process in processes {
+                if let path = await read(process.id)?.executablePath, !paths.contains(path) { paths.append(path) }
+            }
+            paths.isEmpty ? NSSound.beep() : write(paths.joined(separator: "\n"))
+        }
     }
 
     private func write(_ text: String) {

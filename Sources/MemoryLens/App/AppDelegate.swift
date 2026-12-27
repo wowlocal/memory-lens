@@ -14,8 +14,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }()
 
+    /// New readings wait until the list under the fingers stands still.
+    private func holdReadingsWhileScrolling() {
+        for (name, isMoving) in [(NSScrollView.willStartLiveScrollNotification, true), (NSScrollView.didEndLiveScrollNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { StillGate.shared.isMoving = isMoving }
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
+        holdReadingsWhileScrolling()
         let controller = MainWindowController()
         windowController = controller
         controller.showWindow(nil)

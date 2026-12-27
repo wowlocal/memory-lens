@@ -117,8 +117,17 @@ extension RemoteMachine {
         }
         var paths: [String: ProcessSnapshot.PathClass] = [:]
         let (work, workers) = demoWork(system)
+        // `MEMORY_LENS_DEMO_CROWD=1` makes the list as long as on a busy Mac, with a new order at every reading.
+        let crowds: [ProcessSnapshot] = ProcessInfo.processInfo.environment["MEMORY_LENS_DEMO_CROWD"] == nil || index != 1 ? [] : (0..<4).compactMap { turn in
+            let crowd = (0..<2800).map { number -> ProcessRecord in
+                let group = number % 780, size = UInt64(2 << 20) * UInt64(1 + (group * 7919 + turn * 37) % 400), load = UInt64((group * 31 + turn * 977 + number) % 900)
+                return ProcessRecord(WireProcess(pid: Int32(20_000 + number), parent: 1, identity: "/Applications/Program \(group).app/Contents/MacOS/Helper \(number)",
+                                                 footprint: size, compressed: size / 4, cpu: load), graphics: load / 20)
+            }
+            return try? ProcessSnapshot.build(records + workers + crowd, pathCache: &paths)
+        }
         if index % 2 == 1 { machine.work = work }
-        if let snapshot = try? ProcessSnapshot.build(records + (index % 2 == 1 ? workers : []), pathCache: &paths) { machine.record(snapshot) }
+        if let snapshot = try? ProcessSnapshot.build(records + (index % 2 == 1 ? workers : []), pathCache: &paths) { machine.record(snapshot.reconciled(with: sample(start), cores: cores)) }
         machine.cores = (0..<cores).map { core in
             let slope: Double = 1.9 - 1.6 * Double(core) / Double(cores)
             return UInt8(clamping: Int(100 * cpu * slope * (1 + 0.25 * wave(Double(core) * 40, 1))))
@@ -155,8 +164,10 @@ extension RemoteMachine {
             var time = start
             while !Task.isCancelled, let machine {
                 time += 3
-                machine.record(sample(time))
-                if let snapshot = machine.snapshot { machine.record(snapshot) }
+                let reading = sample(time), next = crowds.isEmpty ? machine.snapshot : crowds[Int(time / 3) % crowds.count]
+                let snapshot = await Task.detached { next?.reconciled(with: reading, cores: cores) }.value
+                StillGate.shared.perform { machine.record(reading) }
+                if let snapshot { StillGate.shared.perform(key: "processes " + machine.id) { machine.record(snapshot) } }
                 try? await Task.sleep(for: .milliseconds(pace))
             }
         }

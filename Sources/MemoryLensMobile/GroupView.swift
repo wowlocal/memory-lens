@@ -35,6 +35,7 @@ struct GroupView: View {
                     ForEach(MemoryQuery.processes(in: group, sort: sort)) { process in
                         Button { inspected = process } label: { ProcessRow(process: process, terms: machine.terms) }
                             .foregroundStyle(.primary)
+                            .contextMenu { CopyProcessButtons(machine: machine, process: process) }
                     }
                 }
             } else {
@@ -44,6 +45,11 @@ struct GroupView: View {
         .navigationTitle(group?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if let group {
+                Menu("Скопировать", systemImage: "doc.on.doc") {
+                    CopyProgramButtons(machine: machine, id: groupID, name: group.name, path: group.kind.path)
+                }
+            }
             Menu("Сортировка", systemImage: "arrow.up.arrow.down") {
                 Picker("Сортировка", selection: $sort) {
                     Text("В RAM").tag(ProcessSortKey.physical)
@@ -79,6 +85,18 @@ struct ProcessRow: View {
         }
         .monospacedDigit()
         .contentShape(.rect)
+    }
+}
+
+struct CopyProcessButtons: View {
+    let machine: RemoteMachine
+    let process: ProcessMemory
+
+    var body: some View {
+        // The list of processes does without paths to stay small, so the agent is asked for this one.
+        CopyButton(title: "Скопировать путь") { await machine.inspect(process.id)?.path }
+        CopyButton(title: "Скопировать PID", symbol: "number") { String(process.id) }
+        CopyButton(title: "Скопировать название", symbol: "textformat") { process.name }
     }
 }
 
@@ -125,7 +143,12 @@ struct ProcessInspectorView: View {
             }
             .navigationTitle(process.name)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu("Скопировать", systemImage: "doc.on.doc") { CopyProcessButtons(machine: machine, process: process) }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } }
+            }
         }
         .presentationDetents([.medium, .large])
         .task {

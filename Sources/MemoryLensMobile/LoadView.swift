@@ -69,12 +69,20 @@ struct LoadCard: View {
             }
             if !isGPU, !machine.cores.isEmpty { CoreBars(loads: machine.cores) }
             Picker("Период", selection: $period) { ForEach(Period.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
-            Chart(points) { point in
+            Chart(Self.drawn(points)) { point in
                 AreaMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
                     .foregroundStyle(color.opacity(0.16))
                 LineMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
                     .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
-                if point.id == picked?.id { RuleMark(x: .value("Время", point.date)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1)) }
+            }
+            // Apart from the line, so that a finger on the chart does not build the line anew.
+            .chartOverlay { chart in
+                if let picked, let frame = chart.plotFrame, let x = chart.position(forX: picked.date) {
+                    GeometryReader { area in
+                        Rectangle().fill(.secondary).frame(width: 1, height: area[frame].height).offset(x: area[frame].minX + x, y: area[frame].minY)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .chartXScale(domain: Date.now.addingTimeInterval(-period.length)...Date.now)
             .chartYScale(domain: 0...1)
@@ -92,6 +100,20 @@ struct LoadCard: View {
                 await machine.updateHistory(isLong: period == .month)
                 try? await Task.sleep(for: .seconds(60))
             }
+        }
+    }
+
+    /// A month has thousands of points, and a phone some hundreds of pixels. The lowest and the
+    /// highest of neighbors stay, so that no peak is lost.
+    private static func drawn(_ points: [Point], atMost limit: Int = 320) -> [Point] {
+        guard points.count > limit else { return points }
+        let size = (points.count * 2 + limit - 1) / limit
+        return stride(from: 0, to: points.count, by: size).flatMap { start -> [Point] in
+            let part = points[start..<min(start + size, points.count)]
+            // The ends of a gap must stay where they are.
+            guard let first = part.first, let last = part.last, first.segment == last.segment else { return Array(part) }
+            guard let low = part.min(by: { $0.value < $1.value }), let high = part.max(by: { $0.value < $1.value }), low.id != high.id else { return [first] }
+            return low.id < high.id ? [low, high] : [high, low]
         }
     }
 
@@ -119,18 +141,22 @@ struct LoadCard: View {
     }
 }
 
+/// Drawn in one pass: a server has a hundred cores.
 struct CoreBars: View {
     let loads: [UInt8]
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: loads.count > 24 ? 2 : 4) {
-            ForEach(Array(loads.enumerated()), id: \.offset) { _, load in
-                GeometryReader { area in
-                    RoundedRectangle(cornerRadius: 2).fill(Color(.quaternarySystemFill))
-                    RoundedRectangle(cornerRadius: 2).fill(Palette.anonymous)
-                        .frame(height: area.size.height * CGFloat(min(100, load)) / 100).frame(maxHeight: .infinity, alignment: .bottom)
-                }
+        Canvas { context, size in
+            let gap: CGFloat = loads.count > 24 ? 2 : 4
+            let width = (size.width - gap * CGFloat(loads.count - 1)) / CGFloat(max(1, loads.count))
+            var tracks = Path(), bars = Path()
+            for (index, load) in loads.enumerated() {
+                let x = (width + gap) * CGFloat(index), height = size.height * CGFloat(min(100, load)) / 100
+                tracks.addRoundedRect(in: CGRect(x: x, y: 0, width: width, height: size.height), cornerSize: CGSize(width: 2, height: 2))
+                if height > 0 { bars.addRoundedRect(in: CGRect(x: x, y: size.height - height, width: width, height: height), cornerSize: CGSize(width: 2, height: min(2, height / 2))) }
             }
+            context.fill(tracks, with: .color(Color(.quaternarySystemFill)))
+            context.fill(bars, with: .color(Palette.anonymous))
         }
         .frame(height: 34)
         .accessibilityElement()

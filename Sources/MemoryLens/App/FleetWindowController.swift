@@ -63,7 +63,7 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         tableView.rowHeight = MachineCellView.height(for: focus)
         tableView.backgroundColor = .clear
         tableView.onOpen = { [weak self] row in
-            if let self, let machine = machine(at: row) { coordinator.open(machine) }
+            if let self, let machine = machine(at: row) { coordinator.open(machine, section: focus.section) }
         }
         tableView.dataSource = self
         tableView.delegate = self
@@ -288,7 +288,7 @@ extension FleetWindowController {
     @objc func refresh(_ sender: Any?) { fleet.refresh() }
 
     @objc private func openClicked(_ sender: Any?) {
-        if let machine = machine(at: tableView.clickedRow) { coordinator.open(machine) }
+        if let machine = machine(at: tableView.clickedRow) { coordinator.open(machine, section: focus.section) }
     }
 
     @objc private func showDevices(_ sender: Any?) {
@@ -396,7 +396,7 @@ extension FleetWindowController {
         (sender.representedObject as? MachineID).flatMap { fleet.machine($0) }
     }
 
-    @objc private func openMachine(_ sender: NSMenuItem) { machine(of: sender).map(coordinator.open) }
+    @objc private func openMachine(_ sender: NSMenuItem) { machine(of: sender).map { coordinator.open($0, section: focus.section) } }
     @objc private func makeHome(_ sender: NSMenuItem) { machine(of: sender).map { fleet.setHome($0.id) } }
 
     @objc private func editAddresses(_ sender: NSMenuItem) {

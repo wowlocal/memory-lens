@@ -1,5 +1,6 @@
 #if os(iOS)
 import LensWire
+import MemoryLensCore
 import MemoryLensFleet
 import SwiftUI
 
@@ -7,7 +8,9 @@ public struct MemoryLensMobileApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var model = AppModel()
 
-    public init() {}
+    public init() {
+        StillGate.shared.isTracking = { RunLoop.main.currentMode == .tracking }
+    }
 
     public var body: some Scene {
         WindowGroup {
@@ -18,6 +21,9 @@ public struct MemoryLensMobileApp: App {
                 .onOpenURL { model.open($0) }
                 // Nothing runs in the background: no connections, no traffic.
                 .onChange(of: phase, initial: true) { model.fleet?.isActive = phase != .background }
+                #if DEBUG
+                .task { ScrollProbe.startIfWanted() }
+                #endif
         }
     }
 }

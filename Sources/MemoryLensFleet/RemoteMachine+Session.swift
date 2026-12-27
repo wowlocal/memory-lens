@@ -68,7 +68,7 @@ extension RemoteMachine {
         }
 
         try await withTaskCancellationHandler {
-            for try await update in Self.updates(from: link) {
+            for try await update in Self.updates(from: link, cores: greeting?.info.cores) {
                 lastMessage = .now
                 switch update {
                 case let .message(.welcome(info)):
@@ -87,18 +87,26 @@ extension RemoteMachine {
                         greeting = (Envelope.digest(messages), info, roster)
                     }
                     onEvent(self, .roster(roster))
-                case let .system(sample): record(sample)
-                case let .snapshot(snapshot): record(snapshot)
+                case let .system(sample): StillGate.shared.perform { [weak self] in self?.record(sample) }
+                case let .snapshot(snapshot): StillGate.shared.perform(key: "processes " + id) { [weak self] in self?.record(snapshot) }
                 case let .message(message):
                     switch message {
-                    case let .cores(loads): cores = loads
+                    case let .cores(loads): StillGate.shared.perform(key: "cores " + id) { [weak self] in self?.cores = loads }
                     case let .work(report):
-                        work = report
-                        onWork?()
+                        StillGate.shared.perform(key: "work " + id) { [weak self] in
+                            self?.work = report
+                            self?.onWork?()
+                        }
                     case let .disk(request, reply):
                         guard let browsing, browsing.request == request else { break }
-                        if case .scanning = reply {} else { self.browsing = nil }
-                        browsing.handler(reply)
+                        if case .scanning = reply {
+                            StillGate.shared.perform(key: "disk") { [weak self] in
+                                if let browsing = self?.browsing, browsing.request == request { browsing.handler(reply) }
+                            }
+                        } else {
+                            self.browsing = nil
+                            browsing.handler(reply)
+                        }
                     case let .details(request, _), let .result(request, _, _), let .history(request, _):
                         requests.removeValue(forKey: request)?.resume(returning: message)
                     default: break
@@ -121,24 +129,28 @@ extension RemoteMachine {
     enum Update: Sendable { case message(AgentMessage), system(SystemSample), snapshot(ProcessSnapshot) }
 
     /// Rebuilds process lists away from the main thread.
-    private nonisolated static func updates(from link: AgentLink) -> AsyncThrowingStream<Update, any Error> {
+    private nonisolated static func updates(from link: AgentLink, cores: Int?) -> AsyncThrowingStream<Update, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task.detached(priority: .userInitiated) {
                 var decoder = ProcessFrameDecoder(), system = SystemFrameDecoder()
                 var paths: [String: ProcessSnapshot.PathClass] = [:]
                 var graphics: [Int32: UInt64] = [:]
+                var cores = cores, latest: SystemSample?
                 do {
                     for try await message in link.messages {
                         do {
                             switch message {
                             case let .system(update):
-                                continuation.yield(.system(try system.apply(update)))
+                                let sample = try system.apply(update)
+                                latest = sample
+                                continuation.yield(.system(sample))
                                 continue
                             case let .processes(update):
                                 try decoder.apply(update)
                             case let .graphics(loads):
                                 graphics = loads
                             default:
+                                if case let .welcome(info) = message { cores = info.cores }
                                 continuation.yield(.message(message))
                                 continue
                             }
@@ -147,7 +159,7 @@ extension RemoteMachine {
                         }
                         let records = decoder.processes.map { ProcessRecord($0, graphics: graphics[$0.pid]) }
                         if let snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
-                            continuation.yield(.snapshot(snapshot))
+                            continuation.yield(.snapshot(latest.map { snapshot.reconciled(with: $0, cores: cores) } ?? snapshot))
                         }
                     }
                     continuation.finish()
@@ -266,5 +278,12 @@ extension History {
         let last = points.last?.minute ?? 0
         points += news.points.drop { $0.minute <= last }
         points.removeFirst(max(0, points.count - (minutesPerPoint == 1 ? 1440 : 2880)))
+    }
+}
+
+extension ProcessSnapshot {
+    func reconciled(with sample: SystemSample, cores: Int?) -> ProcessSnapshot {
+        guard let memory = SystemMemory(sample)?.physical else { return self }
+        return reconciled(with: memory, load: sample.cpuUse.flatMap { use in cores.map { use * Double($0) } })
     }
 }

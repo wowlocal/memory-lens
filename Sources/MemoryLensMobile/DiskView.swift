@@ -171,6 +171,7 @@ struct FolderView: View {
             } else {
                 Button("Пересчитать", systemImage: "arrow.clockwise") { load(refresh: true) }
             }
+            if DiskReply.Origin.list(path) == nil { CopyButton(title: "Скопировать путь") { path } }
         }
         .task { if folder == nil { load() } }
         // A folder inside was counted again meanwhile.
@@ -300,6 +301,7 @@ struct FolderView: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .contextMenu { CopyButton(title: "Скопировать путь") { folder.path(of: item) } }
     }
 
     /// One bar with the share of each kind, and its legend.
@@ -345,6 +347,7 @@ private struct FolderMap: View {
                             TileView(tile: tile)
                         }
                     }
+                    .contextMenu { CopyButton(title: "Скопировать путь") { tile.path } }
                     .frame(width: max(0, tile.frame.width - 2), height: max(0, tile.frame.height - 2))
                     .offset(x: tile.frame.minX + 1, y: tile.frame.minY + 1)
                 }

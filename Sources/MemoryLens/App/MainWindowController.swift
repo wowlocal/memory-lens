@@ -33,7 +33,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var historyLoadedAt = Date.distantPast
     /// The sections with the whole window hid it, so the others bring it back.
     private var hidSidebar = true
-    private var reconciledWith: PhysicalMemory?
     private var query = ""
     private var snapshot: ProcessSnapshot?
     private var peaks: [ProcessGroup.ID: UInt64] = [:]
@@ -145,8 +144,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             switch result {
             case let .success(raw):
                 // The list on the left adds up to the RAM card above.
-                reconciledWith = monitor.system?.physical
-                let snapshot = reconciledWith.map { raw.reconciled(with: $0, load: monitor.coresUsed) } ?? raw
+                let snapshot = raw.memory == nil ? monitor.system.map { raw.reconciled(with: $0.physical, load: monitor.coresUsed) } ?? raw : raw
                 self.snapshot = snapshot
                 for group in snapshot.groups {
                     if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
@@ -185,11 +183,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return
         }
 
-        visibleGroups = MemoryQuery.groups(in: snapshot, metric: metric, search: query)
-        if !metric.isMemory, MemoryQuery.normalized(query).isEmpty {
-            // Hundreds of idle programs only hide the few that work.
-            visibleGroups.removeAll { (metric.value($0) ?? 0) < 1 && $0.id != selectedGroupID }
-        }
+        // Hundreds of idle programs only hide the few that work.
+        visibleGroups = MemoryQuery.groups(in: snapshot, metric: metric, search: query, least: metric.isMemory ? 0 : 1, keeping: selectedGroupID)
 
         if let pending = pendingGroupQuery {
             pendingGroupQuery = nil
@@ -269,8 +264,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The card and the list are read at different moments. Divide the newest reading anew, so
     /// that the two always show the same sum.
     private func reconcileRAM() {
-        guard section == .memory, let memory = monitor.system?.physical, let snapshot, memory != reconciledWith else { return }
-        reconciledWith = memory
+        guard section == .memory, let memory = monitor.system?.physical, let snapshot, memory != snapshot.memory else { return }
         self.snapshot = snapshot.reconciled(with: memory)
         rebuildGroups()
     }

@@ -45,7 +45,8 @@ struct FleetView: View {
         } detail: {
             NavigationStack {
                 if let machine = chosen {
-                    MachineView(machine: machine).id(machine.id)
+                    // What was compared outside is what one wants to see inside.
+                    MachineView(machine: machine, section: focus.section ?? .overview).id(machine.id)
                 } else if !isCompact, !fleet.machines.isEmpty {
                     OverviewPage(focus: $focus) { selection = .machine($0) }
                 } else {
@@ -59,7 +60,7 @@ struct FleetView: View {
         }
         .onChange(of: showsLoad, initial: true) { fleet.overviewShowsLoad = showsLoad }
         .onChange(of: chosen?.id, initial: true) {
-            fleet.opened = chosen.map { [$0.id: .overview] } ?? [:]
+            fleet.opened = chosen.map { [$0.id: focus.section ?? .overview] } ?? [:]
         }
         // The window of an iPad can become as narrow as a phone and back.
         .onChange(of: isCompact, initial: true) {

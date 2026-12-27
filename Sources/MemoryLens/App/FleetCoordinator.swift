@@ -31,8 +31,10 @@ final class FleetCoordinator {
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
-    func open(_ machine: RemoteMachine) {
+    /// `section` is what the machines were compared by. Without it an open window stays as it was.
+    func open(_ machine: RemoteMachine, section: MachineSection? = nil) {
         if let controller = windows[machine.id] {
+            if let section { controller.show(section) }
             controller.window?.makeKeyAndOrderFront(nil)
             return
         }
@@ -43,6 +45,7 @@ final class FleetCoordinator {
             self?.setVisible(false, owner: machine.id)
             self?.windows[machine.id] = nil
         }
+        if let section { controller.show(section) }
         controller.showWindow(nil)
     }
 

@@ -7,11 +7,17 @@ import SwiftUI
 struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
-    @State private var section = MachineSection.overview
+    @State private var section: MachineSection
     private var metric: Metric { section.metric ?? .physical }
     @State private var search = ""
     /// Sorting hundreds of programs belongs to a new list, not to every redraw.
-    @State private var ranked: [ProcessGroup] = []
+    @State private var programs: [ProgramRow] = []
+
+    /// `section` is the one to begin with.
+    init(machine: RemoteMachine, section: MachineSection = .overview) {
+        self.machine = machine
+        _section = State(initialValue: section)
+    }
 
     var body: some View {
         Group {
@@ -47,7 +53,7 @@ struct MachineView: View {
                 switch section {
                 case .overview: EmptyView()
                 case .memory:
-                    Section { MemoryCard(memory: memory.physical, terms: machine.terms) }
+                    Section { MemoryCard(memory: memory.physical, terms: machine.terms).equatable() }
                     Section { MemoryHistoryCard(machine: machine) }
                 case .cpu, .gpu: Section { LoadCard(machine: machine, isGPU: section == .gpu).id(section) }
                 case .disk: DiskSection(machine: machine)
@@ -60,10 +66,13 @@ struct MachineView: View {
             if section.listsPrograms || section == .overview { groups }
         }
         .listSectionSpacing(14)
-        .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) {
-            ranked = (machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search) } ?? [])
-                .filter { metric.isMemory || !search.isEmpty || (metric.value($0) ?? 0) > 0 }
-        }
+        .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) { rank() }
+    }
+
+    private func rank() {
+        let groups = machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search, least: metric.isMemory ? 0 : 1) } ?? []
+        let largest = groups.first.flatMap(metric.value) ?? 0
+        programs = groups.prefix(search.isEmpty ? 100 : 300).map { ProgramRow($0, metric, largest: largest) }
     }
 
     private var subtitle: String {
@@ -73,16 +82,16 @@ struct MachineView: View {
 
     @ViewBuilder private var groups: some View {
         if let snapshot = machine.snapshot {
-            let largest = ranked.first.flatMap(metric.value) ?? 0
             Section {
-                ForEach(ranked.prefix(search.isEmpty ? 100 : 300)) { group in
-                    if group.processes.isEmpty {
-                        GroupRow(group: group, metric: metric, largest: largest)
+                ForEach(programs) { program in
+                    if program.isProgram {
+                        NavigationLink(value: program.id) { ProgramRowView(program: program).equatable() }
+                            .contextMenu { CopyProgramButtons(machine: machine, id: program.id, name: program.name, path: program.path) }
                     } else {
-                        NavigationLink(value: group.id) { GroupRow(group: group, metric: metric, largest: largest) }
+                        ProgramRowView(program: program).equatable()
                     }
                 }
-                if ranked.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
+                if programs.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
             } header: {
                 Text("Программы")
             } footer: {
@@ -107,7 +116,7 @@ private struct RankingKey: Equatable {
     let search: String
 }
 
-struct MemoryCard: View {
+struct MemoryCard: View, Equatable {
     let memory: PhysicalMemory
     let terms: MemoryTerms
 
@@ -134,43 +143,83 @@ struct MemoryCard: View {
     }
 }
 
-struct GroupRow: View {
-    let group: ProcessGroup
-    let metric: Metric
-    let largest: UInt64
+/// What a row says, ready to draw. A row is drawn again only when this changes.
+struct ProgramRow: Identifiable, Equatable {
+    let id: ProcessGroup.ID
+    let path: String?
+    let name: String
+    let value: String
+    let fraction: Double
+    let detail: String
+    /// Not the kernel or the file cache, which have nothing inside.
+    let isProgram: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(group.name).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
-                Text(metric.format(metric.value(group))).monospacedDigit().fontWeight(.medium)
-            }
-            ShareBar(fraction: largest > 0 ? Double(metric.value(group) ?? 0) / Double(largest) : 0,
-                     color: Palette.anonymous)
-            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var detail: String {
-        if group.processes.isEmpty { return "не программы" }
-        return [Format.processes(group.processes.count), metric.isMemory ? nil : Format.bytes(group.physical), metric == .cpu ? nil : group.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }]
+    @MainActor init(_ group: ProcessGroup, _ metric: Metric, largest: UInt64) {
+        id = group.id
+        path = group.kind.path
+        name = group.name
+        value = metric.format(metric.value(group))
+        // A bar tells no more than a few hundred steps.
+        fraction = largest > 0 ? (Double(metric.value(group) ?? 0) / Double(largest) * 400).rounded() / 400 : 0
+        isProgram = !group.processes.isEmpty
+        detail = group.processes.isEmpty ? "не программы"
+            : [Format.processes(group.processes.count), metric.isMemory ? nil : Format.bytes(group.physical), metric == .cpu ? nil : group.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
+struct CopyProgramButtons: View {
+    let machine: RemoteMachine
+    let id: ProcessGroup.ID
+    let name: String
+    let path: String?
+
+    var body: some View {
+        if let path { CopyButton(title: "Скопировать путь") { path } }
+        CopyButton(title: "Скопировать PID процессов", symbol: "number") {
+            machine.snapshot?.groups.first { $0.id == id }.map { $0.processes.map { String($0.id) }.joined(separator: " ") }
+        }
+        CopyButton(title: "Скопировать список процессов", symbol: "list.bullet") { machine.snapshot?.groups.first { $0.id == id }?.listing }
+        CopyButton(title: "Скопировать название", symbol: "textformat") { name }
+    }
+}
+
+struct ProgramRowView: View, Equatable {
+    let program: ProgramRow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(program.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text(program.value).monospacedDigit().fontWeight(.medium)
+            }
+            ShareBar(fraction: program.fraction, color: Palette.anonymous)
+            Text(program.detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Drawn in one pass, without asking the layout for its width.
 struct ShareBar: View {
     let fraction: Double
     let color: Color
 
     var body: some View {
-        GeometryReader { area in
-            Capsule().fill(color.opacity(0.16))
-            Capsule().fill(color).frame(width: area.size.width * min(1, max(0, fraction)))
+        Part(fraction: 1).fill(color.opacity(0.16))
+            .overlay { Part(fraction: min(1, max(0, fraction))).fill(color) }
+            .frame(height: 4)
+            .accessibilityHidden(true)
+    }
+
+    private struct Part: Shape {
+        let fraction: Double
+        func path(in rect: CGRect) -> Path {
+            guard fraction > 0 else { return Path() }
+            let part = CGRect(x: rect.minX, y: rect.minY, width: max(rect.height, rect.width * fraction), height: rect.height)
+            return Path(roundedRect: part, cornerRadius: rect.height / 2)
         }
-        .frame(height: 4)
-        .accessibilityHidden(true)
     }
 }
 #endif

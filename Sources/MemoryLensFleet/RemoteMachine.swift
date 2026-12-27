@@ -82,7 +82,7 @@ package final class RemoteMachine: Identifiable {
     /// Only the last minutes of the record, for the time when nobody here was watching.
     package internal(set) var recent = History(minutesPerPoint: 1)
     /// The most RAM each program took since connecting.
-    package internal(set) var peaks: [ProcessGroup.ID: UInt64] = [:]
+    @ObservationIgnored package internal(set) var peaks: [ProcessGroup.ID: UInt64] = [:]
     /// The address that worked last. Tried first next time.
     package internal(set) var address: String?
     var roster: Roster?
@@ -164,12 +164,12 @@ package final class RemoteMachine: Identifiable {
         onSystem?()
     }
 
+    /// Dividing the RAM among thousands of processes was done on the way here, off the main thread.
     func record(_ snapshot: ProcessSnapshot) {
-        let snapshot = memory.map { snapshot.reconciled(with: $0.physical, load: coresUsed) } ?? snapshot
-        self.snapshot = snapshot
         for group in snapshot.groups {
             if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
         }
+        self.snapshot = snapshot
         onProcesses?()
     }
 

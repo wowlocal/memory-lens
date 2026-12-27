@@ -218,9 +218,10 @@ final class MemoryMonitor: MachineMonitor {
     private func sampleProcesses(everything: Bool = true) {
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
         let withOthers = section == .cpu || section == .overview
+        let memory = system?.physical, load = coresUsed
         samplingQueue.async { [weak self] in
             self?.sampleWorkOnQueue(isWanted: withWork)
-            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers)
+            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers, memory: memory, load: load)
         }
     }
 
@@ -234,11 +235,15 @@ final class MemoryMonitor: MachineMonitor {
         samplePrivileged()
     }
 
-    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool) {
-        let result = Result { try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers) }
+    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, memory: PhysicalMemory?, load: Double?) {
+        // Dividing the RAM among thousands of processes is no work for the main thread.
+        let result = Result { () throws -> ProcessSnapshot in
+            let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers)
+            return memory.map { raw.reconciled(with: $0, load: load) } ?? raw
+        }
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.onProcesses?(result, privilegedError) }
+            MainActor.assumeIsolated { StillGate.shared.perform(key: "processes") { self?.onProcesses?(result, privilegedError) } }
         }
     }
 

@@ -82,6 +82,24 @@ struct Card<Content: View>: View {
     }
 }
 
+/// For a terminal on that computer, or for an agent there. A tap of the phone says whether there
+/// was anything to copy: some texts are asked from the computer first.
+struct CopyButton: View {
+    let title: String
+    var symbol = "doc.on.doc"
+    let text: @MainActor () async -> String?
+
+    var body: some View {
+        Button(title, systemImage: symbol) {
+            Task {
+                let text = await text()
+                if let text { UIPasteboard.general.string = text }
+                UINotificationFeedbackGenerator().notificationOccurred(text == nil ? .error : .success)
+            }
+        }
+    }
+}
+
 /// A caption over a number.
 struct Stat: View {
     let title: String

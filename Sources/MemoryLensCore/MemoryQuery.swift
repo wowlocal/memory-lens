@@ -188,10 +188,13 @@ package enum MemoryQuery {
     }
 
     /// Groups matching the search, largest first by the metric, then by name.
-    package static func groups(in snapshot: ProcessSnapshot, metric: Metric, search: String? = nil) -> [ProcessGroup] {
-        let term = normalized(search)
+    ///
+    /// Without a search, programs below `least` are left out before sorting: hundreds of idle ones
+    /// have equal values, and comparing their names costs more than all the rest.
+    package static func groups(in snapshot: ProcessSnapshot, metric: Metric, search: String? = nil, least: UInt64 = 0, keeping kept: ProcessGroup.ID? = nil) -> [ProcessGroup] {
+        let term = normalized(search), least = term.isEmpty ? least : 0
         // Rows that stand for no program belong only to the resource they explain.
-        return snapshot.groups.filter { matches($0, term) && (!$0.processes.isEmpty || metric.value($0) != nil) }.sorted { lhs, rhs in
+        return snapshot.groups.filter { matches($0, term) && (!$0.processes.isEmpty || metric.value($0) != nil) && (least == 0 || (metric.value($0) ?? 0) >= least || $0.id == kept) }.sorted { lhs, rhs in
             let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
             if a != b { return a > b }
             let order = lhs.name.localizedStandardCompare(rhs.name)
@@ -203,7 +206,7 @@ package enum MemoryQuery {
     package static func leaders(in snapshot: ProcessSnapshot, metric: Metric, count: Int) -> [ProcessGroup] {
         // A load is counted in thousandths of a core. Less than a hundredth is no load.
         let least: UInt64 = metric.isMemory ? 1 : 10
-        return Array(groups(in: snapshot, metric: metric).lazy.filter { !$0.processes.isEmpty && (metric.value($0) ?? 0) >= least }.prefix(count))
+        return Array(groups(in: snapshot, metric: metric, least: least).lazy.filter { !$0.processes.isEmpty }.prefix(count))
     }
 
     /// Processes of a group shown for a search: all of them when the group name matches,

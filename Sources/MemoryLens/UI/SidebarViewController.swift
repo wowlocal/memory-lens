@@ -405,9 +405,17 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         default:
             break
         }
-        let copy = menu.addItem(withTitle: "Скопировать PID процессов", action: #selector(copyPIDs(_:)), keyEquivalent: "")
+        if let path = group.kind.path {
+            let item = menu.addItem(withTitle: "Скопировать путь", action: #selector(copyText(_:)), keyEquivalent: "")
+            item.representedObject = path
+            item.target = self
+        }
+        let copy = menu.addItem(withTitle: "Скопировать PID процессов", action: #selector(copyText(_:)), keyEquivalent: "")
         copy.representedObject = group.processes.map { String($0.id) }.joined(separator: " ")
         copy.target = self
+        let list = menu.addItem(withTitle: "Скопировать список процессов", action: #selector(copyText(_:)), keyEquivalent: "")
+        list.representedObject = group.listing
+        list.target = self
         guard isLocal else { return }
         menu.addItem(.separator())
         let processes = Format.processes(group.processes.count)
@@ -434,7 +442,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
-    @objc private func copyPIDs(_ sender: NSMenuItem) {
+    @objc private func copyText(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)

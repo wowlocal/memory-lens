@@ -98,6 +98,8 @@ package struct ProcessSnapshot: Sendable {
     package let footprintTotal: UInt64
     package let missingCompressedCount: Int
     private let processLocations: [Int32: ProcessLocation]
+    /// The reading of RAM the groups add up to. Nil before `reconciled`.
+    package private(set) var memory: PhysicalMemory?
 
     package struct ChainNode: Equatable, Sendable {
         package let pid: Int32
@@ -122,6 +124,7 @@ package struct ProcessSnapshot: Sendable {
     /// macOS, processes of other users.
     package func reconciled(with memory: PhysicalMemory, load: Double? = nil) -> Self {
         var result = self
+        result.memory = memory
         let groups = groups.filter { !$0.processes.isEmpty }
         let taken = memory.total - memory.free - memory.files
         let ratio = compressedTotal > 0 ? min(1, Double(memory.compressed) / Double(compressedTotal)) : 0
