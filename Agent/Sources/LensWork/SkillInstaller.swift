@@ -24,7 +24,7 @@ public struct SkillInstaller: Sendable {
     private static let marker = "\n<!-- Installed by Memory Lens. `memory-lens skill remove` deletes it. "
 
     let home: String
-    let program: String
+    public let program: String
 
     /// `program` is what the skill tells agents to run.
     public init(program: String, home: String? = nil) {

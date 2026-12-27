@@ -189,6 +189,20 @@ private extension LeaseTable {
         #expect(Date().timeIntervalSince(before) < 2)
     }
 
+    /// The app can take a waiting agent out of the queue. It must not get in line again.
+    @Test func thePersonCanEndAWait() throws {
+        let holder = try start(["lease", "run", "build", "--task", "long", "--", "/bin/sleep", "60"])
+        defer { holder.process.terminate() }
+        #expect(wait { !book.read().isEmpty })
+        let waiter = try start(["lease", "take", "build", "--task", "next", "--wait", "30"])
+        #expect(wait { book.read().contains { $0.state == .waiting } })
+        try book.free(try #require(book.read().first { $0.state == .waiting }).id, by: "the person")
+        let text = String(decoding: waiter.output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        waiter.process.waitUntilExit()
+        #expect(waiter.process.terminationStatus == 75 && text.contains("your wait for build was ended by the person"))
+        #expect(book.read().count == 1)
+    }
+
     @Test func waitingEndsInTimeAndCostsNothing() throws {
         let holder = try start(["lease", "run", "build", "--task", "long", "--", "/bin/sleep", "60"])
         defer { holder.process.terminate() }

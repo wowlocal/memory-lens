@@ -197,6 +197,16 @@ public struct LeaseBook: Sendable {
         return result
     }
 
+    /// Takes one lease away, or somebody out of the queue, at the wish of the person.
+    public func free(_ id: UInt64, by name: String) throws {
+        try change { table, _ in
+            for index in table.claims.indices where table.claims[index].id == id {
+                table.claims[index].state = .revoked
+                table.claims[index].revokedBy = name
+            }
+        }
+    }
+
     static func newID() -> UInt64 { UInt64.random(in: 1...UInt64(Int64.max)) }
 
     /// Another user could have made a folder with this name first.

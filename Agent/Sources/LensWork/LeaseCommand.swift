@@ -113,7 +113,10 @@ enum LeaseCommand {
         let (answer, notices) = try book.take(request, for: claimant, patience: options.patience) { blockers in
             say("waiting up to \(Words.duration(options.patience)). \(describe(blockers, request))")
         }
-        for lost in notices { say("your lease of \(Words.names(lost)) was taken away by \(lost.revokedBy)") }
+        for lost in notices {
+            let what = lost.owner.pid == getpid() ? "your wait for \(Words.names(lost)) was ended" : "your lease of \(Words.names(lost)) was taken away"
+            say("\(what) by \(lost.revokedBy)")
+        }
         switch answer {
         case let .granted(claim): return (claim, notices)
         case let .busy(blockers):

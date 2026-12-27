@@ -12,8 +12,13 @@ extension LeaseBook {
         // Watching starts before the first look, so that no change falls in between.
         let watch = patience > 0 ? LeaseWatch(folder: folder) : nil
         while true {
-            let isOver = Clock.monotonic() >= deadline
+            var isOver = Clock.monotonic() >= deadline
             let answer = try change { table, now -> LeaseTable.Answer in
+                // The person may take somebody out of the queue.
+                if let ticket, let index = table.claims.firstIndex(where: { $0.id == ticket && $0.state == .revoked }) {
+                    notices.append(table.claims.remove(at: index))
+                    isOver = true
+                }
                 notices += table.takeNotices(for: claimant)
                 let answer = table.take(request, for: claimant, now: now, id: Self.newID(), ticket: ticket)
                 guard case .busy = answer else { return answer }
