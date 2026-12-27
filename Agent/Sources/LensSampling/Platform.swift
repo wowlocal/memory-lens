@@ -65,7 +65,8 @@ public enum Machine {
     enum Reach { case local, overlay, none }
 
     static func reach(of address: String) -> Reach {
-        if address.contains(":") {
+        // Looking at bytes keeps Foundation, and 40 MB of ICU, out of the static Linux build.
+        if address.utf8.contains(58) {
             // Tailscale's own IPv6 range. Other IPv6 addresses change too often to be worth keeping.
             return address.lowercased().hasPrefix("fd7a:115c:a1e0:") ? .overlay : .none
         }
