@@ -132,6 +132,7 @@ READING
   processes               Every process with its group, sorted by --sort
   search <text>           Groups and processes matching a name or PID (the app's search field)
   snapshot                Everything at once as JSON: system, swap rates and all groups with processes
+  disk [path]             What takes space in a folder, largest first (see `memory-lens disk --help`)
   watch [command]         Repeat a reading command every --interval seconds (default 2).
                           With --json prints one JSON document per line (NDJSON)
 

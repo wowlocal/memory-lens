@@ -1,0 +1,68 @@
+import LensSampling
+
+/// One level of a scan: what a folder holds, the largest first.
+public struct DiskReport: Sendable {
+    public struct Item: Sendable {
+        public var name: String
+        public var isFolder: Bool
+        public var allocated: UInt64
+        /// Files inside, for a folder.
+        public var files: Int
+        /// Filled when more than one level was asked for.
+        public var items: [Item] = []
+    }
+
+    public var path: String
+    public var scannedAt: UInt64
+    public var allocated: UInt64
+    public var files: Int
+    public var unreadable: Int
+    public var items: [Item]
+    /// Items left out by the limit, and what they take together.
+    public var omitted: Int
+    public var omittedBytes: UInt64
+
+    /// Folders come from the scan. Files are read from the disk now, for this folder alone.
+    public init?(_ tree: DiskTree, path: String, limit: Int, depth: Int = 1) {
+        guard let index = tree.index(of: path) else { return nil }
+        self.path = path
+        scannedAt = tree.scannedAt
+        unreadable = tree.unreadable
+        allocated = tree.folders[index].allocated
+        files = Int(tree.folders[index].files)
+        // Finding children by a pass over the tree is fast once, but not for every folder shown.
+        var children: [Int32: [Int]] = [:]
+        if depth > 1 { for (place, folder) in tree.folders.enumerated() { children[folder.parent, default: []].append(place) } }
+        let level = Self.level(tree, index, path: path, limit: limit, depth: depth, children: depth > 1 ? children : nil)
+        items = level.items
+        omitted = level.omitted
+        omittedBytes = allocated - min(allocated, items.reduce(0) { $0 + $1.allocated })
+    }
+
+    private static func level(_ tree: DiskTree, _ index: Int, path: String, limit: Int, depth: Int,
+                              children: [Int32: [Int]]?) -> (items: [Item], omitted: Int) {
+        var items: [Item] = [], places: [String: Int] = [:]
+        for child in children.map({ $0[Int32(index)] ?? [] }) ?? tree.children(of: index) {
+            let name = String(decoding: tree.name(child), as: UTF8.self)
+            places[name] = child
+            items.append(Item(name: name, isFolder: true, allocated: tree.folders[child].allocated, files: Int(tree.folders[child].files)))
+        }
+        path.withCString { path in
+            _ = DirectoryReader().read(path) { entry in
+                if !entry.isDirectory {
+                    items.append(Item(name: String(decoding: entry.name, as: UTF8.self), isFolder: false, allocated: entry.allocated, files: 0))
+                }
+            }
+        }
+        items.sort { $0.allocated != $1.allocated ? $0.allocated > $1.allocated : $0.name < $1.name }
+        let omitted = max(0, items.count - limit)
+        items = Array(items.prefix(limit))
+        guard depth > 1 else { return (items, omitted) }
+        for place in items.indices where items[place].isFolder {
+            guard let child = places[items[place].name] else { continue }
+            let inside = (path == "/" ? "" : path) + "/" + items[place].name
+            items[place].items = level(tree, child, path: inside, limit: limit, depth: depth - 1, children: children).items
+        }
+        return (items, omitted)
+    }
+}

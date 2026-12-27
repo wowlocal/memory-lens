@@ -1,3 +1,4 @@
+import LensDisk
 import LensSampling
 import LensWire
 
@@ -16,6 +17,7 @@ public enum AgentCommand {
       clients     List paired devices
       revoke KEY  Remove a paired device, by the start of its key or by its name
       status      Print one reading and check whether the agent is running
+      disk PATH   Show what takes space in a folder; see disk --help
       run         Run in the foreground
 
     Options:
@@ -70,6 +72,8 @@ public enum AgentCommand {
     }
 
     public static func main() -> Never {
+        // The disk command has options of its own.
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
         do {
             let options = try Options(Array(CommandLine.arguments.dropFirst()))
             switch options.command {

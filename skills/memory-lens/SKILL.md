@@ -1,6 +1,6 @@
 ---
 name: memory-lens
-description: Inspect and act on macOS memory with the memory-lens CLI (the Memory Lens app from the command line). Use when asked where RAM went, which app or process uses the most memory or compressed memory, whether the Mac is swapping or under memory pressure, to watch memory over time, to find a process by name or PID, to quit or force-kill a process or a whole app group, or to open/drive the Memory Lens app.
+description: Inspect and act on macOS memory with the memory-lens CLI (the Memory Lens app from the command line). Use when asked where RAM went, which app or process uses the most memory or compressed memory, whether the Mac is swapping or under memory pressure, to watch memory over time, to find a process by name or PID, to quit or force-kill a process or a whole app group, to find out what fills the disk or takes space in a folder, or to open/drive the Memory Lens app.
 ---
 
 # Memory Lens CLI
@@ -27,6 +27,24 @@ If `memory-lens` is not on PATH, build it from the repository with `./build-app.
 | Find a process by name or PID | `memory-lens search python` / `memory-lens processes -q 4123` |
 | Everything, for analysis | `memory-lens snapshot` (always JSON, includes every process) |
 | Track over time | `memory-lens watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
+
+| What fills the disk or a folder? | `memory-lens disk ~ --json` |
+
+## Disk usage
+
+`memory-lens disk [PATH]` lists what a folder holds, largest first. It only reads; there is no
+command that deletes. On Linux and on Macs without the app, `memory-lens-agent disk` is the same.
+
+- Work downwards one folder at a time: `disk ~ --json`, then `disk ~/Library --json`. The first
+  call scans (seconds to minutes on a big disk); calls for folders inside it answer at once from
+  that scan. Asking for a parent of a scanned folder starts a new scan.
+- `-n` sets the items per folder (default 20) and `-d` the levels (default 1). Keep both small:
+  `omitted` and `omittedBytes` say what was left out.
+- `ageSeconds` tells how old the scan is. After something was deleted, pass `--refresh`.
+- `bytes` is space taken on the disk. Files with several names count once. Copies made by APFS
+  cloning count in full, so deleting one may free less.
+- `unreadableFolders` above zero means some folders are missing from the totals, on macOS usually
+  because the terminal lacks Full Disk Access.
 
 ## Reading the numbers
 

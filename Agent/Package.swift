@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "LensWire", targets: ["LensWire"]),
         .library(name: "LensSampling", targets: ["LensSampling"]),
+        .library(name: "LensDisk", targets: ["LensDisk"]),
         .library(name: "LensAgentCore", targets: ["LensAgentCore"]),
         .executable(name: "memory-lens-agent", targets: ["memory-lens-agent"]),
     ],
@@ -26,9 +27,11 @@ let package = Package(
         ]),
         // Reads counters from the macOS and Linux kernels.
         .target(name: "LensSampling", dependencies: ["LensWire"]),
+        // Finds out what fills a disk.
+        .target(name: "LensDisk", dependencies: ["LensWire", "LensSampling"]),
         // The poll loop, access list and service installation.
-        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling"]),
+        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling", "LensDisk"]),
         .executableTarget(name: "memory-lens-agent", dependencies: ["LensAgentCore"]),
-        .testTarget(name: "LensAgentTests", dependencies: ["LensWire", "LensSampling", "LensAgentCore"]),
+        .testTarget(name: "LensAgentTests", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensAgentCore"]),
     ]
 )

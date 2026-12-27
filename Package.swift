@@ -24,7 +24,9 @@ let package = Package(
             "MemoryLensCore", .product(name: "LensWire", package: "MemoryLensAgent"),
         ]),
         .executableTarget(name: "MemoryLens", dependencies: ["MemoryLensCore", "MemoryLensFleet"]),
-        .executableTarget(name: "memory-lens", dependencies: ["MemoryLensCore"]),
+        .executableTarget(name: "memory-lens", dependencies: [
+            "MemoryLensCore", .product(name: "LensDisk", package: "MemoryLensAgent"),
+        ]),
         // The iPhone and iPad app. `Mobile/` holds the Xcode project that wraps it.
         .target(name: "MemoryLensMobile", dependencies: ["MemoryLensCore", "MemoryLensFleet"]),
         .testTarget(name: "MemoryLensTests", dependencies: [
