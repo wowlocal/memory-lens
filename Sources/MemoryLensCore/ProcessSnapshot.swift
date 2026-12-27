@@ -118,7 +118,8 @@ package struct ProcessSnapshot: Sendable {
     /// really occupies.
     ///
     /// `load` is the load of the whole processor in cores. What the programs do not explain gets a
-    /// row too: the kernel, processes of other users and those that ended between two samples.
+    /// row too: the kernel, those that ended between two samples and, from an older agent for
+    /// macOS, processes of other users.
     package func reconciled(with memory: PhysicalMemory, load: Double? = nil) -> Self {
         var result = self
         let groups = groups.filter { !$0.processes.isEmpty }
@@ -148,7 +149,9 @@ package struct ProcessSnapshot: Sendable {
         result.groups.append(ProcessGroup(id: "ram.files", name: "Файловый кэш", kind: .files, processes: [], physical: memory.files))
         if let load, groups.contains(where: { $0.cpu != nil }) {
             let rest = load - groups.reduce(0) { $0 + ($1.cpu ?? 0) }
-            result.groups.append(ProcessGroup(id: "cpu.rest", name: "Система и прочее", kind: .system, processes: [], cpu: max(0, rest)))
+            // The first process belongs to root. If its use is known, so is that of all others.
+            let knowsOthers = processLocations[1]?.process.cpu != nil
+            result.groups.append(ProcessGroup(id: "cpu.rest", name: knowsOthers ? "Ядро и короткие процессы" : "Система и прочее", kind: .system, processes: [], cpu: max(0, rest)))
         }
         return result
     }

@@ -5,6 +5,7 @@ import LensWork
 extension AgentServer {
     static let nvidiaInterval: UInt64 = 4_000
     static let topInterval: UInt64 = 20_000
+    static let clockInterval: UInt64 = 3_000
     /// Readings older than this describe a time nobody was watching.
     static let helperLifetime: UInt64 = 60_000
 
@@ -127,15 +128,22 @@ extension AgentServer {
         }
         start(nvidia, for: .system, every: Self.nvidiaInterval)
         start(top, for: .processes, every: Self.topInterval)
+        start(clock, for: .processes, every: Self.clockInterval)
     }
 
     private func forget(_ helper: Helper) {
+        #if os(macOS)
+        if helper === clock { return sampler.forgetOthers() }
+        #endif
         if helper === nvidia { sampler.helpers.nvidia = [] } else { sampler.helpers.otherUsers = [:] }
     }
 
     func finish(_ helper: Helper, now: UInt64) {
         guard let output = helper.collect() else { return }
         let topic: Topic, isFirst: Bool
+        #if os(macOS)
+        if helper === clock { return sampler.updateOthers(String(decoding: output, as: UTF8.self)) }
+        #endif
         if helper === nvidia {
             (topic, isFirst) = (.system, sampler.helpers.nvidia.isEmpty)
             sampler.helpers.nvidia = HelperReadings.parseNvidia(output)

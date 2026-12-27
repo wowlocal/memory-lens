@@ -158,6 +158,36 @@ package enum ProcText {
 }
 
 /// Parser for the macOS `top` output the agent and the app use for other users' processes.
+/// `ps` may look at every process, and at one hundredth of the price of `top`.
+public enum PsText {
+    public static let path = "/bin/ps"
+    public static let arguments = ["-axo", "pid=,time="]
+
+    /// CPU time in nanoseconds since each process started, from lines such as `420 8196:55.93`.
+    public static func parse(_ output: String) -> [Int32: UInt64] {
+        var times: [Int32: UInt64] = [:]
+        for line in output.utf8.split(separator: 10) {
+            let fields = line.split(separator: 32)
+            guard fields.count == 2, let pid = Int32(Substring(fields[0])), let time = nanoseconds(fields[1]) else { continue }
+            times[pid] = time
+        }
+        return times
+    }
+
+    private static func nanoseconds(_ text: Substring.UTF8View) -> UInt64? {
+        let halves = text.split(separator: 46, omittingEmptySubsequences: false)
+        guard let whole = halves.first, halves.count <= 2 else { return nil }
+        var seconds: UInt64 = 0
+        for part in whole.split(separator: 58, omittingEmptySubsequences: false) {
+            guard let value = UInt64(Substring(part)), value < 1 << 40 else { return nil }
+            seconds = seconds * 60 + value
+        }
+        guard halves.count == 2 else { return seconds * 1_000_000_000 }
+        guard halves[1].count == 2, let hundredths = UInt64(Substring(halves[1])) else { return nil }
+        return seconds * 1_000_000_000 + hundredths * 10_000_000
+    }
+}
+
 public enum TopText {
     public struct Memory: Equatable, Sendable {
         public let footprint: UInt64?

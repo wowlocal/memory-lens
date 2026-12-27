@@ -19,6 +19,10 @@ struct AverageBaselines {
     var cpu = CPURates(maximumAge: maximumAge)
     var processes = ProcessCPURates(maximumAge: maximumAge)
     var graphics = ProcessCPURates(maximumAge: maximumAge)
+    #if os(macOS)
+    /// Read by `ps` at moments of its own.
+    var others = ProcessCPURates(maximumAge: maximumAge)
+    #endif
 }
 
 enum ProgramNames {
@@ -49,7 +53,12 @@ extension HostSampler {
         guard let sample = system() else { return nil }
         let cpu = baselines.cpu.update(cpuTicks(), now: now)
         let (times, identities) = processTimes()
-        let loads = baselines.processes.update(times, now: now)
+        var loads = baselines.processes.update(times, now: now)
+        #if os(macOS)
+        if let otherTimes {
+            for (pid, load) in baselines.others.update(otherTimes.values, now: otherTimes.time) where times[pid] == nil { loads[pid] = load }
+        }
+        #endif
         let hadGraphics = !graphicsTimes.isEmpty
         graphicsTimes = readGraphicsTimes()
         let graphics = baselines.graphics.update(graphicsTimes, now: now)

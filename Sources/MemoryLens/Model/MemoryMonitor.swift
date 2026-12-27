@@ -217,9 +217,10 @@ final class MemoryMonitor: MachineMonitor {
 
     private func sampleProcesses(everything: Bool = true) {
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
+        let withOthers = section == .cpu || section == .overview
         samplingQueue.async { [weak self] in
             self?.sampleWorkOnQueue(isWanted: withWork)
-            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics)
+            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers)
         }
     }
 
@@ -233,8 +234,8 @@ final class MemoryMonitor: MachineMonitor {
         samplePrivileged()
     }
 
-    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool) {
-        let result = Result { try sampler.sample(everything: everything, withGraphics: withGraphics) }
+    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool) {
+        let result = Result { try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers) }
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.onProcesses?(result, privilegedError) }

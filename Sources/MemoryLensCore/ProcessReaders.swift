@@ -20,11 +20,16 @@ package enum NativeProcessReader {
 package enum PrivilegedReader {
     package typealias Values = TopText.Memory
 
-    package static func read() throws -> [Int32: Values] {
+    package static func read() throws -> [Int32: Values] { TopText.parse(try output(of: "/usr/bin/top", TopText.arguments)) }
+
+    /// CPU times of all processes, also of those that belong to other users. About 30 ms.
+    package static func cpuTimes() throws -> String { try output(of: PsText.path, PsText.arguments) }
+
+    private static func output(of program: String, _ arguments: [String]) throws -> String {
         let process = Process()
         let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/top")
-        process.arguments = TopText.arguments
+        process.executableURL = URL(fileURLWithPath: program)
+        process.arguments = arguments
         process.environment = ["LC_ALL": "C", "PATH": "/usr/bin:/bin"]
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
@@ -33,9 +38,9 @@ package enum PrivilegedReader {
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw SamplingError.commandFailed("top", process.terminationStatus)
+            throw SamplingError.commandFailed((program as NSString).lastPathComponent, process.terminationStatus)
         }
-        return TopText.parse(String(decoding: output, as: UTF8.self))
+        return String(decoding: output, as: UTF8.self)
     }
 
     /// CPU seconds all finished helper programs have used so far.
@@ -69,8 +74,9 @@ package final class ProcessSampler: @unchecked Sendable {
     }
 
     /// Without `everything`, sleeping processes keep their last reading for up to ten samples.
-    package func sample(everything: Bool = true, withGraphics: Bool = false) throws -> ProcessSnapshot {
+    package func sample(everything: Bool = true, withGraphics: Bool = false, withOthers: Bool = false) throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
+        if withOthers, let times = try? PrivilegedReader.cpuTimes() { host.updateOthers(times) } else { host.forgetOthers() }
         let graphics = withGraphics ? host.graphicsLoads() : [:]
         return try ProcessSnapshot.build(
             host.processes(everything: everything).map { ProcessRecord($0, graphics: graphics[$0.pid]) }, pathCache: &pathCache)

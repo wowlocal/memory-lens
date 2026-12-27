@@ -9,10 +9,16 @@ public final class HostSampler {
     private var cpu = CPURates()
     private var processCPU = ProcessCPURates()
     private var processGPU = ProcessCPURates()
+    private var otherCPU = ProcessCPURates()
+    private lazy var residency = GraphicsResidency()
     private let reader = KernelProcessReader()
 
     var baselines = AverageBaselines()
     var graphicsTimes: [Int32: UInt64] = [:]
+    /// The last output of `ps` and when it came.
+    var otherTimes: (time: UInt64, values: [Int32: UInt64])?
+    /// CPU use of other users' processes, which the kernel tells only to `ps`.
+    public private(set) var otherLoads: [Int32: UInt64] = [:]
 
     func cpuTicks() -> [ProcText.CPUTicks] { DarwinCounters.cpu() }
     func readGraphicsTimes() -> [Int32: UInt64] { DarwinGraphics.processTimes() }
@@ -30,6 +36,14 @@ public final class HostSampler {
 
     public init() {}
 
+    public func updateOthers(_ output: String) {
+        let now = Clock.monotonic(), times = PsText.parse(output)
+        otherTimes = (now, times)
+        otherLoads = otherCPU.update(times, now: now)
+    }
+
+    public func forgetOthers() { otherLoads = [:] }
+
     /// Thousandths of the GPU by process. Empty until two samples exist.
     public func graphicsLoads() -> [Int32: UInt64] {
         processGPU.update(DarwinGraphics.processTimes(), now: Clock.monotonic()).filter { $0.value > 0 }
@@ -41,12 +55,15 @@ public final class HostSampler {
         let rates = cpu.update(DarwinCounters.cpu(), now: now)
         if let rates { cores = rates.cores }
         let disk = Volume.root()
+        var gpus = DarwinGraphics.read()
+        // With a second card nobody knows which one the counters mean.
+        if gpus.count == 1, let busy = residency?.busy(now: now) { gpus[0].utilization = UInt64((busy * 100).rounded()) }
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed,
             wired: memory.wired, files: memory.files, free: memory.free, pressure: DarwinCounters.pressure(),
             swapUsed: memory.swapUsed, swapTotal: memory.swapTotal, swapIns: memory.swapIns, swapOuts: memory.swapOuts,
             cpu: rates?.total, load: loadAverage(),
-            diskTotal: disk?.total, diskFree: disk?.free, gpus: DarwinGraphics.read()
+            diskTotal: disk?.total, diskFree: disk?.free, gpus: gpus
         )
     }
 
@@ -60,7 +77,7 @@ public final class HostSampler {
             return WireProcess(
                 pid: record.pid, parent: record.parent, identity: record.path ?? record.name,
                 footprint: record.footprint ?? other?.footprint, compressed: record.compressed ?? other?.compressed,
-                cpu: rates[record.pid]
+                cpu: record.cpuNanoseconds == nil ? otherLoads[record.pid] : rates[record.pid]
             )
         }
     }

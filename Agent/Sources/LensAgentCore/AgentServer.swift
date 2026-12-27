@@ -27,6 +27,8 @@ public final class AgentServer {
     let sampler = HostSampler()
     let nvidia: Helper?
     let top: Helper?
+    /// `ps`, for the CPU time of other users' processes.
+    let clock: Helper?
     /// Nil when it was turned off.
     let history: HistoryKeeper?
     /// The Tailscale program, unless introductions are turned off.
@@ -65,11 +67,12 @@ public final class AgentServer {
         #if os(Linux)
         let tools = ["/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"]
         nvidia = tools.first { access($0, X_OK) == 0 }.map { Helper(path: $0, arguments: HelperReadings.nvidiaArguments) }
-        top = nil
+        (top, clock) = (nil, nil)
         #else
         nvidia = nil
         // Root can read every process itself.
         top = geteuid() == 0 ? nil : Helper(path: "/usr/bin/top", arguments: TopText.arguments)
+        clock = geteuid() == 0 ? nil : Helper(path: PsText.path, arguments: PsText.arguments)
         #endif
         signal(SIGPIPE, SIG_IGN)
     }
@@ -98,7 +101,7 @@ public final class AgentServer {
     public func step(limit: UInt64? = nil) {
         var now = Clock.monotonic()
         let checks = connections.flatMap { connection in (connection.ownerCheck?.helpers ?? []).map { ($0, connection) } }.filter { $0.0.isRunning }
-        let helpers = [nvidia, top].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
+        let helpers = [nvidia, top, clock].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
         let disks = diskJobs
         let accepting = acceptAgainAt.map { now >= $0 } ?? true
         if accepting { acceptAgainAt = nil }
@@ -140,7 +143,10 @@ public final class AgentServer {
         for helper in helpers where helper.deadline.map({ now >= $0 }) == true { helper.stop() }
         for job in disks where job.worker.deadline.map({ now >= $0 }) == true { finish(job, with: .failed, now: now) }
         connections.filter { $0.hasExpired(now: now) }.forEach(drop)
-        if let history, now >= history.due { history.record(sampler.averages(), now: now) }
+        if let history, now >= history.due { history.record(sampler.averages(), now: now)
+            // For the next minute.
+            if let clock, !clock.isRunning { clock.start(now: now) }
+        }
         serve(now: now)
         for connection in connections where connection.hasOutput {
             if !connection.flush(now: now) { drop(connection) }

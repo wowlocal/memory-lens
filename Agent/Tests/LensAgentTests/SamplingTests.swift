@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LensSampling
 @testable import LensWire
@@ -135,3 +136,47 @@ private func bytes(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] 
     sample { $0 == 7 ? 6 : 5 }
     #expect(reads[7]! == before + 1)
 }
+
+@Test func psTellsTheTimeOfEveryProcess() {
+    let times = PsText.parse("    1  45:07.12\n  420 8196:55.93\n 99999   0:00.00\n7 1:02:03\nnonsense\n8 1:xx.00\n9 1:00.5\n")
+    #expect(times == [1: 2_707_120_000_000, 420: 491_815_930_000_000, 99999: 0, 7: 3_723_000_000_000])
+}
+
+#if os(macOS)
+@Test func rootProcessesShowTheirLoad() throws {
+    let sampler = HostSampler()
+    func ps() throws -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: PsText.path)
+        process.arguments = PsText.arguments
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+    sampler.updateOthers(try ps())
+    #expect(sampler.otherLoads.isEmpty)
+    usleep(300_000)
+    sampler.updateOthers(try ps())
+    let list = sampler.processes(everything: false)
+    #expect(list.first { $0.pid == 1 }?.cpu != nil)
+    // Nearly everybody has a number now, and the sum fits into the machine.
+    #expect(list.count { $0.pid > 0 && sampler.otherLoads[$0.pid] != nil } * 10 >= list.count * 9)
+    #expect(sampler.otherLoads.values.reduce(0, +) <= UInt64(ProcessInfo.processInfo.activeProcessorCount) * 1100)
+    sampler.forgetOthers()
+    #expect(sampler.otherLoads.isEmpty)
+}
+
+@Test func theGPUIsBusyForPartOfTheTime() {
+    #expect(GraphicsResidency.share(1, of: 4) == 0.25 && GraphicsResidency.share(5, of: 4) == 1)
+    #expect(GraphicsResidency.share(0, of: 0) == nil && GraphicsResidency.share(-1, of: 4) == nil)
+    // Virtual machines and Intel have no such counters.
+    guard let residency = GraphicsResidency() else { return }
+    #expect(residency.busy(now: 1000) == nil)
+    usleep(200_000)
+    let busy = residency.busy(now: 1200)
+    #expect(busy.map { (0...1).contains($0) } == true)
+    #expect(residency.busy(now: 1200 + CPURates.maximumAge + 1) == nil)
+}
+#endif
