@@ -17,12 +17,16 @@ sign() {
     fi
 }
 
+# UNIVERSAL=1 builds for Intel Macs too.
+archs=()
+if [[ -n "${UNIVERSAL:-}" ]]; then archs=(--arch arm64 --arch x86_64); fi
+
 # The Xcode toolchain is required: the macOS 26 SDK (Liquid Glass) ships with it.
-taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product MemoryLens
-taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product memory-lens
-binary_dir="$(xcrun swift build -c release --show-bin-path)"
-taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --package-path Agent --product memory-lens-agent
-agent_dir="$(xcrun swift build -c release --package-path Agent --show-bin-path)"
+taskpolicy -b nice -n 10 xcrun swift build -c release ${archs[@]+"${archs[@]}"} -j "$jobs" -Xswiftc "-j$jobs" --product MemoryLens
+taskpolicy -b nice -n 10 xcrun swift build -c release ${archs[@]+"${archs[@]}"} -j "$jobs" -Xswiftc "-j$jobs" --product memory-lens
+binary_dir="$(xcrun swift build -c release ${archs[@]+"${archs[@]}"} --show-bin-path)"
+taskpolicy -b nice -n 10 xcrun swift build -c release ${archs[@]+"${archs[@]}"} -j "$jobs" -Xswiftc "-j$jobs" --package-path Agent --product memory-lens-agent
+agent_dir="$(xcrun swift build -c release ${archs[@]+"${archs[@]}"} --package-path Agent --show-bin-path)"
 mkdir -p "$project_dir/dist"
 stage="$(mktemp -d "$project_dir/dist/.memory-lens.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
