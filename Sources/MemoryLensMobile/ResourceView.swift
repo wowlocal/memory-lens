@@ -77,7 +77,8 @@ struct ResourceView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(reading.value).font(.title.weight(.semibold))
-                    Text([reading.amount, reading.note].filter { !$0.isEmpty }.joined(separator: " · "))
+                    // The note goes to the next line whole.
+                    Text([reading.amount, reading.note.replacingOccurrences(of: " ", with: "\u{A0}")].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(Color(.secondaryLabel))
                 }
                 if reading.fraction != nil {
