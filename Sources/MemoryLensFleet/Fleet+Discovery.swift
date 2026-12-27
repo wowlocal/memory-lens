@@ -7,7 +7,7 @@ extension Fleet {
     /// on one tailnet under one account. `memory-lens-agent` answers nobody else.
     @discardableResult
     package func introduce(to address: String, port: UInt16 = Wire.defaultPort) async throws -> RemoteMachine {
-        let link = try await AgentLink.introduce(to: address, port: port)
+        let link = try await Introducer.introduce(to: address, port: port)
         return try await pair(link)
     }
 
@@ -20,7 +20,7 @@ extension Fleet {
         unanswered[machine.id] = .now + 600
         Task {
             for address in addresses {
-                guard let link = try? await AgentLink.introduce(to: address, port: machine.host.port) else { continue }
+                guard let link = try? await Introducer.introduce(to: address, port: machine.host.port) else { continue }
                 // The address may have moved to another machine of the account.
                 guard link.host.key == machine.host.key, isActive, self.machine(machine.id) != nil else { return }
                 guard (try? await pair(link)) != nil else { return }
@@ -44,7 +44,7 @@ extension Fleet {
             guard !Task.isCancelled, !candidates.isEmpty else { return }
             let links = await withTaskGroup(of: (Int, PairingLink?).self) { group -> [Int: PairingLink] in
                 for (index, device) in candidates.enumerated() {
-                    group.addTask { (index, try? await AgentLink.introduce(to: device.addresses[0], port: Wire.defaultPort)) }
+                    group.addTask { (index, try? await Introducer.introduce(to: device.addresses[0], port: Wire.defaultPort)) }
                 }
                 var links: [Int: PairingLink] = [:]
                 for await (index, link) in group { links[index] = link }

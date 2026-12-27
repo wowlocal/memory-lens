@@ -54,7 +54,7 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
 }
 
-@Suite(.serialized) @MainActor struct FleetTests {
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct FleetTests {
     @Test func streamsMemoryAndProcessesOfAPairedMachine() async throws {
         let agent = try TestAgent("mini")
         defer { agent.stop() }
@@ -144,15 +144,15 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
 }
 
-@Test func introductionsToNobodyFailQuietly() async throws {
+@Test(.timeLimit(.minutes(1))) func introductionsToNobodyFailQuietly() async throws {
     let agent = try TestAgent("mini")
     defer { agent.stop() }
     await withTaskGroup(of: Bool.self) { group in
-        for index in 0..<60 {
+        for index in 0..<400 {
             // Closed ports, an agent that refuses loopback, and tasks cancelled half way.
-            let port = index % 3 == 0 ? agent.host.port : UInt16(1 + index)
+            let port = index % 3 == 0 ? agent.host.port : UInt16(1 + index % 60)
             group.addTask {
-                let attempt = Task { try await AgentLink.introduce(to: "127.0.0.1", port: port) }
+                let attempt = Task { try await Introducer.introduce(to: "127.0.0.1", port: port) }
                 if index % 4 == 0 { attempt.cancel() }
                 return (try? await attempt.value) == nil
             }

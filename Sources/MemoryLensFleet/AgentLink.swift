@@ -36,7 +36,7 @@ final class AgentLink: @unchecked Sendable {
         connection = Self.connection(to: address, port: port)
     }
 
-    private static func connection(to address: String, port: UInt16) -> NWConnection {
+    static func connection(to address: String, port: UInt16) -> NWConnection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 8
@@ -186,68 +186,5 @@ final class AgentLink: @unchecked Sendable {
         ready?.resume(throwing: error)
         ready = nil
         output.finish(throwing: error)
-    }
-
-    // MARK: Introductions
-
-    /// Asks an agent on the same tailnet for a pairing link. Fails, usually by silence, when
-    /// there is no agent or it belongs to another account.
-    static func introduce(to address: String, port: UInt16) async throws -> PairingLink {
-        let connection = connection(to: address, port: port)
-        let queue = DispatchQueue(label: "memory-lens.introduction", qos: .utility)
-        defer { connection.cancel() }
-        return try await withThrowingTaskGroup(of: PairingLink.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(15))
-                throw LinkError.timedOut
-            }
-            group.addTask {
-                try await withTaskCancellationHandler {
-                    try await connect(connection, on: queue)
-                    connection.send(content: Introduction.request, completion: .contentProcessed { _ in })
-                    var answer: [UInt8] = []
-                    while true {
-                        answer += try await read(connection)
-                        if let link = try Introduction.link(from: answer) { return link }
-                    }
-                } onCancel: { connection.cancel() }
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
-        }
-    }
-
-    private static func connect(_ connection: NWConnection, on queue: DispatchQueue) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            // States come one after another on `queue`, and a refusal can be followed by a
-            // cancellation before the handler is replaced. Only the first one counts.
-            nonisolated(unsafe) var isDone = false
-            connection.stateUpdateHandler = { state in
-                let result: Result<Void, any Error>
-                switch state {
-                case .ready: result = .success(())
-                case let .waiting(error), let .failed(error):
-                    result = .failure(LinkError.unreachable(error.localizedDescription))
-                case .cancelled: result = .failure(CancellationError())
-                default: return
-                }
-                guard !isDone else { return }
-                isDone = true
-                continuation.resume(with: result)
-            }
-            connection.start(queue: queue)
-        }
-    }
-
-    private static func read(_ connection: NWConnection) async throws -> [UInt8] {
-        try await withCheckedThrowingContinuation { continuation in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: Introduction.answerLimit) { data, _, _, error in
-                if let data, !data.isEmpty {
-                    continuation.resume(returning: [UInt8](data))
-                } else {
-                    continuation.resume(throwing: error.map { LinkError.unreachable($0.localizedDescription) } ?? .closed)
-                }
-            }
-        }
     }
 }

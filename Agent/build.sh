@@ -19,7 +19,11 @@ for target in "${targets[@]}"; do
         binary="$(xcrun swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/memory-lens-agent"
         install -m 755 "$binary" "$output/memory-lens-agent-macos"
         strip -x "$output/memory-lens-agent-macos"
-        codesign --force --sign - "$output/memory-lens-agent-macos"
+        # Firewalls such as Little Snitch remember a program by its signature. A Developer ID in
+        # SIGN_IDENTITY and a fixed identifier keep their permission valid after an update.
+        options=(--force --identifier memory-lens-agent)
+        if [[ -n "${SIGN_IDENTITY:-}" ]]; then options+=(--options runtime --timestamp); fi
+        codesign "${options[@]}" --sign "${SIGN_IDENTITY:--}" "$output/memory-lens-agent-macos"
         ;;
     linux)
         swift="${SWIFT:-$HOME/Library/Developer/Toolchains/swift-6.4.0-RELEASE.xctoolchain/usr/bin/swift}"
