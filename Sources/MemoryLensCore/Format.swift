@@ -44,6 +44,19 @@ package enum Format {
         return formatter
     }()
 
+    private static func formatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateFormat = format
+        return formatter
+    }
+
+    private static let clockFormatter = formatter("HH:mm")
+    private static let dayFormatter = formatter("d MMM")
+
+    package static func clock(_ date: Date) -> String { clockFormatter.string(from: date) }
+    package static func day(_ date: Date) -> String { dayFormatter.string(from: date) }
+
     package static func bytes(_ bytes: UInt64?) -> String {
         guard let bytes else { return "—" }
         let units: [(UInt64, String)] = [(1_099_511_627_776, "ТиБ"), (1_073_741_824, "ГиБ"), (1_048_576, "МиБ"), (1_024, "КиБ")]

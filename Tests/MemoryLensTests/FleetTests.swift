@@ -66,9 +66,14 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         #expect(machine.snapshot == nil)  // nobody asked for processes yet
         #expect(fleet.totals.memory.total == machine.memory?.physical.total)
 
-        fleet.opened = [machine.id: true]
+        fleet.opened = [machine.id: .memory]
         try await eventually("processes") { machine.snapshot != nil }
         #expect(machine.snapshot?.groupID(containing: getpid()) != nil)
+        fleet.opened = [machine.id: .cpu]
+        try await eventually("cores") { machine.cores.count == machine.info?.cores }
+        var replies: [DiskReply] = []
+        machine.browse("") { replies.append($0) }
+        try await eventually("volumes") { if case .volumes? = replies.last { true } else { false } }
         let details = await machine.inspect(getpid())
         #expect(details?.pid == getpid())
     }
@@ -208,7 +213,7 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     defer { fleet.isActive = false }
     let machine = try await fleet.pair(try #require(PairingLink(fields[0])))
     try await eventually("online") { machine.memory != nil }
-    if fields[1] == "detail" { fleet.opened = [machine.id: true] }
+    if fields[1] == "detail" { fleet.opened = [machine.id: .memory] }
     if fields[1] == "paused" { fleet.showsOverview = false }
     try await Task.sleep(for: .seconds(Double(fields[2])!))
     #expect(machine.isOnline)

@@ -47,6 +47,9 @@ extension RemoteMachine {
         let waiting = requests.values
         requests = [:]
         waiting.forEach { $0.resume(throwing: error) }
+        let handler = browsing?.handler
+        browsing = nil
+        handler?(.failed)
     }
 
     private func session(identity: IdentityKey, deviceName: String,
@@ -89,7 +92,12 @@ extension RemoteMachine {
                 case let .snapshot(snapshot): record(snapshot)
                 case let .message(message):
                     switch message {
-                    case let .details(request, _), let .result(request, _, _):
+                    case let .cores(loads): cores = loads
+                    case let .disk(request, reply):
+                        guard let browsing, browsing.request == request else { break }
+                        if case .scanning = reply {} else { self.browsing = nil }
+                        browsing.handler(reply)
+                    case let .details(request, _), let .result(request, _, _), let .history(request, _):
                         requests.removeValue(forKey: request)?.resume(returning: message)
                     default: break
                     }
@@ -114,6 +122,7 @@ extension RemoteMachine {
             let task = Task.detached(priority: .userInitiated) {
                 var decoder = ProcessFrameDecoder(), system = SystemFrameDecoder()
                 var paths: [String: ProcessSnapshot.PathClass] = [:]
+                var graphics: [Int32: UInt64] = [:]
                 do {
                     for try await message in link.messages {
                         do {
@@ -123,6 +132,8 @@ extension RemoteMachine {
                                 continue
                             case let .processes(update):
                                 try decoder.apply(update)
+                            case let .graphics(loads):
+                                graphics = loads
                             default:
                                 continuation.yield(.message(message))
                                 continue
@@ -130,7 +141,7 @@ extension RemoteMachine {
                         } catch {
                             throw LinkError.protocolViolation
                         }
-                        let records = decoder.processes.map(ProcessRecord.init)
+                        let records = decoder.processes.map { ProcessRecord($0, graphics: graphics[$0.pid]) }
                         if let snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
                             continuation.yield(.snapshot(snapshot))
                         }
@@ -186,5 +197,35 @@ extension RemoteMachine {
     package func inspect(_ pid: Int32) async -> ProcessDetails? {
         guard case let .details(_, details)? = try? await request({ .inspect(request: $0, pid: pid) }) else { return nil }
         return details
+    }
+
+    // MARK: History and disks
+
+    /// Fetches the points recorded since the last call.
+    package func updateHistory(isLong: Bool) async {
+        guard !isOutdated else { return }
+        let last = (isLong ? month : day).points.last?.minute ?? 0
+        guard case let .history(_, news)? = try? await request({ .history(request: $0, isLong: isLong, after: last) }), !news.points.isEmpty else { return }
+        if isLong { month.append(news) } else { day.append(news) }
+    }
+
+    /// Asks what a folder holds, or for the volumes when the path is empty. The handler may hear
+    /// several times how a scan goes before the answer. A new request cancels the previous one.
+    package func browse(_ path: String, limit: UInt32 = 500, refresh: Bool = false, handler: @escaping @MainActor (DiskReply) -> Void) {
+        guard state == .online, let link, !isOutdated else { return handler(.failed) }
+        let id = nextRequest
+        nextRequest += 1
+        browsing = (id, handler)
+        link.send(.disk(request: id, path: path, limit: limit, refresh: refresh))
+    }
+}
+
+extension History {
+    /// Adds newer points and forgets those beyond the length of the record.
+    package mutating func append(_ news: History) {
+        guard news.minutesPerPoint == minutesPerPoint else { return }
+        let last = points.last?.minute ?? 0
+        points += news.points.drop { $0.minute <= last }
+        points.removeFirst(max(0, points.count - (minutesPerPoint == 1 ? 1440 : 2880)))
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import LensWire
 import MemoryLensCore
 import MemoryLensFleet
 
@@ -34,14 +35,33 @@ final class RemoteMonitor: MachineMonitor {
     }
 
     var system: SystemMemory? { machine.memory }
+    var sample: SystemSample? { machine.sample }
+    var cores: [UInt8] { machine.cores }
     var terms: MemoryTerms { machine.terms }
 
     var isActive = false {
         didSet {
             guard isActive != oldValue else { return }
-            fleet.opened[machine.id] = isActive ? true : nil
+            fleet.opened[machine.id] = isActive ? section : nil
             if !isActive { swapHistory.pause() }
         }
+    }
+
+    var section = MachineSection.memory {
+        didSet { if section != oldValue, isActive { fleet.opened[machine.id] = section } }
+    }
+
+    var historyProblem: String? {
+        machine.isOutdated ? "Агент на этом компьютере нужно обновить: история и диски появились в версии 2.1." : nil
+    }
+
+    func history(isLong: Bool) async -> History {
+        await machine.updateHistory(isLong: isLong)
+        return isLong ? machine.month : machine.day
+    }
+
+    func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
+        machine.browse(path, refresh: refresh, handler: handler)
     }
 
     func refreshNow() { machine.isOnline ? machine.refresh() : fleet.reconnect() }

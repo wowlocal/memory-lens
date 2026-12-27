@@ -53,7 +53,7 @@ struct Options {
             case "--json", "-j": json = true
             case "--metric", "-m":
                 let raw = try value(for: argument)
-                guard let metric = Metric(id: raw) else {
+                guard let metric = Metric(id: raw), metric.isMemory else {
                     throw UsageError("unknown metric '\(raw)': use compressed or footprint")
                 }
                 self.metric = metric
@@ -61,7 +61,7 @@ struct Options {
             case "--sort", "-s":
                 let raw = try value(for: argument)
                 // One reading has no CPU load: that takes two.
-                guard let key = ProcessSortKey(rawValue: raw.lowercased()), key != .cpu else {
+                guard let key = ProcessSortKey(rawValue: raw.lowercased()), key != .cpu, key != .gpu else {
                     throw UsageError("unknown sort '\(raw)': use name, pid, footprint or compressed")
                 }
                 sort = key

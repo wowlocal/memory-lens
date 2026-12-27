@@ -86,10 +86,9 @@ final class GroupCellView: NSTableCellView {
         let fraction = scale > 0 ? Double(amount ?? 0) / Double(scale) : 0
         if name.stringValue != group.name { name.stringValue = group.name }
         icon.image = Icons.icon(for: group)
-        value.stringValue = Format.bytes(amount)
-        detail.stringValue = showShare && amount != nil
-            ? Format.percent(fraction)
-            : Format.processes(group.processes.count)
+        value.stringValue = metric.format(amount)
+        detail.stringValue = !metric.isMemory ? Format.bytes(group.footprint)
+            : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count)
         bar.color = metric.color
         bar.setFraction(fraction, animated: animated)
         toolTip = "\(group.name) · \(Format.processes(group.processes.count))"
@@ -222,7 +221,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var groupsByID: [ProcessGroup.ID: ProcessGroup] = [:]
     private var rows: [Row] = []
     private var sections: [GroupListSections.Band: GroupListSections.Section] = [:]
-    private var metric: Metric = .compressed
+    private var metric: Metric = .footprint
     private var scale: UInt64 = 0
     private var metricTotal: UInt64 = 0
     private var headerDetail = ""
@@ -274,7 +273,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let scrollView = tableView.enclosingScrollView
         let origin = scrollView?.contentView.bounds.origin
         var newRows: [Row] = groups.isEmpty ? [] : [.header]
-        if isSearching {
+        if isSearching || !metric.isMemory {
+            // Bands by size mean nothing for a load.
             sections = [:]
             newRows += groups.map { .group($0.id) }
         } else {

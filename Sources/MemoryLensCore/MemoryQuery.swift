@@ -1,19 +1,31 @@
 import Foundation
 
-/// What groups are ranked by. Shared by the app's toolbar switch and the CLI's `--metric`.
+/// What a window shows about a machine.
+package enum MachineSection: Int, CaseIterable, Sendable {
+    case memory, cpu, gpu, disk
+
+    package var title: String { ["Память", "CPU", "GPU", "Диски"][rawValue] }
+    package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive"][rawValue] }
+    /// What programs are ranked by here. Disks are ranked by folder instead.
+    package var metric: Metric? { [.footprint, .cpu, .gpu, nil][rawValue] }
+}
+
+/// What groups are ranked by. The CLI's `--metric` takes the memory ones.
 package enum Metric: Int, CaseIterable, Sendable {
     case compressed
     case footprint
+    case cpu
+    case gpu
 
-    package var id: String { self == .compressed ? "compressed" : "footprint" }
+    package var id: String { ["compressed", "footprint", "cpu", "gpu"][rawValue] }
+    package var isMemory: Bool { self == .compressed || self == .footprint }
 
     package init?(id: String) {
         guard let metric = Self.allCases.first(where: { $0.id == id.lowercased() }) else { return nil }
         self = metric
     }
 
-    package var title: String { self == .compressed ? "Сжатые страницы" : "След в памяти" }
-    package var shortTitle: String { self == .compressed ? "Сжатые" : "След" }
+    package var title: String { ["Сжатые страницы", "След в памяти", "Загрузка CPU", "Загрузка GPU"][rawValue] }
     package var englishTitle: String { self == .compressed ? "Compressed (uncompressed size)" : "Footprint" }
 
     package var help: String {
@@ -22,6 +34,8 @@ package enum Metric: Int, CaseIterable, Sendable {
             "Размер страниц до сжатия, привязанный к процессам. В RAM компрессор занимает меньше."
         case .footprint:
             "Показатель macOS для процессов. Уже учитывает сжатые страницы. Сумма по группам может отличаться от физической RAM."
+        case .cpu: "Доля одного ядра. У программы, которая занимает несколько ядер, больше 100 %."
+        case .gpu: "Доля времени GPU, которое заняла программа, по данным драйвера."
         }
     }
 
@@ -29,23 +43,34 @@ package enum Metric: Int, CaseIterable, Sendable {
         switch self {
         case .compressed:
             "Size of a process's compressed pages before compression. The compressor occupies less physical RAM."
-        case .footprint:
+        default:
             "macOS phys_footprint. Already includes compressed pages; the sum over groups can differ from physical RAM."
         }
     }
 
-    package func value(_ group: ProcessGroup) -> UInt64? {
-        self == .compressed ? group.compressed : group.footprint
+    /// Bytes, or thousandths of a core or GPU.
+    package func value(_ group: ProcessGroup) -> UInt64? { value(group.footprint, group.compressed, group.cpu, group.gpu) }
+    package func value(_ process: ProcessMemory) -> UInt64? { value(process.footprint, process.compressed, process.cpu, process.gpu) }
+
+    private func value(_ footprint: UInt64?, _ compressed: UInt64?, _ cpu: Double?, _ gpu: Double?) -> UInt64? {
+        switch self {
+        case .compressed: compressed
+        case .footprint: footprint
+        case .cpu: cpu.map { UInt64(($0 * 1000).rounded()) }
+        case .gpu: gpu.map { UInt64(($0 * 1000).rounded()) }
+        }
     }
 
-    package func value(_ process: ProcessMemory) -> UInt64? {
-        self == .compressed ? process.compressed : process.footprint
+    @MainActor package func format(_ value: UInt64?) -> String {
+        isMemory ? Format.bytes(value) : value.map { Format.percent(Double($0) / 1000) } ?? "—"
     }
+
+    package var sortKey: ProcessSortKey { [.compressed, .footprint, .cpu, .gpu][rawValue] }
 }
 
 /// Process table columns, usable as sort keys.
 package enum ProcessSortKey: String, CaseIterable, Sendable {
-    case name, pid, parent, footprint, compressed, cpu
+    case name, pid, parent, footprint, compressed, cpu, gpu
 
     /// Numeric columns sort largest first by default; text and PID ascending.
     package var defaultAscending: Bool { self == .name || self == .pid || self == .parent }
@@ -184,12 +209,15 @@ package enum MemoryQuery {
             case .cpu:
                 let a = lhs.cpu ?? -1, b = rhs.cpu ?? -1
                 if a != b { return ascending ? a < b : a > b }
+            case .gpu:
+                let a = lhs.gpu ?? -1, b = rhs.gpu ?? -1
+                if a != b { return ascending ? a < b : a > b }
             }
             return key == .pid && !ascending ? lhs.id > rhs.id : lhs.id < rhs.id
         }
     }
 
-    /// The denominator of a group's share bar: total compressed size, or the largest footprint.
+    /// The denominator of a group's share bar: total compressed size, or the largest group.
     package static func scale(snapshot: ProcessSnapshot, ranked: [ProcessGroup], metric: Metric) -> UInt64 {
         metric == .compressed ? snapshot.compressedTotal : ranked.first.flatMap(metric.value) ?? 0
     }

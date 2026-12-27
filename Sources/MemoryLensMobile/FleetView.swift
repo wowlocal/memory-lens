@@ -44,7 +44,7 @@ struct FleetView: View {
             fleet.showsOverview = selection == nil || width != .compact
         }
         .onChange(of: selection, initial: true) {
-            fleet.opened = selection.map { [$0: true] } ?? [:]
+            fleet.opened = selection.map { [$0: .memory] } ?? [:]
         }
         #if DEBUG
         // Opens a machine by name, for screenshots taken in a simulator.

@@ -22,7 +22,13 @@ enum Palette {
 }
 
 extension Metric {
-    var color: NSColor { self == .compressed ? Palette.compressed : Palette.anonymous }
+    var color: NSColor {
+        switch self {
+        case .compressed: Palette.compressed
+        case .footprint, .cpu: Palette.anonymous
+        case .gpu: Palette.files
+        }
+    }
 }
 
 extension NSTextField {

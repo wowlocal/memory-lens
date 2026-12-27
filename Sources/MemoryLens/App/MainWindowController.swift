@@ -6,6 +6,7 @@ private extension NSToolbarItem.Identifier {
     static let pressure = Self("pressure")
     static let refresh = Self("refresh")
     static let search = Self("search")
+    static let sections = Self("sections")
 }
 
 @MainActor
@@ -19,10 +20,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let splitController = NSSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
+    private let disks: DiskViewController
+    private let sidebarItem: NSSplitViewItem
+    private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private var section = MachineSection.memory
     private let pressureView = PressureView()
     private var searchItem: NSSearchToolbarItem?
 
     private var metric: Metric = .footprint
+    private var historyLoadedAt = Date.distantPast
     private var query = ""
     private var snapshot: ProcessSnapshot?
     private var footprintPeaks: [ProcessGroup.ID: UInt64] = [:]
@@ -41,6 +47,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } else {
             monitor = MemoryMonitor()
         }
+        disks = DiskViewController(monitor: monitor)
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         let frameName = machine == nil ? "MemoryLensMain" : "MemoryLensRemote"
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1220, height: 820),
@@ -49,11 +57,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         )
         super.init(window: window)
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 290
         sidebarItem.maximumThickness = 420
         sidebarItem.canCollapse = true
-        let contentItem = NSSplitViewItem(viewController: detail)
+        let content = NSViewController()
+        content.view = NSView()
+        for child in [detail, disks] {
+            content.addChild(child)
+            content.view.pinned(child.view)
+        }
+        disks.view.isHidden = true
+        let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 640
         contentItem.automaticallyAdjustsSafeAreaInsets = true
         splitController.addSplitViewItem(sidebarItem)
@@ -82,6 +96,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
 
+        sections.selectedSegment = 0
+        sections.target = self
+        sections.action = #selector(chooseSection(_:))
+        sections.setAccessibilityLabel("Раздел")
+        for section in MachineSection.allCases { sections.setToolTip("\(section.title) (⌘\(section.rawValue + 1))", forSegment: section.rawValue) }
+        detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
         sidebar.isLocal = monitor.isLocal
         detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
         applyTerms()
@@ -100,6 +120,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             applyTerms()
             detail.update(system: sample, latest: monitor.system, history: history)
+            if sample != nil { detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot) }
+            refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
         }
         monitor.onProcesses = { [weak self] result, privilegedError in
@@ -143,6 +165,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
 
         visibleGroups = MemoryQuery.groups(in: snapshot, metric: metric, search: query)
+        if !metric.isMemory, MemoryQuery.normalized(query).isEmpty {
+            // Hundreds of idle programs only hide the few that work.
+            visibleGroups.removeAll { (metric.value($0) ?? 0) < 1 && $0.id != selectedGroupID }
+        }
 
         if let pending = pendingGroupQuery {
             pendingGroupQuery = nil
@@ -162,12 +188,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
 
         let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
-        let header = metric == .compressed
-            ? "\(Format.bytes(snapshot.compressedTotal)) \(monitor.terms.isLinux ? "в swap" : "сжатых страниц")"
-            : "всего \(Format.bytes(snapshot.footprintTotal))"
+        let total = metric.isMemory ? snapshot.footprintTotal : snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) }
+        let header = metric.isMemory || total > 0 ? "всего \(metric.format(total))" : ""
         sidebar.update(
             groups: visibleGroups, metric: metric, scale: scale, header: header,
-            metricTotal: metric == .compressed ? snapshot.compressedTotal : snapshot.footprintTotal,
+            metricTotal: total,
             isSearching: !MemoryQuery.normalized(query).isEmpty,
             selectedID: selectedGroupID
         )
@@ -203,7 +228,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func showSelectedGroup() {
         guard let snapshot else { return }
         guard let group = visibleGroups.first(where: { $0.id == selectedGroupID }) else {
-            detail.processPanel.showStatus("Ничего не найдено по запросу «\(query)»", loading: false)
+            detail.processPanel.showStatus(emptyText, loading: false)
             return
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
@@ -213,11 +238,49 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         )
     }
 
-    private func setMetric(_ metric: Metric) {
-        guard metric != self.metric else { return }
-        self.metric = metric
-        detail.processPanel.setMetric(metric)
+    private var emptyText: String {
+        if !query.isEmpty { return "Ничего не найдено по запросу «\(query)»" }
+        guard metric == .gpu else { return "Сейчас никто не нагружает процессор" }
+        return monitor.terms.isLinux ? "Linux не сообщает нагрузку GPU по программам" : "Сейчас никто не использует GPU"
+    }
+
+    // MARK: Sections
+
+    func show(_ section: MachineSection) {
+        guard section != self.section else { return }
+        self.section = section
+        sections.selectedSegment = section.rawValue
+        monitor.section = section
+        let isDisk = section == .disk
+        disks.view.isHidden = !isDisk
+        detail.view.isHidden = isDisk
+        // Programs have no place among the folders.
+        sidebarItem.animator().isCollapsed = isDisk
+        searchItem?.searchField.isEnabled = !isDisk
+        if isDisk { return disks.activate() }
+        detail.show(section)
+        if let metric = section.metric { self.metric = metric }
+        selectedGroupID = nil
         rebuildGroups()
+    }
+
+    @objc private func chooseSection(_ sender: NSSegmentedControl) { MachineSection(rawValue: sender.selectedSegment).map(show) }
+    @objc func showSection(_ sender: NSMenuItem) { MachineSection(rawValue: sender.tag).map(show) }
+
+    private func loadHistory(_ period: LoadCardView.Period) {
+        historyLoadedAt = .now
+        detail.loadCard.problem = monitor.historyProblem
+        Task {
+            let history = await monitor.history(isLong: period == .month)
+            detail.loadCard.update(history, for: period)
+        }
+    }
+
+    /// The record gains one point a minute.
+    private func refreshHistoryIfDue() {
+        guard section == .cpu || section == .gpu, let period = detail.loadCard.recordedPeriod,
+              Date.now.timeIntervalSince(historyLoadedAt) > 60 else { return }
+        loadHistory(period)
     }
 
     private func navigateToProcess(_ pid: Int32) {
@@ -232,7 +295,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// Applies a request from the CLI (`memory-lens open …`) or from launch arguments.
     func apply(_ request: AppCommand.Request) {
-        if let metric = request.metric { setMetric(metric) }
+        if let metric = request.metric, metric.isMemory {
+            show(.memory)
+            detail.processPanel.sort(by: metric.sortKey)
+        }
         if let search = request.search {
             query = search
         } else if request.group != nil {
@@ -339,9 +405,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Actions
 
-    @objc func refresh(_ sender: Any?) { monitor.refreshNow() }
-    @objc func showCompressed(_ sender: Any?) { setMetric(.compressed) }
-    @objc func showFootprint(_ sender: Any?) { setMetric(.footprint) }
+    @objc func refresh(_ sender: Any?) { section == .disk ? disks.rescan() : monitor.refreshNow() }
+    @objc func goUp(_ sender: Any?) { if section == .disk { disks.goUp(sender) } }
 
     @objc func focusSearch(_ sender: Any?) {
         searchItem?.beginSearchInteraction()
@@ -359,10 +424,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(showCompressed(_:)): menuItem.state = metric == .compressed ? .on : .off
-        case #selector(showFootprint(_:)): menuItem.state = metric == .footprint ? .on : .off
+        case #selector(showSection(_:)): menuItem.state = menuItem.tag == section.rawValue ? .on : .off
+        case #selector(goUp(_:)): return section == .disk
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
-            return monitor.isLocal && detail.processPanel.terminationTargets != nil
+            return monitor.isLocal && section != .disk && detail.processPanel.terminationTargets != nil
         default: break
         }
         return true
@@ -379,7 +444,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .pressure, .refresh, .search]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .sections, .flexibleSpace, .pressure, .refresh, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -395,6 +460,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.label = "Нагрузка"
             item.visibilityPriority = .high
             return item
+        case .sections:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.view = sections
+            item.label = "Раздел"
+            item.visibilityPriority = .user
+            return item
         case .refresh:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Обновить")
@@ -405,12 +476,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: identifier)
-            item.searchField.placeholderString = "Приложение, процесс или PID"
+            item.searchField.placeholderString = "Программа или PID"
             item.searchField.stringValue = query
             item.searchField.target = self
             item.searchField.action = #selector(searchChanged(_:))
             item.searchField.delegate = self
-            item.preferredWidthForSearchField = 230
+            item.preferredWidthForSearchField = 200
             item.label = "Поиск"
             searchItem = item
             return item

@@ -4,10 +4,8 @@ import LensSampling
 
 /// The kernel reader in the terms of the app. The agent uses the same one.
 package enum NativeProcessReader {
-    package static func read() -> [ProcessRecord] { read(with: KernelProcessReader(), everything: true) }
-
-    static func read(with reader: KernelProcessReader, everything: Bool) -> [ProcessRecord] {
-        reader.read(everything: everything).map {
+    package static func read() -> [ProcessRecord] {
+        KernelProcesses.read().map {
             ProcessRecord(pid: $0.pid, parent: $0.parent, path: $0.path, name: $0.name,
                           footprint: $0.footprint, compressed: $0.compressed)
         }
@@ -56,15 +54,14 @@ package enum PrivilegedReader {
 /// Confined to the monitor's sampling queue.
 package final class ProcessSampler: @unchecked Sendable {
     package init() {}
-    private var privileged: [Int32: PrivilegedReader.Values] = [:]
     package private(set) var privilegedError: String?
     private var pathCache: [String: ProcessSnapshot.PathClass] = [:]
-    private let reader = KernelProcessReader()
+    private let host = HostSampler()
 
     package func updatePrivileged(_ result: Result<[Int32: PrivilegedReader.Values], any Error>) {
         switch result {
         case let .success(values):
-            privileged = values
+            host.helpers.otherUsers = values
             privilegedError = nil
         case let .failure(error):
             privilegedError = error.localizedDescription
@@ -72,11 +69,11 @@ package final class ProcessSampler: @unchecked Sendable {
     }
 
     /// Without `everything`, sleeping processes keep their last reading for up to ten samples.
-    package func sample(everything: Bool = true) throws -> ProcessSnapshot {
+    package func sample(everything: Bool = true, withGraphics: Bool = false) throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
+        let graphics = withGraphics ? host.graphicsLoads() : [:]
         return try ProcessSnapshot.build(
-            Self.merge(NativeProcessReader.read(with: reader, everything: everything), privileged: privileged), pathCache: &pathCache
-        )
+            host.processes(everything: everything).map { ProcessRecord($0, graphics: graphics[$0.pid]) }, pathCache: &pathCache)
     }
 
     package static func merge(_ records: [ProcessRecord], privileged: [Int32: PrivilegedReader.Values]) -> [ProcessRecord] {

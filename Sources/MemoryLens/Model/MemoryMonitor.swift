@@ -1,5 +1,9 @@
-import Foundation
+import AppKit
+import LensDisk
+import LensSampling
+import LensWire
 import MemoryLensCore
+import MemoryLensFleet
 
 struct SwapPoint: Sendable {
     /// Rates are measured over the interval from startTime to time.
@@ -14,12 +18,22 @@ protocol MachineMonitor: AnyObject {
     var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)? { get set }
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)? { get set }
     var system: SystemMemory? { get }
+    var sample: SystemSample? { get }
+    /// Percent by core, while the CPU section is open.
+    var cores: [UInt8] { get }
     var isActive: Bool { get set }
+    /// What is on screen. Only its readings are taken.
+    var section: MachineSection { get set }
     var terms: MemoryTerms { get }
     /// Processes can be ended and files shown in Finder only on this Mac.
     var isLocal: Bool { get }
+    /// Why there is no recorded history, if there is a reason to tell.
+    var historyProblem: String? { get }
     func refreshNow()
     func inspect(_ pid: Int32) async -> ProcessInspection?
+    func history(isLong: Bool) async -> History
+    /// Lists a folder, or the volumes for an empty path. A new call cancels the previous one.
+    func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void)
 }
 
 /// Turns running swap totals into rates for the chart.
@@ -49,7 +63,7 @@ struct SwapHistory {
     mutating func pause() { previous = nil }
 }
 
-/// Drives sampling. System counters are read on the main thread (a few microseconds);
+/// Drives sampling. System counters are read on the main thread (under 0.1 ms);
 /// process sampling runs on a background queue. Everything stops while the window is hidden.
 @MainActor
 final class MemoryMonitor: MachineMonitor {
@@ -62,13 +76,12 @@ final class MemoryMonitor: MachineMonitor {
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)?
 
     private(set) var system: SystemMemory?
+    private(set) var sample: SystemSample?
+    var cores: [UInt8] { host.cores }
+    private let host = HostSampler()
     private var swapHistory = SwapHistory()
     let terms = MemoryTerms.mac
     let isLocal = true
-
-    func inspect(_ pid: Int32) async -> ProcessInspection? {
-        await Task.detached(priority: .utility) { ProcessInspection.read(pid: pid) }.value
-    }
 
     private let samplingQueue = DispatchQueue(label: "memory-lens.processes", qos: .utility)
     private let privilegedQueue = DispatchQueue(label: "memory-lens.privileged", qos: .background)
@@ -77,6 +90,7 @@ final class MemoryMonitor: MachineMonitor {
     private var lastPrivilegedRun: Date = .distantPast
     /// Running `top` this often keeps it at one percent of a core, whatever the machine.
     private var privilegedPause = MemoryMonitor.privilegedInterval
+    private var worker: DiskProcess?
 
     var isActive = false {
         didSet {
@@ -85,10 +99,18 @@ final class MemoryMonitor: MachineMonitor {
         }
     }
 
+    var section = MachineSection.memory {
+        didSet { if section != oldValue, isActive, section != .disk { sampleProcesses() } }
+    }
+
     func refreshNow() {
         sampleSystem()
         sampleProcesses()
         samplePrivileged()
+    }
+
+    func inspect(_ pid: Int32) async -> ProcessInspection? {
+        await Task.detached(priority: .utility) { ProcessInspection.read(pid: pid) }.value
     }
 
     private func start() {
@@ -96,9 +118,8 @@ final class MemoryMonitor: MachineMonitor {
             makeTimer(queue: .main, interval: Self.systemInterval, leeway: .milliseconds(150)) { [weak self] in
                 MainActor.assumeIsolated { self?.sampleSystem() }
             },
-            makeTimer(queue: samplingQueue, interval: Self.processInterval, leeway: .milliseconds(400),
-                      delay: Self.processInterval) { [weak self] in
-                self?.sampleProcessesOnQueue(everything: false)
+            makeTimer(queue: .main, interval: Self.processInterval, leeway: .milliseconds(400), delay: Self.processInterval) { [weak self] in
+                MainActor.assumeIsolated { if self?.section != .disk { self?.sampleProcesses(everything: false) } }
             },
         ]
         // What was on screen before may be old, so begin with a complete sample.
@@ -107,10 +128,9 @@ final class MemoryMonitor: MachineMonitor {
         let sincePrivileged = Date().timeIntervalSince(lastPrivilegedRun)
         let firstPrivileged = max(0, Self.privilegedInterval - sincePrivileged)
         timers.append(makeTimer(
-            queue: privilegedQueue, interval: Self.privilegedInterval,
-            leeway: .seconds(2), delay: firstPrivileged
+            queue: .main, interval: Self.privilegedInterval, leeway: .seconds(2), delay: firstPrivileged
         ) { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.samplePrivilegedIfDue() } }
+            MainActor.assumeIsolated { self?.samplePrivilegedIfDue() }
         })
     }
 
@@ -120,7 +140,7 @@ final class MemoryMonitor: MachineMonitor {
         swapHistory.pause()
     }
 
-    private nonisolated func makeTimer(
+    private func makeTimer(
         queue: DispatchQueue, interval: TimeInterval, leeway: DispatchTimeInterval,
         delay: TimeInterval = 0, handler: @escaping @Sendable () -> Void
     ) -> any DispatchSourceTimer {
@@ -134,19 +154,21 @@ final class MemoryMonitor: MachineMonitor {
     // MARK: System
 
     private func sampleSystem() {
-        guard let sample = SystemMemory.read() else {
+        guard let sample = host.system(), let memory = SystemMemory(sample) else {
             onSystem?(nil, swapHistory.points)
             return
         }
-        system = sample
-        swapHistory.add(sample)
-        onSystem?(sample, swapHistory.points)
+        self.sample = sample
+        system = memory
+        swapHistory.add(memory)
+        onSystem?(memory, swapHistory.points)
     }
 
     // MARK: Processes
 
-    private func sampleProcesses() {
-        samplingQueue.async { [weak self] in self?.sampleProcessesOnQueue() }
+    private func sampleProcesses(everything: Bool = true) {
+        let withGraphics = section == .gpu
+        samplingQueue.async { [weak self] in self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics) }
     }
 
     private func samplePrivileged() {
@@ -154,12 +176,13 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private func samplePrivilegedIfDue() {
-        guard isActive, Date().timeIntervalSince(lastPrivilegedRun) >= privilegedPause - 2 else { return }
+        // Only memory of other users' processes comes from there.
+        guard isActive, section == .memory, Date().timeIntervalSince(lastPrivilegedRun) >= privilegedPause - 2 else { return }
         samplePrivileged()
     }
 
-    private nonisolated func sampleProcessesOnQueue(everything: Bool = true) {
-        let result = Result { try sampler.sample(everything: everything) }
+    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool) {
+        let result = Result { try sampler.sample(everything: everything, withGraphics: withGraphics) }
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.onProcesses?(result, privilegedError) }
@@ -170,16 +193,88 @@ final class MemoryMonitor: MachineMonitor {
         let before = PrivilegedReader.timeSpent()
         let result = Result { try PrivilegedReader.read() }
         let cost = PrivilegedReader.timeSpent() - before
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                self?.lastPrivilegedRun = Date()
-                self?.privilegedPause = max(Self.privilegedInterval, cost * 100)
+        samplingQueue.async { [weak self] in
+            self?.sampler.updatePrivileged(result)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.lastPrivilegedRun = Date()
+                    self?.privilegedPause = max(Self.privilegedInterval, cost * 100)
+                    self?.sampleProcesses(everything: false)
+                }
             }
         }
-        samplingQueue.async { [weak self] in
-            guard let self else { return }
-            sampler.updatePrivileged(result)
-            sampleProcessesOnQueue()
+    }
+
+    // MARK: History and disks
+
+    /// The agent on this Mac records history. Without it there is nothing but the present.
+    private var historyFile: URL {
+        URL.applicationSupportDirectory.appending(path: "memory-lens-agent/history")
+    }
+
+    var historyProblem: String? {
+        FileManager.default.fileExists(atPath: historyFile.path) ? nil
+            : "Историю записывает агент. Добавьте этот Mac в окне «Компьютеры» (⌘0), и она начнёт копиться."
+    }
+
+    /// The agent saves every ten minutes, so the newest points may be missing.
+    func history(isLong: Bool) async -> History {
+        let file = historyFile
+        return await Task.detached(priority: .utility) {
+            let empty = History(minutesPerPoint: isLong ? 15 : 1)
+            guard let data = try? Data(contentsOf: file), let plain = try? Compression.unpack([UInt8](data), limit: 16 << 20) else { return empty }
+            var reader = WireReader(plain)
+            guard let day = try? History(from: &reader), let month = try? History(from: &reader) else { return empty }
+            return isLong ? month : day
+        }.value
+    }
+
+    func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
+        worker?.cancel()
+        worker = DiskProcess(path: path, refresh: refresh, handler: handler)
+    }
+}
+
+/// Runs the disk worker of the bundled agent. The same program serves other machines.
+@MainActor
+final class DiskProcess {
+    private let process = Process()
+    private var buffer: [UInt8] = []
+    private var handler: (@MainActor (DiskReply) -> Void)?
+
+    init(path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
+        self.handler = handler
+        let output = Pipe()
+        process.executableURL = LocalAgent.program
+        process.arguments = DiskWorker.arguments(path: path, limit: 500, refresh: refresh)
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        output.fileHandleForReading.readabilityHandler = { [weak self] file in
+            let data = file.availableData
+            if data.isEmpty { file.readabilityHandler = nil }
+            Task { @MainActor in self?.receive([UInt8](data)) }
         }
+        do { try process.run() } catch { finish(.failed) }
+    }
+
+    func cancel() {
+        handler = nil
+        if process.isRunning { process.terminate() }
+    }
+
+    private func receive(_ bytes: [UInt8]) {
+        guard handler != nil else { return }
+        guard !bytes.isEmpty else { return finish(.failed) }
+        buffer += bytes
+        guard let replies = try? DiskWorker.replies(from: &buffer) else { return finish(.failed) }
+        for reply in replies {
+            if case .scanning = reply { handler?(reply) } else { finish(reply) }
+        }
+    }
+
+    private func finish(_ reply: DiskReply) {
+        let handler = handler
+        self.handler = nil
+        handler?(reply)
     }
 }

@@ -8,21 +8,29 @@ package typealias MachineID = String
 
 /// What a machine should be streaming, depending on what is on screen.
 struct Demand: Equatable {
-    var system: Duration?
-    var processes: Duration?
+    var intervals: [Topic: Duration] = [:]
     /// Only an overview is on screen, so tiny changes need not travel.
     var isCoarse = false
 
-    var subscription: Subscription {
-        var intervals: [Topic: UInt32] = [:]
-        intervals[.system] = system?.milliseconds
-        intervals[.processes] = processes?.milliseconds
-        return Subscription(intervals, isCoarse: isCoarse)
+    static func overview(every interval: Duration) -> Demand { Demand(intervals: [.system: interval], isCoarse: true) }
+
+    /// Everything a section shows has one interval, so that it arrives in one packet.
+    static func opened(_ section: MachineSection) -> Demand {
+        let topics: [Topic] = switch section {
+        case .memory: [.system, .processes]
+        case .cpu: [.system, .processes, .cores]
+        case .gpu: [.system, .processes, .graphics]
+        case .disk: []
+        }
+        guard !topics.isEmpty else { return overview(every: .seconds(15)) }
+        return Demand(intervals: Dictionary(uniqueKeysWithValues: topics.map { ($0, .seconds(3)) }))
     }
+
+    var subscription: Subscription { Subscription(intervals.mapValues(\.milliseconds), isCoarse: isCoarse) }
 
     /// Silence longer than this means the connection is dead.
     var patience: Duration? {
-        [system, processes].compactMap { $0 }.min().map { interval in
+        intervals.values.min().map { interval in
             // An agent with nothing new to say in an overview is silent up to the heartbeat.
             (isCoarse ? max(interval, .milliseconds(Int(Wire.heartbeat))) * 1.5 : interval * 2.5) + .seconds(5)
         }
@@ -63,6 +71,11 @@ package final class RemoteMachine: Identifiable {
     package internal(set) var sampledAt: Date?
     package internal(set) var history: [HistoryPoint] = []
     package internal(set) var snapshot: ProcessSnapshot?
+    /// Percent by processor core. Filled while the CPU section is open.
+    package internal(set) var cores: [UInt8] = []
+    /// The recorded past, by minutes and by quarters of an hour.
+    package internal(set) var day = History(minutesPerPoint: 1)
+    package internal(set) var month = History(minutesPerPoint: 15)
     package internal(set) var footprintPeaks: [ProcessGroup.ID: UInt64] = [:]
     /// The address that worked last. Tried first next time.
     package internal(set) var address: String?
@@ -81,6 +94,8 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored var lastMessage = ContinuousClock.now
     @ObservationIgnored var requests: [UInt64: CheckedContinuation<AgentMessage, any Error>] = [:]
     @ObservationIgnored var nextRequest: UInt64 = 1
+    /// The folder being looked at. Replies to earlier requests are dropped.
+    @ObservationIgnored var browsing: (request: UInt64, handler: @MainActor (DiskReply) -> Void)?
 
     init(host: HostRecord, address: String? = nil) {
         id = Hex.encode(host.key)
@@ -94,6 +109,8 @@ package final class RemoteMachine: Identifiable {
 
     /// Share of RAM that is really taken, file cache not counted.
     package var memoryUse: Double? { memory.map { Double($0.physical.used) / Double($0.physical.total) } }
+    /// Agents before 2.1 know neither history nor folders.
+    package var isOutdated: Bool { info.map { $0.revision < Wire.diskRevision } ?? false }
     package var cpuUse: Double? { sample?.cpu.map { Double($0) / 1000 } }
     package var gpuUse: Double? {
         let loads = sample?.gpus.compactMap(\.utilization) ?? []

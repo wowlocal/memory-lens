@@ -41,8 +41,8 @@ package final class Fleet {
     package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
     /// Whether all machines are visible, or only the ones opened in detail.
     package var showsOverview = true { didSet { if showsOverview != oldValue { updateDemand() } } }
-    /// Machines open in detail. The value says whether their process list is visible too.
-    package var opened: [MachineID: Bool] = [:] { didSet { if opened != oldValue { updateDemand() } } }
+    /// Machines open in detail, and the section on screen.
+    package var opened: [MachineID: MachineSection] = [:] { didSet { if opened != oldValue { updateDemand() } } }
 
     package init(storage: FleetStorage, deviceName: String) throws {
         self.storage = storage
@@ -135,16 +135,11 @@ package final class Fleet {
 
     private func updateDemand() {
         for machine in machines {
-            var demand = Demand()
-            if let showsProcesses = opened[machine.id] {
-                // One interval for both, so that they arrive in one packet.
-                demand.system = .seconds(showsProcesses ? 3 : 2)
-                demand.processes = showsProcesses ? .seconds(3) : nil
-            } else if showsOverview {
-                demand.system = .seconds(overviewInterval)
-                demand.isCoarse = true
+            if let section = opened[machine.id] {
+                machine.demand = .opened(section)
+            } else {
+                machine.demand = showsOverview ? .overview(every: .seconds(overviewInterval)) : Demand()
             }
-            machine.demand = demand
         }
     }
 

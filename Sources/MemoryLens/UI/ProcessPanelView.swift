@@ -78,6 +78,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var rows: [ProcessMemory] = []
     private var metric: Metric = .footprint
     private var replacingRows = false
+    private lazy var breakdownHeight = breakdown.heightAnchor.constraint(equalToConstant: 0)
     private var isLocal = true
     private var terms = MemoryTerms.mac
 
@@ -173,15 +174,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// For another machine: no way to end a process, and an extra CPU column.
+    /// For another machine: no way to end a process.
     func configure(isLocal: Bool, inspect: @escaping @MainActor (Int32) async -> ProcessInspection?) {
         self.isLocal = isLocal
         terminateButton.isHidden = !isLocal
-        // Before the first layout, so that the name column fills exactly what is left.
-        if isLocal, let cpu = tableView.tableColumn(withIdentifier: Column.cpu.identifier) {
-            tableView.removeTableColumn(cpu)
-            tableView.tableColumn(withIdentifier: Column.name.identifier)?.width = 280
-        }
         inspector.isLocal = isLocal
         inspector.read = inspect
     }
@@ -204,9 +200,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             let key = ProcessSortKey(rawValue: column.rawValue)!
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
-            case .name: tableColumn.minWidth = 140; tableColumn.width = 204; tableColumn.resizingMask = .autoresizingMask
+            case .name: tableColumn.minWidth = 140; tableColumn.width = 216; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
-            case .parent: tableColumn.width = 172; tableColumn.minWidth = 120; tableColumn.maxWidth = 260
+            case .parent: tableColumn.width = 160; tableColumn.minWidth = 110; tableColumn.maxWidth = 260
             case .cpu: tableColumn.width = 66; tableColumn.minWidth = 56; tableColumn.maxWidth = 90
             case .footprint, .compressed: tableColumn.width = 120; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
             }
@@ -238,11 +234,23 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     // MARK: Updates
 
+    /// The load column shows the CPU, or the GPU in its section. Memory stays in view either way.
     func setMetric(_ metric: Metric) {
         guard metric != self.metric else { return }
         self.metric = metric
-        let key = metric == .compressed ? Column.compressed.rawValue : Column.footprint.rawValue
-        tableView.sortDescriptors = [NSSortDescriptor(key: key, ascending: false)]
+        let load: Metric = metric == .gpu ? .gpu : .cpu
+        if let column = tableView.tableColumn(withIdentifier: Column.cpu.identifier) {
+            column.title = load == .gpu ? "GPU" : "CPU"
+            column.sortDescriptorPrototype = NSSortDescriptor(key: load.sortKey.rawValue, ascending: false)
+        }
+        breakdownHeight.isActive = !metric.isMemory
+        breakdown.isHidden = !metric.isMemory || group == nil
+        tableView.sortDescriptors = [NSSortDescriptor(key: metric.sortKey.rawValue, ascending: false)]
+    }
+
+    /// Sorts the process table by a column, as a click on its header would.
+    func sort(by key: ProcessSortKey) {
+        tableView.sortDescriptors = [NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)]
     }
 
     func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, footprintPeak: UInt64?,
@@ -254,7 +262,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         statusStack.isHidden = true
         spinner.stopAnimation(nil)
         header.isHidden = false
-        breakdown.isHidden = false
+        breakdown.isHidden = !metric.isMemory
         chain.isHidden = false
         scrollView.isHidden = false
 
@@ -274,10 +282,17 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         subtitle.stringValue = details.joined(separator: " · ")
         let currentFootprint = Format.bytes(group.footprint)
         let peakFootprint = Format.bytes(footprintPeak)
-        footprintStat.stringValue = "Сейчас \(currentFootprint)"
+        if metric.isMemory {
+            footprintStat.stringValue = "Сейчас \(currentFootprint)"
+            footprintStat.toolTip = terms.help(.footprint)
+        } else {
+            footprintStat.stringValue = "\(metric == .gpu ? "GPU" : "CPU") \(metric.format(metric.value(group)))  ·  память \(currentFootprint)"
+            footprintStat.toolTip = metric.help
+        }
+        compressedStat.isHidden = !metric.isMemory
         compressedStat.stringValue = "·  \(terms.compressedColumn) \(Format.bytes(group.compressed))\(terms.compressedNote)"
         peakStat.stringValue = "·  Пик \(peakFootprint)"
-        peakStat.isHidden = footprintPeak == nil || peakFootprint == currentFootprint
+        peakStat.isHidden = !metric.isMemory || footprintPeak == nil || peakFootprint == currentFootprint
         breakdown.show(group: group, snapshot: snapshot, metric: metric)
 
         let (key, ascending) = sortKey
@@ -402,7 +417,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
                 cell.text = process.parentName.map { "\($0) · \(pid)" } ?? "PID \(pid)"
                 cell.toolTip = "\(cell.text)\nТекущий родитель по данным \(terms.systemName)."
             }
-        case .cpu: cell.text = process.cpu.map { Format.percent(($0 * 1000).rounded() / 1000) } ?? "—"
+        case .cpu: cell.text = (metric == .gpu ? Metric.gpu : .cpu).format((metric == .gpu ? Metric.gpu : .cpu).value(process))
         case .footprint: cell.text = Format.bytes(process.footprint)
         case .compressed: cell.text = Format.bytes(process.compressed)
         }

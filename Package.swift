@@ -23,7 +23,9 @@ let package = Package(
         .target(name: "MemoryLensFleet", dependencies: [
             "MemoryLensCore", .product(name: "LensWire", package: "MemoryLensAgent"),
         ]),
-        .executableTarget(name: "MemoryLens", dependencies: ["MemoryLensCore", "MemoryLensFleet"]),
+        .executableTarget(name: "MemoryLens", dependencies: [
+            "MemoryLensCore", "MemoryLensFleet", .product(name: "LensDisk", package: "MemoryLensAgent"),
+        ]),
         .executableTarget(name: "memory-lens", dependencies: [
             "MemoryLensCore", .product(name: "LensDisk", package: "MemoryLensAgent"),
         ]),

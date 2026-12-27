@@ -9,7 +9,7 @@ final class HistoryKeeper {
     static let day = 24 * 60
     static let month = 30 * 24 * 4
     static let quarter: UInt32 = 15
-    private static let saveInterval: UInt64 = 30 * 60_000
+    private static let saveInterval: UInt64 = 10 * 60_000
 
     private(set) var minutes = History(minutesPerPoint: 1)
     private(set) var quarters = History(minutesPerPoint: quarter)

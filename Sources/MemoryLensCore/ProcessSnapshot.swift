@@ -12,9 +12,11 @@ package struct ProcessRecord: Sendable {
     package var compressed: UInt64?
     /// Share of one core, so a busy multithreaded process exceeds 1. Agents report it.
     package var cpu: Double?
+    /// Share of the GPU's time. Missing for a program that does not use it.
+    package var gpu: Double?
 
     package init(pid: Int32, parent: Int32, path: String?, name: String, footprint: UInt64?, compressed: UInt64?,
-                 cpu: Double? = nil) {
+                 cpu: Double? = nil, gpu: Double? = nil) {
         self.pid = pid
         self.parent = parent
         self.path = path
@@ -22,11 +24,13 @@ package struct ProcessRecord: Sendable {
         self.footprint = footprint
         self.compressed = compressed
         self.cpu = cpu
+        self.gpu = gpu
     }
 
-    package init(_ process: WireProcess) {
+    package init(_ process: WireProcess, graphics: UInt64? = nil) {
         self.init(pid: process.pid, parent: process.parent, path: process.path, name: process.name,
-                  footprint: process.footprint, compressed: process.compressed, cpu: process.cpu.map { Double($0) / 1000 })
+                  footprint: process.footprint, compressed: process.compressed, cpu: process.cpu.map { Double($0) / 1000 },
+                  gpu: graphics.map { Double($0) / 1000 })
     }
 }
 
@@ -38,6 +42,7 @@ package struct ProcessMemory: Identifiable, Sendable {
     package let footprint: UInt64?
     package let compressed: UInt64?
     package let cpu: Double?
+    package let gpu: Double?
 }
 
 package struct ProcessGroup: Identifiable, Sendable {
@@ -57,6 +62,7 @@ package struct ProcessGroup: Identifiable, Sendable {
     package let compressed: UInt64?
     package let footprint: UInt64?
     package let cpu: Double?
+    package let gpu: Double?
 
     package init(id: String, name: String, kind: Kind, processes: [ProcessMemory]) {
         self.id = id
@@ -67,6 +73,7 @@ package struct ProcessGroup: Identifiable, Sendable {
         compressed = totals.compressed
         footprint = totals.footprint
         cpu = processes.reduce(nil) { sum, process in process.cpu.map { (sum ?? 0) + $0 } ?? sum }
+        gpu = processes.reduce(nil) { sum, process in process.gpu.map { (sum ?? 0) + $0 } ?? sum }
     }
 }
 
@@ -166,7 +173,7 @@ package struct ProcessSnapshot: Sendable {
             let row = ProcessMemory(
                 id: record.pid, name: record.name,
                 parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
-                footprint: record.footprint, compressed: record.compressed, cpu: record.cpu
+                footprint: record.footprint, compressed: record.compressed, cpu: record.cpu, gpu: record.gpu
             )
             let group = group(for: record, identities: identities, memo: &memo)
             members[group, default: []].append(row)

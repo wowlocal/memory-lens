@@ -7,6 +7,12 @@ final class DetailViewController: NSViewController {
     private let backdrop = AmbientBackgroundView()
     private let ramCard = RAMCardView()
     private let swapCard = SwapCardView()
+    let loadCard = LoadCardView()
+    private var memoryLayout: [NSLayoutConstraint] = []
+    private var loadLayout: [NSLayoutConstraint] = []
+    private var memoryGlass: [NSView] = []
+    private var loadGlass: NSView?
+    private var section = MachineSection.memory
 
     override func loadView() {
         let ramGlass = GlassCard(content: ramCard)
@@ -16,8 +22,16 @@ final class DetailViewController: NSViewController {
 
         // One container: the glass panes share a single sampling pass instead of three.
         let stage = NSView()
-        for glass in [ramGlass, swapGlass, processGlass] { stage.addSubview(glass) }
+        let loadGlass = GlassCard(content: loadCard)
+        for glass in [ramGlass, swapGlass, loadGlass, processGlass] { stage.addSubview(glass) }
+        memoryGlass = [ramGlass, swapGlass]
+        self.loadGlass = loadGlass
+        memoryLayout = [processGlass.topAnchor.constraint(equalTo: ramGlass.bottomAnchor, constant: 14)]
+        loadLayout = [processGlass.topAnchor.constraint(equalTo: loadGlass.bottomAnchor, constant: 14)]
         NSLayoutConstraint.activate([
+            loadGlass.topAnchor.constraint(equalTo: stage.topAnchor),
+            loadGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            loadGlass.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
             ramGlass.topAnchor.constraint(equalTo: stage.topAnchor),
             ramGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
             swapGlass.topAnchor.constraint(equalTo: stage.topAnchor),
@@ -25,7 +39,6 @@ final class DetailViewController: NSViewController {
             swapGlass.leadingAnchor.constraint(equalTo: ramGlass.trailingAnchor, constant: 14),
             swapGlass.widthAnchor.constraint(equalToConstant: 270),
             swapGlass.heightAnchor.constraint(equalTo: ramGlass.heightAnchor),
-            processGlass.topAnchor.constraint(equalTo: ramGlass.bottomAnchor, constant: 14),
             processGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
             processGlass.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
             processGlass.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
@@ -45,6 +58,20 @@ final class DetailViewController: NSViewController {
             container.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
         ])
         view = backdrop
+        show(section)
+    }
+
+    /// Memory, CPU and GPU share this screen; the cards at the top differ.
+    func show(_ section: MachineSection) {
+        self.section = section
+        guard isViewLoaded || !memoryLayout.isEmpty else { return }
+        let isMemory = section == .memory
+        NSLayoutConstraint.deactivate(isMemory ? loadLayout : memoryLayout)
+        NSLayoutConstraint.activate(isMemory ? memoryLayout : loadLayout)
+        memoryGlass.forEach { $0.isHidden = !isMemory }
+        loadGlass?.isHidden = isMemory
+        if !isMemory { loadCard.show(section) }
+        if let metric = section.metric { processPanel.setMetric(metric) }
     }
 
     func setTerms(_ terms: MemoryTerms) {

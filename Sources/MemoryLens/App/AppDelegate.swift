@@ -94,10 +94,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Найти", action: #selector(MainWindowController.focusSearch(_:)), keyEquivalent: "f")
 
         let view = submenu(in: main, title: "Вид")
-        view.addItem(withTitle: "Группы по объёму сжатых страниц",
-                     action: #selector(MainWindowController.showCompressed(_:)), keyEquivalent: "1")
-        view.addItem(withTitle: "Группы по следу в памяти",
-                     action: #selector(MainWindowController.showFootprint(_:)), keyEquivalent: "2")
+        for section in MachineSection.allCases {
+            view.addItem(withTitle: section.title, action: #selector(MainWindowController.showSection(_:)),
+                         keyEquivalent: String(section.rawValue + 1)).tag = section.rawValue
+        }
+        view.addItem(.separator())
+        view.addItem(withTitle: "Папка выше", action: #selector(MainWindowController.goUp(_:)), keyEquivalent: "\u{F700}")
         view.addItem(.separator())
         view.addItem(withTitle: "Обновить", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
