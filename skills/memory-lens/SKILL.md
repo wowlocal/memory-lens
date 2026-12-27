@@ -26,6 +26,8 @@ If `memory-lens` is not on PATH, build it from the repository with `./build-app.
 | Biggest processes overall | `memory-lens processes -s footprint -n 20` |
 | Find a process by name or PID | `memory-lens search python` / `memory-lens processes -q 4123` |
 | Everything, for analysis | `memory-lens snapshot` (always JSON, includes every process) |
+| Which coding agent uses what, and for which task? | `memory-lens agents --json` |
+| Who uses a simulator, a port or a process? | `memory-lens who port:3000 --json` (or `simulator:UDID`, or a PID) |
 | Track over time | `memory-lens watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
 
 | What fills the disk or a folder? | `memory-lens disk ~ --json` |
@@ -46,6 +48,14 @@ command that deletes. On Linux and on Macs without the app, `memory-lens-agent d
   cloning count in full, so deleting one may free less.
 - `unreadableFolders` above zero means some folders are missing from the totals, on macOS usually
   because the terminal lacks Full Disk Access.
+
+## Coding agents and leases
+
+`agents` finds coding agents (Claude Code, Codex and others) by their process trees and adds up what
+they started, with programs that outlived a session under `state: ended` or `unknown`. `lease` lets
+agents take turns over simulators, ports and heavy builds; see the skill `memory-lens-leases`, which
+`memory-lens skill install` gives to the agents on a computer. Run that only when the user asks.
+A null task or an empty `usedBy` means unknown, not free.
 
 ## Reading the numbers
 
