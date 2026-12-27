@@ -13,6 +13,8 @@ public struct MemoryLensMobileApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                // The app speaks Russian whatever the phone does, so its dates should too.
+                .environment(\.locale, Locale(identifier: "ru_RU"))
                 .onOpenURL { model.open($0) }
                 // Nothing runs in the background: no connections, no traffic.
                 .onChange(of: phase, initial: true) { model.fleet?.isActive = phase != .background }

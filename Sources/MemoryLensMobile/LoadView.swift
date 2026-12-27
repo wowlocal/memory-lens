@@ -9,7 +9,7 @@ import SwiftUI
 struct LoadCard: View {
     let machine: RemoteMachine
     let isGPU: Bool
-    @State private var period = Period.day
+    @State private var period = Period.live
     @State private var selected: Date?
 
     enum Period: String, CaseIterable {
