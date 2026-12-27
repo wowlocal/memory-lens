@@ -262,11 +262,45 @@ public final class DiskScanner: @unchecked Sendable {
         if locked({ (!waiting.isEmpty || working > 0) && !isCancelled }) { walk(threads) }
         return locked {
             guard !isCancelled else { return nil }
+            #if canImport(Darwin)
+            findOrphans(old, read: dirty)
+            #endif
             tree.links = links.map { .init(inode: $0.key, folder: $0.value) }
             tree.finish()
             return tree
         }
     }
+
+    #if canImport(Darwin)
+    /// A file with several names was counted in one folder. If that name is gone and the folder with
+    /// another one was not read this time, nobody has counted the file: the system knows where it is.
+    private func findOrphans(_ old: DiskTree, read: Set<Int>) {
+        var info = stat()
+        let data = "/System/Volumes/Data"
+        guard lstat(root == "/" ? data : root, &info) == 0 else { return }
+        let device = info.st_dev
+        var inside: [Int32: [ArraySlice<UInt8>: Int32]]?
+        for link in old.links where links[link.inode] == nil {
+            guard let file = VolumeFile(device: device, inode: link.inode) else { continue }
+            let path = root == "/" && file.path.hasPrefix(data + "/") ? String(file.path.dropFirst(data.count)) : file.path
+            guard Projects.isInside(path, root) else { continue }
+            if inside == nil {
+                inside = [:]
+                for index in tree.folders.indices.dropFirst() where !removed.contains(Int32(index)) {
+                    inside?[tree.folders[index].parent, default: [:]][Array(tree.name(index))[...]] = Int32(index)
+                }
+            }
+            var folder: Int32 = 0
+            for part in Array(path.utf8).dropFirst(root == "/" ? 0 : root.utf8.count).split(separator: 47).dropLast() {
+                guard let next = inside?[folder]?[part] else { break }
+                folder = next
+            }
+            // A folder that was read has counted it already, if only as a file with one name.
+            guard Int(folder) < old.folders.count, !read.contains(Int(folder)) else { continue }
+            _ = count(link.inode, file.allocated, in: folder)
+        }
+    }
+    #endif
 
     /// A file with several names takes space once.
     private func count(_ inode: UInt64, _ allocated: UInt64, in folder: Int32) -> Bool {

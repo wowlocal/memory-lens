@@ -1,3 +1,4 @@
+import LensDisk
 import LensSampling
 import LensWire
 
@@ -25,8 +26,18 @@ public final class WorkWatch {
     private let home = getenv("HOME").map { String(cString: $0) } ?? ""
     private var known: [Int32: Known] = [:]
     private var generation = 0
+    private let builds: BuildIndex
+    /// Where the programs of each session of the last report work.
+    private var places: [Set<String>] = []
+    /// Bytes read and written so far by the programs of agents.
+    private var transfers: [Int32: (started: UInt64, bytes: Processes.Transfer)] = [:]
+    /// Of the last report, in milliseconds since the start of the system and in Unix seconds.
+    private var last: (time: UInt64, date: UInt64)?
 
-    public init(book: LeaseBook = LeaseBook()) { self.book = book }
+    public init(book: LeaseBook = LeaseBook(), builds: BuildIndex = BuildIndex()) {
+        self.book = book
+        self.builds = builds
+    }
 
     public func report() -> WorkReport {
         let user = getuid()
@@ -93,8 +104,25 @@ public final class WorkWatch {
             owners.removeAll(keepingCapacity: true)
         }
 
+        places = report.sessions.map { _ in [] }
+        let time = Clock.monotonic(), date = Clock.now()
+        var moved = [Processes.Transfer?](repeating: nil, count: report.sessions.count), counted: [Int32: (started: UInt64, bytes: Processes.Transfer)] = [:]
         for (pid, entry) in entries where entry.user == user || user == 0 {
             guard case let .session(index)? = owner(pid) else { continue }
+            if let folder = Processes.folder(pid) { places[index].insert(folder) }
+            if let bytes = Processes.transfer(pid) {
+                counted[pid] = (entry.key.started, bytes)
+                var sum = moved[index] ?? .init(read: 0, written: 0)
+                if let old = transfers[pid], old.started == entry.key.started {
+                    sum.read += bytes.read - min(bytes.read, old.bytes.read)
+                    sum.written += bytes.written - min(bytes.written, old.bytes.written)
+                } else if let last, Processes.startTime(entry.key) > last.date {
+                    // Started since, so all of it is new.
+                    sum.read += bytes.read
+                    sum.written += bytes.written
+                }
+                moved[index] = sum
+            }
             // Higher ones are handed out by the system for a moment and tell nobody anything.
             for port in Processes.ports(pid) where port < 49152 && !report.sessions[index].ports.contains(port) { report.sessions[index].ports.append(port) }
             for name in known[pid]?.mentions ?? [] {
@@ -102,7 +130,19 @@ public final class WorkWatch {
                 report.devices[device].users.append(index)
             }
         }
-        for index in report.sessions.indices { report.sessions[index].ports.sort() }
+        transfers = counted
+        for index in report.sessions.indices {
+            report.sessions[index].ports.sort()
+            if let last, time >= last.time + 100, let sum = moved[index] {
+                // Coarse steps: a trickle is nothing to send a report for.
+                func rate(_ bytes: UInt64) -> UInt64 { (bytes * 1000 / (time - last.time) + 32_768) / 65_536 * 65_536 }
+                (report.sessions[index].diskRead, report.sessions[index].diskWritten) = (rate(sum.read), rate(sum.written))
+            }
+            let found = builds.builds(around: places[index])
+            report.sessions[index].buildBytes = found.reduce(0) { $0 + $1.allocated }
+            report.sessions[index].builds = found.prefix(5).map { .init(path: short($0.path), allocated: $0.allocated, scannedAt: $0.scannedAt) }
+        }
+        last = (time, date)
         for index in report.devices.indices { report.devices[index].users.sort() }
         report.claims = book.read().map { claim in
             var claim = claim
@@ -111,6 +151,9 @@ public final class WorkWatch {
         }
         return report
     }
+
+    /// Sessions of the last report that work on the project a file or folder belongs to.
+    public func sessions(workingOn path: String) -> [Int] { places.indices.filter { builds.isWork(in: places[$0], on: path) } }
 
     /// Who the process belongs to, for a question about a single one.
     public func session(of pid: Int32, in report: WorkReport) -> Int? {

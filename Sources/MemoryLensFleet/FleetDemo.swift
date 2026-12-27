@@ -167,15 +167,15 @@ extension RemoteMachine {
     private static func demoWork(_ system: MachineInfo.System) -> (WorkReport, [ProcessRecord]) {
         let now = UInt64(Date.now.timeIntervalSince1970), isMac = system == .macOS
         var workers: [ProcessRecord] = []
-        func add(_ pid: Int32, _ parent: Int32, _ path: String, _ size: Double, _ cpu: Double) {
-            workers.append(ProcessRecord(WireProcess(pid: pid, parent: parent, identity: path, footprint: UInt64(size * gib), compressed: 0, cpu: UInt64(cpu * 1000)), graphics: nil))
+        func add(_ pid: Int32, _ parent: Int32, _ path: String, _ size: Double, _ cpu: Double, gpu: UInt64? = nil) {
+            workers.append(ProcessRecord(WireProcess(pid: pid, parent: parent, identity: path, footprint: UInt64(size * gib), compressed: 0, cpu: UInt64(cpu * 1000)), graphics: isMac ? gpu : nil))
         }
         let home = isMac ? "/Users/sam" : "/home/sam", simulator = "/Library/Developer/CoreSimulator/Volumes/iOS/iOS 27.1.simruntime/Contents/Resources/RuntimeRoot"
         add(5001, 1, home + "/.local/bin/claude", 0.62, 0.21)
         add(5002, 5001, isMac ? "/usr/bin/swift-frontend" : "/usr/lib/llvm/bin/clang-tidy", 3.8, 5.6)
         add(5003, 5001, "/usr/local/bin/node", 0.9, 0.12)
         add(5101, 1, home + "/.local/bin/codex", 0.41, 0.08)
-        add(5102, 5101, "/usr/local/bin/python3", 1.7, 0.93)
+        add(5102, 5101, "/usr/local/bin/python3", 1.7, 0.93, gpu: 210)
         add(5103, 5101, "/usr/local/bin/node", 0.5, 0.02)
         add(5301, 1, "/usr/lib/jvm/java/bin/java", 1.4, 0.01)
         var report = WorkReport(sessions: [
@@ -183,6 +183,12 @@ extension RemoteMachine {
             .init(kind: "codex", pid: 5101, startedAt: now - 2700, folder: "~/Developer/server", ports: [3000, 5432]),
             .init(kind: "claude-code", state: .ended, folder: "~/Developer/website", detached: [5301]),
         ])
+        for (index, disk, builds) in [(0, (6 << 20, 148 << 20), [("~/Developer/ios-app/.build", 11.0), ("~/Library/Developer/Xcode/DerivedData/ios-app-bqx", 7.4)]),
+                                      (1, (0, 2 << 20), [("~/Developer/server/target", 8.2)])] as [(Int, (UInt64, UInt64), [(String, Double)])] {
+            (report.sessions[index].diskRead, report.sessions[index].diskWritten) = disk
+            report.sessions[index].builds = builds.map { .init(path: isMac ? $0.0 : $0.0.replacingOccurrences(of: "~/Library/Developer/Xcode/DerivedData", with: "~/build"), allocated: UInt64($0.1 * 1_073_741_824), scannedAt: now - 720) }
+            report.sessions[index].buildBytes = report.sessions[index].builds.reduce(0) { $0 + $1.allocated }
+        }
         func claim(_ id: UInt64, _ session: Int, _ names: [String], _ task: String, _ minutes: UInt64, _ state: Claim.State = .held) -> Claim {
             let owner = ProcessKey(pid: report.sessions[session].pid, started: 1)
             return Claim(id: id, state: state, resources: names.compactMap { ResourceName($0) }, task: task, owner: owner, agent: owner, agentKind: report.sessions[session].kind,
@@ -193,7 +199,7 @@ extension RemoteMachine {
             return (report, workers)
         }
         add(5201, 1, simulator + "/sbin/launchd_sim", 0.1, 0.01)
-        add(5202, 5201, simulator + "/System/Library/CoreServices/SpringBoard.app/SpringBoard", 1.9, 0.31)
+        add(5202, 5201, simulator + "/System/Library/CoreServices/SpringBoard.app/SpringBoard", 1.9, 0.31, gpu: 80)
         add(5211, 1, simulator + "/sbin/launchd_sim", 0.1, 0)
         add(5212, 5211, simulator + "/System/Library/CoreServices/SpringBoard.app/SpringBoard", 1.4, 0.02)
         add(5401, 1, home + "/.local/bin/gemini", 0.36, 0.02)

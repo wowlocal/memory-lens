@@ -35,7 +35,7 @@ struct MCPTool: Sendable {
 
     private static let everywhere: [MCPTool] = [
         MCPTool(name: "disk_usage", title: "What fills a folder",
-                description: "What takes space in a folder, largest first. The first count of a disk takes seconds to minutes, folders inside it then answer at once. show=builds lists all folders inside, however deep, that a build tool can make again. show=untracked lists others that git ignores: maybe the only copy of something, so never delete them without asking the person. Deletes nothing.",
+                description: "What takes space in a folder, largest first. The first count of a disk takes seconds to minutes, folders inside it then answer at once. show=builds lists all folders inside, however deep, that a build tool can make again, with the agents that work on each project in usedBy. show=untracked lists others that git ignores: maybe the only copy of something, so never delete them without asking the person. Deletes nothing.",
                 properties: #""path":{"type":"string","description":"Absolute, or from ~ (default: the home folder)"},"show":{"type":"string","enum":["contents","builds","untracked"]},"limit":{"type":"integer","minimum":1,"maximum":200},"depth":{"type":"integer","minimum":1,"maximum":5},"refresh":{"type":"boolean","description":"Count changes since the last scan, for example after something was deleted"}"#,
                 isSlow: true) { input in
             var path = try text(input["path"]) ?? "~"
@@ -47,11 +47,11 @@ struct MCPTool: Sendable {
                 + (list.map { [$0] } ?? []) + (input["refresh"]?.isTrue == true ? ["--refresh"] : [])
         },
         MCPTool(name: "coding_agents", title: "Coding agents here",
-                description: "Coding agents on this computer (Claude Code, Codex and others): task, folder, memory, CPU, ports, simulators and leases, and what outlived a finished session.",
+                description: "Coding agents on this computer (Claude Code, Codex and others): task, folder, memory, CPU, GPU, disk traffic, build folders, ports, simulators and leases, and what outlived a finished session.",
                 properties: "") { _ in ["agents", "--json"] },
         MCPTool(name: "who_uses", title: "Who uses it",
-                description: "Who uses a simulator, a port or a process, and for which task. An empty usedBy means unknown, not free.",
-                properties: #""resource":{"type":"string","description":"port:3000, simulator:UDID, emulator:AVD or a PID"}"#, required: ["resource"]) { input in
+                description: "Who uses a simulator, a port, a process or a folder, and for which task. Ask before deleting build folders: for a path it names the agents that work on the same project. An empty usedBy means unknown, not free.",
+                properties: #""resource":{"type":"string","description":"port:3000, simulator:UDID, emulator:AVD, a PID or an absolute path"}"#, required: ["resource"]) { input in
             guard let name = try text(input["resource"]) else { throw UsageProblem("say which resource") }
             return ["who", name, "--json"]
         },

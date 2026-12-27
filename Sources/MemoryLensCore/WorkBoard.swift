@@ -33,6 +33,9 @@ package struct WorkBoard: Equatable, Sendable {
         package let task: String?
         package let memory: UInt64
         package let cpu: Double?
+        package let gpu: Double?
+        /// Bytes per second, read and written.
+        package let disk: UInt64?
         package let processes: Int
         /// The largest programs with their memory.
         package let programs: [Program]
@@ -48,6 +51,8 @@ package struct WorkBoard: Equatable, Sendable {
     package struct Holding: Hashable, Sendable {
         package let symbol: String
         package let title: String
+        /// More about it, a line for each thing.
+        package var note = ""
     }
 
     /// Something agents share: a simulator, a port, the right to run a heavy build.
@@ -62,6 +67,7 @@ package struct WorkBoard: Equatable, Sendable {
         /// Only for what can be measured.
         package let memory: UInt64?
         package let cpu: Double?
+        package let gpu: Double?
         package let users: [User]
         package let waiting: [User]
     }
@@ -88,7 +94,7 @@ package struct WorkBoard: Equatable, Sendable {
 
     @MainActor package init(_ report: WorkReport, processes: [ProcessMemory]) {
         let usage = WorkUsage(report, processes: processes.map {
-            .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0, cpu: $0.cpu)
+            .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0, cpu: $0.cpu, gpu: $0.gpu)
         })
         let names = Dictionary(report.devices.map { ($0.resource.key, $0.name) }) { first, _ in first }
         isLimited = report.isLimited
@@ -98,6 +104,7 @@ package struct WorkBoard: Equatable, Sendable {
             let task = report.task(of: index), folder = session.folder.split(separator: "/").last.map(String.init) ?? ""
             let holds = report.claims.filter { $0.state == .held && report.session(of: $0) == index }.flatMap(\.resources)
                 .map { Holding(symbol: Self.symbol($0, names), title: Self.title($0, names)) }
+            let builds = session.buildBytes == 0 ? [] : [Holding(symbol: "externaldrive", title: "Папки сборок \(Format.bytes(session.buildBytes))", note: Self.note(session))]
             let title: String, subtitle: String
             switch session.state {
             case .running:
@@ -108,10 +115,11 @@ package struct WorkBoard: Equatable, Sendable {
             case .unknown: (title, subtitle) = ("Запустил \(who)", session.folder.isEmpty ? "сессия неизвестна" : "\(session.folder) · сессия неизвестна")
             }
             return Agent(id: session.pid > 0 ? "\(session.pid)-\(session.startedAt)" : "left-\(session.detached.first ?? 0)", kind: session.kind, state: session.state,
-                         title: title, subtitle: subtitle, task: task, memory: load.memory, cpu: load.cpu, processes: load.processes,
+                         title: title, subtitle: subtitle, task: task, memory: load.memory, cpu: load.cpu, gpu: load.gpu,
+                         disk: session.diskRead.map { $0 + (session.diskWritten ?? 0) }, processes: load.processes,
                          programs: load.programs.map { Program(name: $0.key, memory: $0.value) }
                              .sorted { ($1.memory, $0.name) < ($0.memory, $1.name) }.prefix(3).map { $0 },
-                         ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } })
+                         ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds)
         }
         agents = Self.steady(all.filter { $0.state == .running })
         leftovers = Self.steady(all.filter { $0.state != .running && $0.processes > 0 })
@@ -133,7 +141,7 @@ package struct WorkBoard: Equatable, Sendable {
                     users.append(User(id: "session-\(index)", kind: session.kind, who: CodingAgent.title(of: session.kind), task: report.task(of: index), until: nil, claim: nil))
                 }
             }
-            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text, isDevice: report.devices.contains { $0.resource == resource }, memory: load?.memory, cpu: load?.cpu,
+            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text, isDevice: report.devices.contains { $0.resource == resource }, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu,
                             users: users, waiting: claims.filter { $0.state == .waiting }.map(Self.user))
         }
         .sorted { ($0.users.isEmpty ? 1 : 0, $0.title, $0.id) < ($1.users.isEmpty ? 1 : 0, $1.title, $1.id) }
@@ -149,6 +157,19 @@ package struct WorkBoard: Equatable, Sendable {
     private static func steady(_ agents: [Agent]) -> [Agent] {
         func size(_ agent: Agent) -> Int { UInt64.bitWidth - agent.memory.leadingZeroBitCount }
         return agents.enumerated().sorted { (size($1.element), $0.offset) < (size($0.element), $1.offset) }.map(\.element)
+    }
+
+    /// The folders behind the sum: they are taken while the agent works on their project.
+    @MainActor private static func note(_ session: WorkReport.Session) -> String {
+        let rest = session.buildBytes - min(session.buildBytes, session.builds.reduce(0) { $0 + $1.allocated })
+        return (session.builds.map { "\($0.path) — \(Format.bytes($0.allocated))" } + (rest > 0 ? ["и другие — \(Format.bytes(rest))"] : [])
+            + [session.builds.map(\.scannedAt).min().map { "Замер \(Format.age(since: $0))" }].compactMap { $0 }).joined(separator: "\n")
+    }
+
+    /// "CPU 12 % · GPU 3 % · диск 14 МиБ/с", without what is idle.
+    @MainActor fileprivate static func load(_ cpu: Double?, _ gpu: Double?, _ disk: UInt64? = nil) -> [String] {
+        func percent(_ share: Double) -> String { Format.percent((share * 100).rounded() / 100) }
+        return [cpu.map { "CPU \(percent($0))" }, gpu.flatMap { $0 >= 0.005 ? "GPU \(percent($0))" : nil }, disk.flatMap { $0 > 0 ? "диск \(Format.bytes($0))/с" : nil }].compactMap { $0 }
     }
 
     @MainActor private static func start(_ time: UInt64) -> String {
@@ -213,8 +234,13 @@ extension WorkBoard.Agent {
     @MainActor package var details: String {
         var parts = [programs.map { "\($0.name) \(Format.bytes($0.memory))" }.joined(separator: ", ")]
         if !ports.isEmpty { parts.append("\(ports.count == 1 ? "порт" : "порты") \(ports.prefix(6).map(String.init).joined(separator: ", "))\(ports.count > 6 ? "…" : "")") }
+        if processes > 1 { parts.append(Format.processes(processes)) }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    @MainActor package var load: String { [cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }, Format.processes(processes)].compactMap { $0 }.joined(separator: " · ") }
+    @MainActor package var load: String { WorkBoard.load(cpu, gpu, disk).joined(separator: " · ") }
+}
+
+extension WorkBoard.Resource {
+    @MainActor package var load: String { WorkBoard.load(cpu, gpu).joined(separator: " · ") }
 }

@@ -68,9 +68,13 @@ enum SkillText {
     ```sh
     memory-lens lease task "Fix login"      # shown next to the memory and CPU you use
     memory-lens agents --json               # agents, tasks, memory, ports, simulators, leftovers
-    memory-lens who simulator:UDID --json   # or port:3000, or a PID
+    memory-lens who simulator:UDID --json   # or port:3000, a PID, or a folder
     memory-lens lease list --json
     ```
+
+    Build folders (`target`, `node_modules`, `.build`, DerivedData) need no lease: they count as used by the
+    agents that work in that repository or worktree. Before you delete one that is not yours, ask
+    `memory-lens who PATH`, and leave it alone while somebody works there.
 
     `agents` also finds agents that take no leases, by their process trees. `task` or `usedBy` that is
     null or empty means unknown, not free: ask before you stop something you did not start.

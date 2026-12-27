@@ -359,19 +359,27 @@ private func facts(_ arguments: [String], program: String? = nil, marks: [String
         devices: [.init(resource: ResourceName("simulator:X")!, name: "iPhone", pid: 70)],
         claims: [Claim(id: 1, resources: names("build"), task: "x", owner: process(12), isCommand: true, agent: process(10), since: 0, expiresAt: 9),
                  Claim(id: 2, resources: names("simulator:x"), task: "y", owner: process(20), agent: process(20), since: 0, expiresAt: 9)])
-    func item(_ pid: Int32, _ parent: Int32, _ memory: UInt64) -> WorkUsage.Process { .init(pid: pid, parent: parent, name: "p\(pid)", memory: memory, cpu: 0.5) }
+    func item(_ pid: Int32, _ parent: Int32, _ memory: UInt64) -> WorkUsage.Process { .init(pid: pid, parent: parent, name: "p\(pid)", memory: memory, cpu: 0.5, gpu: pid == 21 ? 0.25 : nil) }
     // Codex (20) runs under Claude Code (10), but its memory is its own.
     let usage = WorkUsage(report, processes: [item(1, 0, 1), item(10, 1, 100), item(11, 10, 10), item(12, 11, 1), item(13, 12, 1), item(20, 11, 1000),
                                               item(21, 20, 1), item(50, 1, 7), item(51, 50, 7), item(70, 1, 500), item(71, 70, 5), item(99, 1, 9999)])
     #expect(usage.sessions.map(\.memory) == [126, 1001] && usage.sessions.map(\.processes) == [6, 2])
     #expect(usage.devices.map(\.memory) == [505])
+    #expect(usage.sessions.map(\.gpu) == [nil, 0.25])
     #expect(usage.claims[1]?.memory == 2 && usage.claims[2]?.memory == 505)
 }
 
 // MARK: Wire
 
+private let builder: WorkReport.Session = {
+    var session = WorkReport.Session(kind: "claude-code", pid: 4123, startedAt: 1_800_000_000, folder: "~/Проекты/shop", detached: [77, 5], ports: [3000, 8080])
+    (session.diskRead, session.diskWritten, session.buildBytes) = (0, 5 << 20, 9 << 30)
+    session.builds = [.init(path: "~/Проекты/shop/target", allocated: 7 << 30, scannedAt: 1_800_000_000)]
+    return session
+}()
+
 private let sample = WorkReport(
-    sessions: [.init(kind: "claude-code", pid: 4123, startedAt: 1_800_000_000, folder: "~/Проекты/shop", detached: [77, 5], ports: [3000, 8080]),
+    sessions: [builder,
                .init(kind: "codex", state: .ended, detached: [9])],
     devices: [.init(resource: ResourceName("simulator:ABC")!, name: "iPhone 17 Pro · iOS 27.1", pid: 900, users: [0])],
     claims: [Claim(id: 1 << 62, resources: names("simulator:ABC", "build"), task: "Экран входа", limit: 2, owner: ProcessKey(pid: 4123, started: 1 << 60),

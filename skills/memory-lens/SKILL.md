@@ -27,7 +27,7 @@ Requires macOS 26.
 | Find a process by name or PID | `memory-lens search python` / `memory-lens processes -q 4123` |
 | Everything, for analysis | `memory-lens snapshot` (always JSON, includes every process) |
 | Which coding agent uses what, and for which task? | `memory-lens agents --json` |
-| Who uses a simulator, a port or a process? | `memory-lens who port:3000 --json` (or `simulator:UDID`, or a PID) |
+| Who uses a simulator, a port, a process or a build folder? | `memory-lens who port:3000 --json` (or `simulator:UDID`, a PID, a path) |
 | Track over time | `memory-lens watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
 | What fills the disk or a folder? | `memory-lens disk ~ --json` |
 | Which build folders and caches could go? | `memory-lens disk ~ --builds --json` |
@@ -45,7 +45,8 @@ command that deletes. On Linux and on Macs without the app, `memory-lens-agent d
 - `ageSeconds` tells how old the scan is. After something was deleted, pass `--refresh`: on macOS it
   reads only folders that changed, so it is cheap. `--full` reads everything and is rarely needed.
 - `--builds` lists all folders inside PATH, however deep, that a build tool can make again: `target`,
-  `node_modules`, `.build`, anything with a `CACHEDIR.TAG`. `--untracked` lists what else git ignores.
+  `node_modules`, `.build`, anything with a `CACHEDIR.TAG`. `usedBy` names the coding agents that work on that project now: leave those folders.
+  `--untracked` lists what else git ignores.
   That may be the only copy of data or recordings: never delete it without asking the person.
 - `bytes` is space taken on the disk. Files with several names count once. Copies made by APFS
   cloning count in full, so deleting one may free less.

@@ -18,13 +18,26 @@ public enum DiskCommand {
       --threads N       Threads to scan with (default \(DiskScanner.defaultThreads) here)
       --max-age MIN     Scan again if the last scan is older (default 1440)
       --json            One JSON object: path, bytes, files, scannedAt, ageSeconds, unreadableFolders,
-                        isPartial, omitted, omittedBytes, items [{name, type, bytes, files, origin, items}]
+                        isPartial, omitted, omittedBytes, items [{name, type, bytes, files, origin, items}].
+                        With --builds also usedBy: agents that work on the project now
 
     Origin tells where a folder comes from. "rebuildable" was made by a build tool, which can make it again.
     "untracked" is ignored by git: often a build as well, but maybe the only copy. Look first.
     """
 
-    public static func run(_ arguments: [String]) -> Int32 {
+    /// Somebody who works on the project of a build.
+    public struct User: Sendable {
+        public var text: String
+        public var json: String
+
+        public init(text: String, json: String) {
+            self.text = text
+            self.json = json
+        }
+    }
+
+    /// `users` says who works on what, by path.
+    public static func run(_ arguments: [String], users: ([String]) -> [String: [User]] = { _ in [:] }) -> Int32 {
         var path = getenv("HOME").map { String(cString: $0) } ?? "/"
         var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false, isFull = false, all: DiskReply.Origin?
         var rest = arguments[...]
@@ -62,20 +75,28 @@ public enum DiskCommand {
         func report(_ tree: DiskTree, _ path: String) -> DiskReport? {
             all.map { DiskReport(tree, all: $0, in: path, limit: limit) } ?? DiskReport(tree, path: path, limit: limit, depth: depth)
         }
+        func show(_ report: DiskReport) {
+            var working: [String: [User]] = [:]
+            if all == .rebuildable {
+                let top = path == "/" ? "" : path, found = users(report.items.map { "\(top)/\($0.name)" })
+                for item in report.items { working[item.name] = found["\(top)/\(item.name)"] ?? [] }
+            }
+            print(isJSON ? json(report, working) : text(report, working))
+        }
         let cache = DiskCache()
         if !refresh, let tree = cache?.load(covering: path), Clock.now() <= tree.scannedAt + maximumAge * 60,
            let report = report(tree, path) {
-            print(isJSON ? json(report) : text(report))
+            show(report)
             return 0
         }
         if !isFull, let tree = cache?.updated(covering: path, threads: threads), let report = report(tree, path) {
-            print(isJSON ? json(report) : text(report))
+            show(report)
             return 0
         }
         guard let scanner = DiskScanner(path) else { return fail("not a readable folder: \(path)") }
         guard let tree = scanner.run(threads: threads), let report = report(tree, path) else { return fail("scan failed") }
         cache?.save(tree)
-        print(isJSON ? json(report) : text(report))
+        show(report)
         return 0
     }
 
@@ -93,14 +114,14 @@ public enum DiskCommand {
 
     private static func pad(_ text: String, _ width: Int) -> String { String(repeating: " ", count: max(0, width - text.count)) + text }
 
-    static func text(_ report: DiskReport) -> String {
+    static func text(_ report: DiskReport, _ users: [String: [User]] = [:]) -> String {
         let age = Clock.now() - min(Clock.now(), report.scannedAt)
         let list = DiskReply.Origin.list(report.path)
         var lines = ["\(list.map { ($0.origin == .rebuildable ? "Builds in " : "Ignored by git in ") + $0.folder } ?? report.path): \(size(report.allocated)) in \(report.files) files, scanned \(age < 60 ? "just now" : "\(age / 60) min ago")"]
         func add(_ items: [DiskReport.Item], _ indent: Int, _ parent: DiskReply.Origin? = nil) {
             for item in items {
                 let share = report.allocated > 0 ? item.allocated * 1000 / report.allocated : 0
-                lines.append("\(pad(size(item.allocated), 11)) \(pad("\(share / 10).\(share % 10)%", 7))  \(String(repeating: "  ", count: indent))\(clean(item.name))\(item.isFolder ? "/" : "")\(item.origin != parent ? note(item.origin) : "")")
+                lines.append("\(pad(size(item.allocated), 11)) \(pad("\(share / 10).\(share % 10)%", 7))  \(String(repeating: "  ", count: indent))\(clean(item.name))\(item.isFolder ? "/" : "")\(item.origin != parent ? note(item.origin) : "")\(note(users[item.name] ?? []))")
                 add(item.items, indent + 1, item.origin)
             }
         }
@@ -109,6 +130,14 @@ public enum DiskCommand {
         if report.unreadable > 0 { lines.append("\(report.unreadable) folders could not be read") }
         if report.isPartial { lines.append(partialNote) }
         return lines.joined(separator: "\n")
+    }
+
+    private static func note(_ users: [User]) -> String {
+        var counts: [(text: String, count: Int)] = []
+        for user in users {
+            if let index = counts.firstIndex(where: { $0.text == user.text }) { counts[index].count += 1 } else { counts.append((user.text, 1)) }
+        }
+        return counts.isEmpty ? "" : "  in use: " + counts.map { $0.count > 1 ? "\($0.text) ×\($0.count)" : $0.text }.joined(separator: ", ")
     }
 
     private static func note(_ origin: DiskReply.Origin?) -> String {
@@ -124,7 +153,7 @@ public enum DiskCommand {
         String(String.UnicodeScalarView(name.unicodeScalars.map { $0.value < 0x20 || (0x7F..<0xA0).contains($0.value) ? "?" : $0 }))
     }
 
-    static func json(_ report: DiskReport) -> String {
+    static func json(_ report: DiskReport, _ users: [String: [User]] = [:]) -> String {
         func quote(_ text: String) -> String {
             var result = "\""
             for scalar in text.unicodeScalars {
@@ -144,6 +173,7 @@ public enum DiskCommand {
                 var fields = "\"name\":\(quote(item.name)),\"type\":\"\(item.isFolder ? "folder" : "file")\",\"bytes\":\(item.allocated)"
                 if item.isFolder { fields += ",\"files\":\(item.files)" }
                 if let origin = item.origin { fields += ",\"origin\":\"\(origin)\"" }
+                if let users = users[item.name] { fields += ",\"usedBy\":[\(users.map(\.json).joined(separator: ","))]" }
                 if !item.items.isEmpty { fields += ",\"items\":\(list(item.items))" }
                 return "{\(fields)}"
             }.joined(separator: ",") + "]"

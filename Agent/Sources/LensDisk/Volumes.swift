@@ -86,3 +86,29 @@ public enum ProtectedFolders {
         #endif
     }
 }
+
+#if canImport(Darwin)
+/// A file looked up by its number.
+struct VolumeFile {
+    /// One of its names.
+    let path: String
+    let allocated: UInt64
+
+    init?(device: dev_t, inode: UInt64) {
+        let place = "/.vol/\(device)/\(inode)"
+        var info = stat()
+        guard lstat(place, &info) == 0, info.st_mode & S_IFMT != S_IFDIR else { return nil }
+        allocated = UInt64(max(0, info.st_blocks)) * 512
+        var query = attrlist()
+        query.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        query.commonattr = attrgroup_t(ATTR_CMN_FULLPATH)
+        // The length of everything, then where the path lies, counted from there, and its length.
+        var bytes = [UInt8](repeating: 0, count: 12 + 4096)
+        guard getattrlist(place, &query, &bytes, bytes.count, UInt32(FSOPT_NOFOLLOW)) == 0 else { return nil }
+        let (offset, length) = bytes.withUnsafeBytes { ($0.loadUnaligned(fromByteOffset: 4, as: Int32.self), $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self)) }
+        let start = 4 + Int(offset), end = start + Int(length)
+        guard start >= 12, length > 1, end <= bytes.count else { return nil }
+        path = String(decoding: bytes[start..<end].prefix { $0 != 0 }, as: UTF8.self)
+    }
+}
+#endif

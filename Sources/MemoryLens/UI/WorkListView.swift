@@ -35,7 +35,7 @@ extension WorkRow {
     init(_ resource: WorkBoard.Resource) {
         self.init(id: resource.id, symbol: resource.symbol, color: resource.users.isEmpty ? .systemGray : Palette.anonymous, title: resource.title,
                   subtitle: resource.name, value: resource.memory.map { Format.bytes($0) } ?? "",
-                  load: resource.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" } ?? "")
+                  load: resource.load)
         lines = resource.users.map { Line(symbol: CodingAgent.symbol(of: $0.kind), color: CodingAgent.color(of: $0.kind), text: $0.who, detail: $0.detail()) }
             + resource.waiting.map { Line(symbol: "hourglass", color: .secondaryLabelColor, text: $0.who, detail: $0.detail(isWaiting: true)) }
         if lines.isEmpty { lines = [Line(symbol: "questionmark", color: .tertiaryLabelColor, text: "", detail: "Кто использует, неизвестно")] }
@@ -286,6 +286,7 @@ private final class TagFlow: NSView {
     private final class Tag: NSView {
         init(_ tag: WorkBoard.Holding) {
             super.init(frame: .zero)
+            toolTip = tag.note.isEmpty ? nil : tag.note
             let icon = NSImageView(image: Icons.symbol(tag.symbol, size: 10, weight: .semibold))
             icon.contentTintColor = Palette.anonymous
             let content = NSStackView(views: [icon, NSTextField.label(tag.title, size: 11, weight: .medium)])

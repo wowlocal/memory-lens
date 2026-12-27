@@ -156,3 +156,50 @@ private let expected: [String: DiskReply.Origin] = [
     let name = [UInt8](repeating: 97, count: 255)[...]
     #expect(rules.verdict([ArraySlice<UInt8>](repeating: name, count: 60), isFolder: true) == nil)
 }
+
+/// A build is taken by whoever works in its repository or worktree, and by nobody else.
+@Test func buildsBelongToThoseWhoWorkOnTheirProject() throws {
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let xcode = root.path + "/Library/DerivedData/App-abc"
+    try fill(root, [
+        "app/.git/HEAD": "x", "app/.gitignore": "target/", "app/Cargo.toml": "x", "app/target/a": "*big", "app/src/main.rs": "x",
+        "app/worktrees/fix/.git": "gitdir: x", "app/worktrees/fix/.gitignore": "target/", "app/worktrees/fix/Cargo.toml": "x", "app/worktrees/fix/target/a": "*big",
+        "plain/package.json": "{}", "plain/node_modules/a": "*big", "plain/lib/b.js": "x",
+        "Library/DerivedData/App-abc/Build/a": "*big", "Library/DerivedData/ModuleCache.noindex/a": "*big",
+        "Library/DerivedData/App-abc/info.plist": "<plist><dict><key>LastAccessedDate</key><date>x</date><key>WorkspacePath</key>\n\t<string>\(root.path)/app/A&amp;B.xcodeproj</string></dict></plist>",
+    ])
+    let cache = DiskCache(directory: root.path + "/cache")
+    let tree = try #require(DiskScanner(root.path)?.run(threads: 2))
+    cache.save(tree)
+    let index = BuildIndex(cache: cache)
+    func found(_ places: String...) -> Set<String> { Set(index.builds(around: Set(places.map { root.path + $0 })).map { String($0.path.dropFirst(root.path.count)) }) }
+    #expect(found("/app/src") == ["/app/target", "/Library/DerivedData/App-abc"])
+    #expect(found("/app/worktrees/fix") == ["/app/worktrees/fix/target"])
+    #expect(found("/plain/lib") == ["/plain/node_modules"])
+    #expect(found("/Library/DerivedData/App-abc/Build") == ["/Library/DerivedData/App-abc"])
+    #expect(found("/elsewhere").isEmpty && found("").isEmpty)
+
+    #expect(index.isWork(in: [root.path + "/app/src"], on: root.path + "/app/target/a") && index.isWork(in: [root.path + "/app"], on: xcode))
+    #expect(!index.isWork(in: [root.path + "/app/worktrees/fix"], on: root.path + "/app/target"))
+    #expect(index.isWork(in: [root.path + "/app/src"], on: root.path + "/app"))
+
+    // What was deleted since the scan is not listed any more.
+    try FileManager.default.removeItem(at: root.appendingPathComponent("app/target"))
+    #expect(found("/app/src") == ["/Library/DerivedData/App-abc"])
+    #expect(Projects.value("WorkspacePath", in: Array("<key>WorkspacePath</key><string>/a&amp;b".utf8)) == nil)
+}
+
+@Test func theListOfBuildsNamesTheirUsers() throws {
+    let root = try makeProjects()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tree = try #require(DiskScanner(root.path)?.run(threads: 2))
+    let report = try #require(DiskReport(tree, all: .rebuildable, in: root.path, limit: 100))
+    let name = try #require(report.items.first?.name)
+    #expect(DiskCommand.text(report, [name: [.init(text: "Codex (Search)", json: "{}")]]).contains("in use: Codex (Search)"))
+    let codex = DiskCommand.User(text: "Codex", json: "{}")
+    #expect(DiskCommand.text(report, [name: [codex, codex, .init(text: "Aider", json: "{}")]]).contains("in use: Codex ×2, Aider"))
+    let json = try JSONSerialization.jsonObject(with: Data(DiskCommand.json(report, [name: [.init(text: "", json: #"{"pid":1}"#)]]).utf8)) as? [String: Any]
+    let items = try #require(json?["items"] as? [[String: Any]])
+    #expect((items[0]["usedBy"] as? [[String: Int]]) == [["pid": 1]])
+}

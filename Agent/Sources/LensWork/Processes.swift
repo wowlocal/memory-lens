@@ -33,6 +33,9 @@ struct ProcessFacts {
 }
 
 enum Processes {
+    /// Bytes from and to the disk since the process started.
+    struct Transfer { var read: UInt64, written: UInt64 }
+
     static func isAlive(_ key: ProcessKey) -> Bool { entry(key.pid)?.key == key }
     static func key(_ pid: Int32) -> ProcessKey? { entry(pid)?.key }
 
@@ -109,6 +112,14 @@ extension Processes {
         return path.isEmpty ? nil : path
     }
 
+    static func transfer(_ pid: Int32) -> Transfer? {
+        var usage = rusage_info_v4()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        return status == 0 ? Transfer(read: usage.ri_diskio_bytesread, written: usage.ri_diskio_byteswritten) : nil
+    }
+
     /// TCP ports the process listens on.
     static func ports(_ pid: Int32) -> [UInt16] {
         let stride = MemoryLayout<proc_fdinfo>.stride, size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
@@ -175,6 +186,20 @@ extension Processes {
         facts.program = link("/proc/\(pid)/exe") ?? facts.arguments.first ?? ""
         if let environment = files.read("/proc/\(pid)/environ") { facts.readMarks(environment) }
         return facts
+    }
+
+    static func transfer(_ pid: Int32) -> Transfer? { FileReader().read("/proc/\(pid)/io").flatMap(transfer) }
+
+    /// The lines `read_bytes: 4096` and `write_bytes: 0`.
+    static func transfer(_ text: ArraySlice<UInt8>) -> Transfer? {
+        var transfer = Transfer(read: 0, written: 0), found = 0
+        for line in text.split(separator: 10) {
+            guard let colon = line.firstIndex(of: 58), let value = UInt64(String(decoding: line[(colon + 1)...].drop { $0 == 32 }, as: UTF8.self)) else { continue }
+            let name = line[..<colon]
+            if name.elementsEqual("read_bytes".utf8) { (transfer.read, found) = (value, found + 1) }
+            if name.elementsEqual("write_bytes".utf8) { (transfer.written, found) = (value, found + 1) }
+        }
+        return found == 2 ? transfer : nil
     }
 
     static func folder(_ pid: Int32) -> String? { link("/proc/\(pid)/cwd") }

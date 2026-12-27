@@ -24,6 +24,13 @@ public struct WorkReport: Equatable, Sendable {
         public var detached: [Int32]
         /// TCP ports its programs listen on.
         public var ports: [UInt16]
+        /// Bytes per second of all its programs together. Nil until there are two readings.
+        public var diskRead: UInt64?
+        public var diskWritten: UInt64?
+        /// The largest folders that builds left in the projects it works on, from the last scan.
+        public var builds: [Build] = []
+        /// All of them together.
+        public var buildBytes: UInt64 = 0
 
         public init(kind: String, state: State = .running, pid: Int32 = 0, startedAt: UInt64 = 0, folder: String = "", detached: [Int32] = [], ports: [UInt16] = []) {
             self.kind = kind
@@ -33,6 +40,19 @@ public struct WorkReport: Equatable, Sendable {
             self.folder = folder
             self.detached = detached
             self.ports = ports
+        }
+    }
+
+    public struct Build: Equatable, Sendable {
+        public var path: String
+        public var allocated: UInt64
+        /// Unix seconds.
+        public var scannedAt: UInt64
+
+        public init(path: String, allocated: UInt64, scannedAt: UInt64) {
+            self.path = path
+            self.allocated = allocated
+            self.scannedAt = scannedAt
         }
     }
 
@@ -90,6 +110,15 @@ public struct WorkReport: Equatable, Sendable {
             session.detached.forEach { record.varint(UInt64(UInt32(bitPattern: $0))) }
             record.varint(session.ports.count)
             session.ports.forEach { record.varint(UInt64($0)) }
+            record.optional(session.diskRead)
+            record.optional(session.diskWritten)
+            record.varint(session.buildBytes)
+            record.varint(session.builds.count)
+            for build in session.builds {
+                record.string(build.path)
+                record.varint(build.allocated)
+                record.varint(build.scannedAt)
+            }
             writer.data(record.bytes)
         }
         writer.varint(devices.count)
@@ -118,6 +147,14 @@ public struct WorkReport: Equatable, Sendable {
             session.folder = try record.string(limit: 16_384).singleLine(limit: 4096)
             for _ in 0..<(try record.count()) { session.detached.append(try pid(&record)) }
             for _ in 0..<(try record.count()) { session.ports.append(try record.integer()) }
+            if record.remaining > 0 {
+                session.diskRead = try record.optional()
+                session.diskWritten = try record.optional()
+                session.buildBytes = try record.varint()
+                for _ in 0..<(try record.count(minimumSize: 3)) {
+                    session.builds.append(.init(path: try record.string(limit: 16_384).singleLine(limit: 4096), allocated: try record.varint(), scannedAt: try record.varint()))
+                }
+            }
             sessions.append(session)
         }
         for _ in 0..<(try reader.count()) {
@@ -143,8 +180,11 @@ public struct WorkUsage: Equatable, Sendable {
         public var memory: UInt64
         /// Share of one core.
         public var cpu: Double?
+        /// Share of the GPU.
+        public var gpu: Double?
 
-        public init(pid: Int32, parent: Int32, name: String, memory: UInt64, cpu: Double?) {
+        public init(pid: Int32, parent: Int32, name: String, memory: UInt64, cpu: Double?, gpu: Double? = nil) {
+            self.gpu = gpu
             self.pid = pid
             self.parent = parent
             self.name = name
@@ -157,6 +197,7 @@ public struct WorkUsage: Equatable, Sendable {
         public var processes = 0
         public var memory: UInt64 = 0
         public var cpu: Double?
+        public var gpu: Double?
         /// Memory by program name.
         public var programs: [String: UInt64] = [:]
 
@@ -164,6 +205,7 @@ public struct WorkUsage: Equatable, Sendable {
             processes += 1
             memory += process.memory
             if let load = process.cpu { cpu = (cpu ?? 0) + load }
+            if let load = process.gpu { gpu = (gpu ?? 0) + load }
             programs[process.name, default: 0] += process.memory
         }
     }

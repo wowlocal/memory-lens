@@ -140,7 +140,7 @@ private struct ResourceRow: View {
 
     var body: some View {
         WorkRow(symbol: resource.symbol, color: resource.users.isEmpty ? .gray : Palette.anonymous, title: resource.title, subtitle: resource.name,
-                memory: resource.memory, load: resource.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" } ?? "", isDim: resource.users.isEmpty) {
+                memory: resource.memory, load: resource.load, isDim: resource.users.isEmpty) {
             ForEach(resource.users) { line($0, CodingAgent.symbol(of: $0.kind), CodingAgent.color(of: $0.kind), $0.detail()) }
             ForEach(resource.waiting) { line($0, "hourglass", .secondary, $0.detail(isWaiting: true)) }
             if resource.users.isEmpty, resource.waiting.isEmpty { Text("Кто использует, неизвестно").font(.caption).foregroundStyle(.secondary) }

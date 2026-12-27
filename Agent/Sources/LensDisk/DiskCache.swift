@@ -18,7 +18,7 @@ public struct DiskCache {
 
     init(directory: String) { self.directory = directory }
 
-    private func file(_ root: String) -> String { "\(directory)/disk-\(Hex.encode(Digest.sha256(Array(root.utf8)).prefix(8)))" }
+    func file(_ root: String, kind: String = "disk") -> String { "\(directory)/\(kind)-\(Hex.encode(Digest.sha256(Array(root.utf8)).prefix(8)))" }
 
     /// The newest scan that covers a path: of the folder itself or of one above it.
     public func load(covering path: String) -> DiskTree? {
@@ -67,18 +67,23 @@ public struct DiskCache {
                 last = link.inode
             }
         }
+        store(writer.bytes, in: file(tree.root))
+        saveBuilds(of: tree)
+    }
+
+    func store(_ bytes: [UInt8], in file: String) {
         mkdir(directory, 0o700)
-        let temporary = "\(file(tree.root)).\(getpid())"
+        let temporary = "\(file).\(getpid())"
         // Folder names are private: only the owner may read them.
         let descriptor = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { return }
         var offset = 0
-        while offset < writer.bytes.count {
-            let count = writer.bytes.withUnsafeBytes { write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
+        while offset < bytes.count {
+            let count = bytes.withUnsafeBytes { write(descriptor, $0.baseAddress! + offset, $0.count - offset) }
             if count < 0, errno != EINTR { break }
             offset += max(0, count)
         }
-        if close(descriptor) == 0, offset == writer.bytes.count { rename(temporary, file(tree.root)) } else { unlink(temporary) }
+        if close(descriptor) == 0, offset == bytes.count { rename(temporary, file) } else { unlink(temporary) }
     }
 
     private func read(_ root: String) -> DiskTree? {

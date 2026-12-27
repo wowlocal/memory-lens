@@ -3,7 +3,7 @@ import LensDisk
 import LensWork
 
 // The disk command is shared with the agent and reads its own options.
-if CommandLine.arguments.dropFirst().first == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
+if CommandLine.arguments.dropFirst().first == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)), users: WorkCommand.builders)) }
 
 // So are the commands about coding agents.
 if let name = CommandLine.arguments.dropFirst().first, WorkCommand.names.contains(name) {

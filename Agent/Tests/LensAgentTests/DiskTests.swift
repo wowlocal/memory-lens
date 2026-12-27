@@ -83,7 +83,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     #expect(loaded.root == root.path && loaded.allocated == tree.allocated && loaded.folderCount == tree.folderCount)
     // A damaged file is ignored.
     let files = try FileManager.default.contentsOfDirectory(at: store, includingPropertiesForKeys: nil)
-    let file = try #require(files.first)
+    let file = try #require(files.first { $0.lastPathComponent.hasPrefix("disk-") })
     try Data(Data(contentsOf: file).dropLast(3)).write(to: file)
     #expect(cache.load(covering: root.path) == nil)
 }
@@ -259,6 +259,29 @@ private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
 }
 
 #if os(macOS)
+/// Whichever name the file was counted under, it is still there after that one is gone.
+@Test(arguments: ["a", "b"]) func aFileStaysCountedUnderItsOtherName(gone: String) throws {
+    let root = URL(fileURLWithPath: try #require(realpath(try makeFolder().path, nil).map { String(cString: $0) })), files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    try write(3, root.appending(path: "a/in/file"))
+    try write(2, root.appending(path: "a/in/own"))
+    try write(2, root.appending(path: "b/in/own"))
+    try files.linkItem(at: root.appending(path: "a/in/file"), to: root.appending(path: "b/in/other"))
+    let old = try #require(DiskScanner(root.path)?.run())
+    try files.removeItem(at: root.appending(path: gone))
+    let new = try #require(DiskScanner(root.path)?.update(old, changed: [root.path], whole: []))
+    let full = try #require(DiskScanner(root.path)?.run())
+    #expect(new.allocated == full.allocated && new.files == full.files)
+    // The same when only the name went.
+    let left = gone == "a" ? "b/in" : "a/in"
+    try files.linkItem(at: root.appending(path: left + (gone == "a" ? "/other" : "/file")), to: root.appending(path: "third"))
+    let more = try #require(DiskScanner(root.path)?.update(new, changed: [root.path], whole: []))
+    #expect(more.allocated == full.allocated)
+    try files.removeItem(at: root.appending(path: left + (gone == "a" ? "/other" : "/file")))
+    let last = try #require(DiskScanner(root.path)?.update(more, changed: [root.path + "/" + left], whole: []))
+    #expect(last.allocated == full.allocated && last.files == full.files)
+}
+
 @Test func theJournalTellsWhatChanged() async throws {
     let root = try makeTree()
     defer { try? FileManager.default.removeItem(at: root) }

@@ -216,7 +216,7 @@ final class MemoryMonitor: MachineMonitor {
     // MARK: Processes
 
     private func sampleProcesses(everything: Bool = true) {
-        let withGraphics = section == .gpu, withWork = section == .agents
+        let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
         samplingQueue.async { [weak self] in
             self?.sampleWorkOnQueue(isWanted: withWork)
             self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics)

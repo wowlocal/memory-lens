@@ -21,7 +21,7 @@ struct Demand: Equatable {
         case .cpu: [.system, .processes, .cores]
         case .gpu: [.system, .processes, .graphics]
         case .disk: []
-        case .agents: [.system, .processes, .work]
+        case .agents: [.system, .processes, .graphics, .work]
         }
         guard !topics.isEmpty else { return overview(every: .seconds(15)) }
         return Demand(intervals: Dictionary(uniqueKeysWithValues: topics.map { ($0, .seconds(3)) }))

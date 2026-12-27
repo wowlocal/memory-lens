@@ -1,15 +1,18 @@
+import LensDisk
 import LensSampling
 import LensWire
 
 /// `agents` and `who`: which coding agent uses what, and for which task.
 enum AgentsCommand {
     static let usage = """
-    agents          Coding agents on this machine: task, folder, memory, CPU, ports and leases, running
-                    simulators, and programs left behind by finished sessions
-    who NAME|PID    Who holds or uses a resource or a process: who port:3000, who simulator:UDID, who 4123
+    agents          Coding agents on this machine: task, folder, memory, CPU, GPU, disk traffic, build folders,
+                    ports and leases, running simulators, and programs left behind by finished sessions
+    who NAME|PID|PATH
+                    Who holds or uses a resource, a process or a folder: who port:3000, who simulator:UDID,
+                    who 4123, who ./target (agents that work on the same project)
 
       -j, --json    One JSON object. What is not known is null; "evidence" says how a user was found:
-                    lease, process-tree, environment or command
+                    lease, process-tree, environment, command or project
 
     Exit status: 0 done, 1 failed, 2 wrong usage or nothing found.
     """
@@ -30,11 +33,20 @@ enum AgentsCommand {
         guard let (isJSON, _) = try options(arguments) else { return WorkExit.success }
         let sampler = HostSampler()
         _ = sampler.processes(everything: false)
-        let report = WorkWatch().report()
-        // CPU use is the difference between two readings.
+        _ = sampler.graphicsLoads()
+        let watch = WorkWatch()
+        _ = watch.report()
+        // Everything but memory is the difference between two readings.
         usleep(300_000)
+        let report = watch.report(), graphics = sampler.graphicsLoads()
+        #if os(macOS)
+        let unused: Double? = 0
+        #else
+        let unused: Double? = nil  // the system does not say which process uses the GPU
+        #endif
         let usage = WorkUsage(report, processes: sampler.processes(everything: true).map {
-            .init(pid: $0.pid, parent: $0.parent, name: $0.name, memory: $0.footprint ?? 0, cpu: $0.cpu.map { Double($0) / 1000 })
+            .init(pid: $0.pid, parent: $0.parent, name: $0.name, memory: $0.footprint ?? 0, cpu: $0.cpu.map { Double($0) / 1000 },
+                  gpu: graphics[$0.pid].map { Double($0) / 1000 } ?? unused)
         })
         print(isJSON ? json(report, usage).encoded : text(report, usage))
         return WorkExit.success
@@ -42,7 +54,8 @@ enum AgentsCommand {
 
     static func json(_ report: WorkReport, _ usage: WorkUsage) -> JSONText {
         func load(_ load: WorkUsage.Load) -> [(String, JSONText)] {
-            [("processes", .number(UInt64(load.processes))), ("footprintBytes", .number(load.memory)), ("cpuCores", load.cpu.map { .decimal($0) } ?? .null)]
+            [("processes", .number(UInt64(load.processes))), ("footprintBytes", .number(load.memory)), ("cpuCores", load.cpu.map { .decimal($0) } ?? .null),
+             ("gpuShare", load.gpu.map { .decimal($0) } ?? .null)]
         }
         return .object([
             ("agents", .list(report.sessions.indices.map { index in
@@ -52,6 +65,9 @@ enum AgentsCommand {
                     ("agent", .optional(session.kind)), ("state", .text(state)), ("pid", session.pid > 0 ? .number(UInt64(session.pid)) : .null),
                     ("folder", .optional(session.folder)), ("task", .optional(report.task(of: index))), ("startedAt", session.startedAt > 0 ? .number(session.startedAt) : .null),
                 ] + load(usage.sessions[index]) + [
+                    ("diskReadBytesPerSecond", session.diskRead.map { .number($0) } ?? .null), ("diskWrittenBytesPerSecond", session.diskWritten.map { .number($0) } ?? .null),
+                    ("buildBytes", .number(session.buildBytes)),
+                    ("largestBuilds", .list(session.builds.map { .object([("path", .text($0.path)), ("bytes", .number($0.allocated)), ("scannedAt", .number($0.scannedAt))]) })),
                     ("topPrograms", .list(top(usage.sessions[index]).map { .object([("name", .text($0.key)), ("footprintBytes", .number($0.value))]) })),
                     ("ports", .list(session.ports.map { .number(UInt64($0)) })), ("detachedPids", .list(session.detached.map { .number(UInt64($0)) })),
                     ("resources", .list(report.claims.filter { $0.state == .held && report.session(of: $0) == index }.flatMap(\.resources).map { .text($0.text) })),
@@ -74,7 +90,7 @@ enum AgentsCommand {
     static func text(_ report: WorkReport, _ usage: WorkUsage) -> String {
         var lines: [String] = []
         func describe(_ load: WorkUsage.Load) -> String {
-            "\(Words.size(load.memory))\(load.cpu.map { ", CPU \(Int(($0 * 100).rounded()))%" } ?? ""), \(load.processes) processes"
+            "\(Words.size(load.memory))\(load.cpu.map { ", CPU \(Int(($0 * 100).rounded()))%" } ?? "")\(load.gpu.map { $0 >= 0.005 ? ", GPU \(Int(($0 * 100).rounded()))%" : "" } ?? ""), \(load.processes) processes"
         }
         for (index, session) in report.sessions.enumerated() {
             let title = CodingAgent.title(of: session.kind), load = usage.sessions[index]
@@ -85,6 +101,9 @@ enum AgentsCommand {
             }
             lines.append(line)
             lines.append("    \(describe(load)): \(top(load).map { "\($0.key) \(Words.size($0.value))" }.joined(separator: ", "))")
+            let traffic = [("reads", session.diskRead), ("writes", session.diskWritten)].compactMap { word, rate in rate.flatMap { $0 > 0 ? "\(word) \(Words.size($0))/s" : nil } }
+            if !traffic.isEmpty { lines.append("    disk: \(traffic.joined(separator: ", "))") }
+            if session.buildBytes > 0 { lines.append("    builds \(Words.size(session.buildBytes)): \(session.builds.prefix(3).map { "\($0.path) \(Words.size($0.allocated))" }.joined(separator: ", "))") }
             if !session.ports.isEmpty { lines.append("    listens on \(session.ports.map(String.init).joined(separator: ", "))") }
             let held = report.claims.filter { $0.state == .held && report.session(of: $0) == index && !$0.resources.isEmpty }
             if !held.isEmpty { lines.append("    holds \(held.map { "\(Words.names($0)) for “\($0.task)”" }.joined(separator: ", "))") }
@@ -112,7 +131,7 @@ enum AgentsCommand {
 
         var text: String {
             let who = kind.isEmpty ? "process \(pid ?? 0)" : CodingAgent.title(of: kind) + (pid.map { " (\($0))" } ?? "")
-            let why = ["lease": "by lease", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command"][evidence] ?? evidence
+            let why = ["lease": "by lease", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command", "project": "works on this project"][evidence] ?? evidence
             return "\(who)\(folder.isEmpty ? "" : " in \(folder)"): \(task ?? "task not named") [\(why)]"
         }
     }
@@ -132,6 +151,22 @@ enum AgentsCommand {
         return users
     }
 
+    private static func users(workingOn path: String, _ watch: WorkWatch, _ report: WorkReport) -> [User] {
+        watch.sessions(workingOn: path).map { index in
+            let session = report.sessions[index]
+            return User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index), evidence: "project")
+        }
+    }
+
+    /// For the list of builds of the command `disk`.
+    static func builders(_ paths: [String]) -> [String: [DiskCommand.User]] {
+        guard !paths.isEmpty else { return [:] }
+        let watch = WorkWatch(), report = watch.report()
+        return Dictionary(uniqueKeysWithValues: Set(paths).map { path in
+            (path, users(workingOn: path, watch, report).map { .init(text: "\(CodingAgent.title(of: $0.kind))\($0.task.map { " (\($0))" } ?? "")", json: $0.json.encoded) })
+        })
+    }
+
     static func who(_ arguments: ArraySlice<String>) throws -> Int32 {
         guard let (isJSON, words) = try options(arguments) else { return WorkExit.success }
         guard words.count == 1, let word = words.first else { throw UsageProblem("name one resource or process, for example port:3000") }
@@ -148,6 +183,12 @@ enum AgentsCommand {
                 found = users(of: device.resource, in: report)
             }
             if !isJSON, found.isEmpty { print("\(entry.name) (\(pid)): no coding agent is known to use it") }
+        } else if let first = word.first, "/.~".contains(first) {
+            guard let resolved = realpath(word, nil) else { throw UsageProblem("no such file or folder: \(word)") }
+            let path = String(cString: resolved)
+            free(resolved)
+            found = users(workingOn: path, watch, report)
+            if !isJSON, found.isEmpty { print("\(path): no coding agent is known to work on it") }
         } else {
             guard let resource = ResourceName(word) else { throw UsageProblem("\(word) cannot name a resource") }
             found = users(of: resource, in: report)
@@ -167,6 +208,9 @@ enum AgentsCommand {
 /// The commands about coding agents, with the same words and output on every system.
 public enum WorkCommand {
     public static let names: Set<String> = ["agents", "who", "lease", "skill", "mcp"]
+
+    /// Agents that work on the projects of some builds, by path.
+    public static func builders(_ paths: [String]) -> [String: [DiskCommand.User]] { AgentsCommand.builders(paths) }
 
     /// Runs the command, whose name comes first. The Mac app can tell more than the agent.
     public static func run(_ arguments: [String], isApp: Bool, version: String) -> Int32 {

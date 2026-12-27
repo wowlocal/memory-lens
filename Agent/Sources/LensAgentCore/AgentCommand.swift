@@ -89,7 +89,7 @@ public enum AgentCommand {
 
     public static func main() -> Never {
         // The disk command has options of its own.
-        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)), users: WorkCommand.builders)) }
         if CommandLine.arguments.count > 1, WorkCommand.names.contains(CommandLine.arguments[1]) { exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()), isApp: false, version: AgentServer.version)) }
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk-worker" { DiskWorker.run(Array(CommandLine.arguments.dropFirst(2))) }
         do {
