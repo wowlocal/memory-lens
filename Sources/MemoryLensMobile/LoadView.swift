@@ -1,0 +1,126 @@
+#if os(iOS)
+import Charts
+import LensWire
+import MemoryLensCore
+import MemoryLensFleet
+import SwiftUI
+
+/// CPU or GPU of one machine: now, over the day and over the month.
+struct LoadCard: View {
+    let machine: RemoteMachine
+    let isGPU: Bool
+    @State private var period = Period.day
+    @State private var selected: Date?
+
+    enum Period: String, CaseIterable {
+        case live = "10 минут", day = "Сутки", month = "Месяц"
+        var length: TimeInterval { self == .live ? 600 : self == .day ? 86_400 : 30 * 86_400 }
+        /// A longer distance between points is a gap in the record.
+        var step: TimeInterval { self == .live ? 12 : self == .day ? 150 : 2400 }
+    }
+
+    private struct Point: Identifiable {
+        let id: Int
+        let date: Date
+        let value: Double
+        let source: HistoryPoint?
+        /// Points before and after a gap belong to different lines.
+        let segment: Int
+    }
+
+    private var points: [Point] {
+        let raw: [(Date, Double, HistoryPoint?)]
+        if period == .live {
+            let now = Date.now, end = machine.history.last?.time ?? 0
+            raw = machine.history.compactMap { point in (isGPU ? point.gpu : point.cpu).map { (now.addingTimeInterval(point.time - end), $0, nil) } }
+        } else {
+            let start = UInt32(max(0, Date.now.timeIntervalSince1970 - period.length) / 60)
+            raw = (period == .day ? machine.day : machine.month).points.compactMap { point in
+                guard point.minute >= start, let value = isGPU ? point.gpu : point.cpu else { return nil }
+                return (Date(timeIntervalSince1970: TimeInterval(point.minute) * 60), Double(value) / 1000, point)
+            }
+        }
+        var segment = 0
+        return raw.enumerated().map { index, item in
+            if index > 0, item.0.timeIntervalSince(raw[index - 1].0) > period.step { segment += 1 }
+            return Point(id: index, date: item.0, value: item.1, source: item.2, segment: segment)
+        }
+    }
+
+    var body: some View {
+        let points = points
+        let picked = selected.flatMap { date in points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                Text((isGPU ? machine.gpuUse : machine.cpuUse).percent).font(.largeTitle.weight(.semibold)).monospacedDigit()
+                Text(details).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if !isGPU, !machine.cores.isEmpty { CoreBars(loads: machine.cores) }
+            Picker("Период", selection: $period) { ForEach(Period.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
+            Chart(points) { point in
+                AreaMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
+                    .foregroundStyle(color.opacity(0.16))
+                LineMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
+                    .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
+                if point.id == picked?.id { RuleMark(x: .value("Время", point.date)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1)) }
+            }
+            .chartXScale(domain: Date.now.addingTimeInterval(-period.length)...Date.now)
+            .chartYScale(domain: 0...1)
+            .chartYAxis { AxisMarks(values: [0, 0.5, 1]) { AxisGridLine(); AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))) } }
+            .chartXSelection(value: $selected)
+            .frame(height: 170)
+            .accessibilityLabel(isGPU ? "Загрузка GPU" : "Загрузка CPU")
+            Text(note(points, picked)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .padding(.vertical, 6)
+        .task(id: period) {
+            // The record gains a point a minute.
+            while !Task.isCancelled, period != .live {
+                await machine.updateHistory(isLong: period == .month)
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private var color: Color { isGPU ? Palette.files : Palette.anonymous }
+
+    private var details: String {
+        guard isGPU else { return machine.info.map { Format.plural($0.cores, "ядро", "ядра", "ядер") } ?? "" }
+        return (machine.sample?.gpus ?? []).map { gpu in
+            gpu.name + (gpu.memoryUsed.map { " · " + Format.bytes($0) } ?? "") + (gpu.temperature.map { " · \($0) °C" } ?? "")
+        }.joined(separator: "\n")
+    }
+
+    private func note(_ points: [Point], _ picked: Point?) -> String {
+        if machine.isOutdated, period != .live { return "Агент на этом компьютере нужно обновить до версии 2.1." }
+        guard !points.isEmpty else { return period == .live ? "Измеряем…" : "Записи пока нет. Агент добавляет по точке в минуту." }
+        func when(_ date: Date) -> String { period == .month ? "\(Format.day(date)), \(Format.clock(date))" : Format.clock(date) }
+        guard let picked else {
+            let peak = points.max { $0.value < $1.value }!
+            return "В среднем \(Format.percent(points.reduce(0) { $0 + $1.value } / Double(points.count))) · пик \(Format.percent(peak.value)), \(when(peak.date))"
+        }
+        let top = picked.source.map { isGPU ? $0.topGPU : $0.topCPU } ?? []
+        return ([when(picked.date), Format.percent(picked.value)] + top.map { "\($0.name) \(Format.percent(Double($0.load) / 1000))" }).joined(separator: " · ")
+    }
+}
+
+struct CoreBars: View {
+    let loads: [UInt8]
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: loads.count > 24 ? 2 : 4) {
+            ForEach(Array(loads.enumerated()), id: \.offset) { _, load in
+                GeometryReader { area in
+                    RoundedRectangle(cornerRadius: 2).fill(Color(.quaternarySystemFill))
+                    RoundedRectangle(cornerRadius: 2).fill(Palette.anonymous)
+                        .frame(height: area.size.height * CGFloat(min(100, load)) / 100).frame(maxHeight: .infinity, alignment: .bottom)
+                }
+            }
+        }
+        .frame(height: 34)
+        .accessibilityElement()
+        .accessibilityLabel("Загрузка по ядрам")
+        .accessibilityValue(loads.map { "\($0) %" }.joined(separator: ", "))
+    }
+}
+#endif

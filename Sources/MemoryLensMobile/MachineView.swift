@@ -7,7 +7,8 @@ import SwiftUI
 struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
-    @State private var metric = Metric.physical
+    @State private var section = MachineSection.memory
+    private var metric: Metric { section.metric ?? .physical }
     @State private var search = ""
     /// Sorting hundreds of programs belongs to a new list, not to every redraw.
     @State private var ranked: [ProcessGroup] = []
@@ -17,19 +18,36 @@ struct MachineView: View {
             if let problem = machine.problem {
                 Section { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
             }
+            Picker("Раздел", selection: $section) { ForEach(MachineSection.allCases, id: \.self) { Text($0.title) } }
+                .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if let memory = machine.memory {
-                Section { MemoryCard(memory: memory.physical, terms: machine.terms) }
-                Section { ResourceCard(machine: machine) }
+                switch section {
+                case .memory:
+                    Section { MemoryCard(memory: memory.physical, terms: machine.terms) }
+                    Section { ResourceCard(machine: machine) }
+                case .cpu, .gpu: Section { LoadCard(machine: machine, isGPU: section == .gpu).id(section) }
+                case .disk: DiskSection(machine: machine)
+                }
             } else if machine.problem == nil {
                 Section { HStack { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
             }
-            groups
+            if section != .disk { groups }
         }
+        .onChange(of: section) { fleet.opened[machine.id] = section }
+        .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }
+        #if DEBUG
+        .task {
+            if let raw = ProcessInfo.processInfo.environment["MEMORY_LENS_SECTION"], let number = Int(raw) {
+                section = MachineSection(rawValue: number) ?? .memory
+            }
+        }
+        #endif
         .listSectionSpacing(14)
         .navigationTitle(machine.name)
         .navigationSubtitle(subtitle)
         .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) {
-            ranked = machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search) } ?? []
+            ranked = (machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search) } ?? [])
+                .filter { metric.isMemory || !search.isEmpty || (metric.value($0) ?? 0) > 0 }
         }
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
         .refreshable { fleet.refresh() }
@@ -46,7 +64,11 @@ struct MachineView: View {
             let largest = ranked.first.flatMap(metric.value) ?? 0
             Section {
                 ForEach(ranked.prefix(search.isEmpty ? 100 : 300)) { group in
-                    NavigationLink(value: group.id) { GroupRow(group: group, metric: metric, largest: largest) }
+                    if group.processes.isEmpty {
+                        GroupRow(group: group, metric: metric, largest: largest)
+                    } else {
+                        NavigationLink(value: group.id) { GroupRow(group: group, metric: metric, largest: largest) }
+                    }
                 }
                 if ranked.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
             } header: {
@@ -101,7 +123,7 @@ struct GroupRow: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(group.name).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
-                Text(Format.bytes(metric.value(group))).monospacedDigit().fontWeight(.medium)
+                Text(metric.format(metric.value(group))).monospacedDigit().fontWeight(.medium)
             }
             ShareBar(fraction: largest > 0 ? Double(metric.value(group) ?? 0) / Double(largest) : 0,
                      color: Palette.anonymous)
@@ -111,7 +133,8 @@ struct GroupRow: View {
     }
 
     private var detail: String {
-        [Format.processes(group.processes.count), group.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }]
+        if group.processes.isEmpty { return "не программы" }
+        return [Format.processes(group.processes.count), metric.isMemory ? nil : Format.bytes(group.physical), metric == .cpu ? nil : group.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }
