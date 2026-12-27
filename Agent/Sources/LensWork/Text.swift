@@ -4,6 +4,8 @@ import LensWire
 /// Compact JSON without Foundation, which would add 40 MB to the static Linux build.
 indirect enum JSONText {
     case text(String), number(UInt64), decimal(Double), flag(Bool), null, list([JSONText]), object([(String, JSONText)])
+    /// JSON as it is.
+    case raw(String)
 
     static func optional(_ text: String?) -> JSONText { text.map { $0.isEmpty ? .null : .text($0) } ?? .null }
     static func optional(_ number: UInt64?) -> JSONText { number.map { .number($0) } ?? .null }
@@ -17,6 +19,7 @@ indirect enum JSONText {
             return "\(hundredths / 100).\(hundredths % 100 < 10 ? "0" : "")\(hundredths % 100)"
         case let .flag(value): return value ? "true" : "false"
         case .null: return "null"
+        case let .raw(text): return text
         case let .list(items): return "[" + items.map(\.encoded).joined(separator: ",") + "]"
         case let .object(fields): return "{" + fields.map { "\(Self.quote($0.0)):\($0.1.encoded)" }.joined(separator: ",") + "}"
         }

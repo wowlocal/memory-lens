@@ -166,17 +166,18 @@ enum AgentsCommand {
 
 /// The commands about coding agents, with the same words and output on every system.
 public enum WorkCommand {
-    public static let names: Set<String> = ["agents", "who", "lease", "skill"]
+    public static let names: Set<String> = ["agents", "who", "lease", "skill", "mcp"]
 
-    /// Runs the command, whose name comes first.
-    public static func run(_ arguments: [String]) -> Int32 {
+    /// Runs the command, whose name comes first. The Mac app can tell more than the agent.
+    public static func run(_ arguments: [String], isApp: Bool, version: String) -> Int32 {
         let rest = arguments.dropFirst(), name = arguments.first ?? ""
         do {
             switch name {
             case "agents": return try AgentsCommand.agents(rest)
             case "who": return try AgentsCommand.who(rest)
             case "lease": return try LeaseCommand.run(rest)
-            case "skill": return try SkillCommand.run(rest)
+            case "skill": return try SkillCommand.run(rest, isApp: isApp)
+            case "mcp": return try MCPCommand.run(rest, isApp: isApp, version: version)
             default: throw UsageProblem("unknown command")
             }
         } catch let problem as UsageProblem {

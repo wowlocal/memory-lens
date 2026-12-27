@@ -9,8 +9,8 @@ description: Inspect and act on macOS memory with the memory-lens CLI (the Memor
 Every command takes `--json` (sizes in bytes, stable camelCase keys); prefer it when you will parse
 the output. `memory-lens help` prints the full reference.
 
-If `memory-lens` is not on PATH, build it from the repository with `./build-app.sh`; it ships at
-`dist/memory-lens` (inside `dist/Memory Lens.app/Contents/Helpers/`). Requires macOS 26.
+If `memory-lens` is not on PATH, it is inside the app: `Memory Lens.app/Contents/Helpers/memory-lens`.
+Requires macOS 26.
 
 ## Questions → commands
 
@@ -29,7 +29,6 @@ If `memory-lens` is not on PATH, build it from the repository with `./build-app.
 | Which coding agent uses what, and for which task? | `memory-lens agents --json` |
 | Who uses a simulator, a port or a process? | `memory-lens who port:3000 --json` (or `simulator:UDID`, or a PID) |
 | Track over time | `memory-lens watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
-
 | What fills the disk or a folder? | `memory-lens disk ~ --json` |
 | Which build folders and caches could go? | `memory-lens disk ~ --builds --json` |
 

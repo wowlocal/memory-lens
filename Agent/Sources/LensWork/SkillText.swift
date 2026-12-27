@@ -1,9 +1,20 @@
-/// The skill as it is installed. A test compares it with `skills/memory-lens-leases/SKILL.md`:
-/// the agent for Linux is a single file and can only carry it inside.
-enum SkillText {
-    static let name = "memory-lens-leases"
+/// A skill that coding agents can be given. Tests compare the texts with `skills/NAME/SKILL.md`:
+/// the agent for Linux is a single file and can only carry them inside.
+public struct Skill: Sendable, Equatable {
+    public let name: String
+    let source: String
 
-    static let source = #"""
+    /// Taking turns over what agents share.
+    public static let leases = Skill(name: "memory-lens-leases", source: SkillText.leases)
+    /// Reading memory and disks with the command line of the Mac app.
+    public static let inspection = Skill(name: "memory-lens", source: InspectionSkillText.source)
+
+    static func all(isApp: Bool) -> [Skill] { isApp ? [leases, inspection] : [leases] }
+}
+
+enum SkillText {
+
+    static let leases = #"""
     ---
     name: memory-lens-leases
     description: Take turns with other coding agents on this computer over simulators, emulators, heavy builds, ports and the desktop, and see which agent uses what and for which task. Use before booting or using a simulator or emulator, before a heavy build or test run, before UI automation, or when a port, device or memory is taken and you need to know by whom.

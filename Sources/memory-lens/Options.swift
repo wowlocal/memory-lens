@@ -141,7 +141,9 @@ READING
 
 COORDINATING CODING AGENTS
   lease ...               Take turns over simulators, ports and heavy builds (`memory-lens lease --help`)
-  skill ...               Teach the coding agents on this computer to do so (`memory-lens skill --help`)
+  skill ...               Teach the coding agents on this computer to do so and to read memory and
+                          disks with this program (`memory-lens skill --help`)
+  mcp ...                 Offer the same to them as an MCP server (`memory-lens mcp --help`)
 
 ACTING
   kill <pid|query>...     End processes. Numbers are PIDs; anything else names a group (all its

@@ -24,6 +24,7 @@ public enum AgentCommand {
       who NAME    Who uses a port, a simulator or a process; see who --help
       lease       Take turns over shared resources; see lease --help
       skill       Teach the coding agents here to do so; see skill --help
+      mcp         Offer the same to them as an MCP server; see mcp --help
       run         Run in the foreground
       connect     Join standard input and output with the agent. Memory Lens runs this over ssh
 
@@ -89,7 +90,7 @@ public enum AgentCommand {
     public static func main() -> Never {
         // The disk command has options of its own.
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
-        if CommandLine.arguments.count > 1, WorkCommand.names.contains(CommandLine.arguments[1]) { exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()))) }
+        if CommandLine.arguments.count > 1, WorkCommand.names.contains(CommandLine.arguments[1]) { exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()), isApp: false, version: AgentServer.version)) }
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk-worker" { DiskWorker.run(Array(CommandLine.arguments.dropFirst(2))) }
         do {
             let options = try Options(Array(CommandLine.arguments.dropFirst()))

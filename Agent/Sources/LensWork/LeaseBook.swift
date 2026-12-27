@@ -250,7 +250,7 @@ enum LeaseFiles {
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid() && info.st_mode & 0o077 == 0
     }
 
-    static func read(_ path: String) throws -> [UInt8]? {
+    static func read(_ path: String, limit: Int = 4 << 20) throws -> [UInt8]? {
         let descriptor = open(path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else {
             if errno == ENOENT || errno == ENOTDIR { return nil }
@@ -258,7 +258,7 @@ enum LeaseFiles {
         }
         defer { close(descriptor) }
         var result: [UInt8] = [], chunk = [UInt8](repeating: 0, count: 16 * 1024)
-        while result.count < 4 << 20 {
+        while result.count < limit {
             let count = readBytes(descriptor, &chunk, chunk.count)
             if count < 0 {
                 if errno == EINTR { continue }
@@ -290,4 +290,4 @@ enum LeaseFiles {
     }
 }
 
-private func readBytes(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(descriptor, buffer, count) }
+func readBytes(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(descriptor, buffer, count) }

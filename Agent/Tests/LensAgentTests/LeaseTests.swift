@@ -436,8 +436,10 @@ private let sample = WorkReport(
     }
 
     @Test func theSkillInsideIsTheOneInTheRepository() throws {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../skills/memory-lens-leases/SKILL.md")
-        #expect(try String(contentsOf: file, encoding: .utf8) == SkillText.source)
+        for skill in Skill.all(isApp: true) {
+            let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../skills/\(skill.name)/SKILL.md")
+            #expect(try String(contentsOf: file, encoding: .utf8) == skill.source, "\(skill.name)")
+        }
     }
 
     @Test func installingTwiceAndRemovingLeavesNoTrace() throws {
