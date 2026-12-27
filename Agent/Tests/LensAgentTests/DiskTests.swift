@@ -258,6 +258,20 @@ private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
     #expect(Set(loaded.links.map(\.inode)) == Set(new.links.map(\.inode)))
 }
 
+/// macOS 27.2.1 has no privacy database in the home folder any more, which was taken for a refusal.
+@Test func aMissingFileSaysNothingAboutTheAccess() throws {
+    let folder = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let there = folder.path + "/there", closed = folder.path + "/closed", missing = folder.path + "/none/TCC.db"
+    try Data().write(to: URL(fileURLWithPath: there))
+    #expect(ProtectedFolders.isOpen([missing, there]) && ProtectedFolders.isOpen([folder.path]))
+    #expect(!ProtectedFolders.isOpen([missing]) && !ProtectedFolders.isOpen([]))
+    guard geteuid() != 0 else { return }  // nothing is closed to root
+    try Data().write(to: URL(fileURLWithPath: closed))
+    chmod(closed, 0)
+    #expect(!ProtectedFolders.isOpen([missing, closed, there]) && ProtectedFolders.isOpen([there, closed]))
+}
+
 #if os(macOS)
 /// Whichever name the file was counted under, it is still there after that one is gone.
 @Test(arguments: ["a", "b"]) func aFileStaysCountedUnderItsOtherName(gone: String) throws {

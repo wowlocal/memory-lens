@@ -130,7 +130,7 @@ final class DiskAccessPanel: NSObject {
             row.isAllowed = await program.check()
             if row.isAllowed { open += 1 }
         }
-        result.show(open == rows.count ? "Готово: доступ есть" : "Ждём доступа…")
+        result.show(open == rows.count ? "Готово: доступ есть" : "Ждём доступа… Уже включили? Перезапустите Memory Lens")
     }
 
     @objc private func openSettings() { NSWorkspace.shared.open(Self.settings) }

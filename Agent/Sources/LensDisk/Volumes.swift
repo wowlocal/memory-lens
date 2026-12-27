@@ -73,17 +73,29 @@ public enum ProtectedFolders {
     static func list() -> Set<String> {
         #if canImport(Darwin)
         guard let home = getenv("HOME").map({ String(cString: $0) }) else { return [] }
-        let descriptor = open(home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
-        if descriptor >= 0 {
-            close(descriptor)
-            return []
-        }
+        // Files that only Full Disk Access opens. Without it macOS refuses them and asks nobody.
+        // The database of the user is gone since macOS 27.2.1, so it cannot be the only one.
+        let database = "/Library/Application Support/com.apple.TCC/TCC.db"
+        if isOpen([database, home + database, home + "/Library/Safari"]) { return [] }
         return Set(["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Library/Containers", "Library/Group Containers",
                     "Library/Mobile Documents", "Library/CloudStorage", "Library/Calendars", "Library/Reminders",
                     "Library/Application Support/AddressBook", "Library/Caches/com.apple.Music", "Library/Caches/com.apple.TV"].map { "\(home)/\($0)" })
         #else
         return []
         #endif
+    }
+
+    /// The first one that exists tells. A missing file says nothing about the access.
+    static func isOpen(_ probes: [String]) -> Bool {
+        for path in probes {
+            let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+            if descriptor >= 0 {
+                close(descriptor)
+                return true
+            }
+            if errno != ENOENT { return false }
+        }
+        return false
     }
 }
 
