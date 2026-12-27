@@ -25,7 +25,7 @@ package final class Fleet {
     @ObservationIgnored var sharing: Set<MachineID> = []
     @ObservationIgnored var sending: Set<MachineID> = []
     @ObservationIgnored var discovery: Task<Void, Never>?
-    /// Addresses that did not answer, and when to try them again.
+    /// Addresses and machines that did not let us in, and when to try them again.
     @ObservationIgnored var unanswered: [String: Date] = [:]
     @ObservationIgnored private var search: Task<Void, Never>?
     @ObservationIgnored private var monitor: NWPathMonitor?
@@ -104,10 +104,13 @@ package final class Fleet {
     /// Retries machines that do not answer now, without waiting for their next attempt.
     package func reconnect() {
         guard isActive else { return }
-        for machine in machines where !machine.isOnline {
-            machine.stop()
-            start(machine)
-        }
+        machines.forEach(reconnect)
+    }
+
+    func reconnect(_ machine: RemoteMachine) {
+        guard isActive, !machine.isOnline else { return }
+        machine.stop()
+        start(machine)
     }
 
     package func refresh() {
@@ -124,6 +127,7 @@ package final class Fleet {
             switch event {
             case let .welcomed(info): self?.update(machine, from: info)
             case let .roster(roster): self?.synchronize(machine, roster)
+            case .refused: self?.requestAccess(to: machine)
             }
         }
     }

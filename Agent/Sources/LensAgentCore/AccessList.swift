@@ -20,7 +20,10 @@ extension StateStore {
     /// Adds a device, or renames one that is already there.
     @discardableResult
     public func authorize(_ device: DeviceRecord) throws -> Bool {
-        try locked { try add(device) }
+        try locked {
+            try unblock(device.key)
+            return try add(device)
+        }
     }
 
     private func add(_ device: DeviceRecord) throws -> Bool {
@@ -41,28 +44,39 @@ extension StateStore {
         try locked {
             let devices = try devices()
             let kept = devices.filter { $0.key != key }
+            // Remembered even for an unknown device, or it could walk back in over the tailnet.
+            let blocked = try blockedKeys().filter { $0 != key }.suffix(Self.maximumBlocked - 1)
+            try write((blocked + [key]).map(Hex.encode), to: "blocked")
             guard kept.count < devices.count else { return false }
             try write(kept)
             return true
         }
     }
 
+    private func blockedKeys() throws -> [[UInt8]] { try lines("blocked").compactMap { $0.first.flatMap(Hex.decode) } }
+
+    private func unblock(_ key: [UInt8]) throws {
+        let blocked = try blockedKeys()
+        if blocked.contains(key) { try write(blocked.filter { $0 != key }.map(Hex.encode), to: "blocked") }
+    }
+
     // MARK: Invitations
 
     /// Creates a one-time token. The file keeps its hash, so reading the file lets nobody in.
-    public func invite(lifetime: UInt64 = 600, now: UInt64 = Clock.now()) throws -> (token: [UInt8], expiresAt: UInt64) {
+    /// An automatic invitation is one no person made: it does not readmit a revoked device.
+    public func invite(lifetime: UInt64 = 600, isAutomatic: Bool = false, now: UInt64 = Clock.now()) throws -> (token: [UInt8], expiresAt: UInt64) {
         var generator = SystemRandomNumberGenerator()
         let token = (0..<Wire.tokenLength).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
         let expiresAt = now + lifetime
         try locked {
             let open = try invitations(now: now).suffix(Self.maximumInvitations - 1)
-            try write(open + ["\(Hex.encode(Digest.sha256(token))) \(expiresAt)"], to: "invites")
+            try write(open + ["\(Hex.encode(Digest.sha256(token))) \(expiresAt)\(isAutomatic ? " auto" : "")"], to: "invites")
         }
         return (token, expiresAt)
     }
 
     private func invitations(now: UInt64) throws -> [String] {
-        try lines("invites").filter { $0.count == 2 && (UInt64($0[1]) ?? 0) > now }.map { "\($0[0]) \($0[1])" }
+        try lines("invites").filter { $0.count >= 2 && (UInt64($0[1]) ?? 0) > now }.map { $0.joined(separator: " ") }
     }
 
     /// Trades a token for access. The token is spent before the device is added: an interrupted
@@ -72,8 +86,13 @@ extension StateStore {
         return try locked {
             let open = try invitations(now: now)
             let rest = open.filter { !$0.hasPrefix(hash + " ") }
-            guard rest.count < open.count else { return false }
+            guard let used = open.first(where: { $0.hasPrefix(hash + " ") }) else { return false }
             try write(rest, to: "invites")
+            if used.hasSuffix(" auto") {
+                guard try !blockedKeys().contains(device.key) else { return false }
+            } else {
+                try unblock(device.key)
+            }
             return try add(device)
         }
     }

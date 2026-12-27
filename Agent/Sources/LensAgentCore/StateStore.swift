@@ -12,6 +12,7 @@ public final class StateStore {
     public static let maximumDevices = 64
     public static let maximumHosts = 256
     static let maximumInvitations = 16
+    static let maximumBlocked = 256
 
     public init(directory: String) throws {
         self.directory = directory

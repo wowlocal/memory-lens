@@ -1,3 +1,4 @@
+import LensWire
 #if os(macOS)
 import SystemConfiguration
 #endif
@@ -75,15 +76,13 @@ public enum Machine {
     enum Reach { case local, overlay, none }
 
     static func reach(of address: String) -> Reach {
-        // Looking at bytes keeps Foundation, and 40 MB of ICU, out of the static Linux build.
-        if address.utf8.contains(58) {
-            // Tailscale's own IPv6 range. Other IPv6 addresses change too often to be worth keeping.
-            return address.lowercased().hasPrefix("fd7a:115c:a1e0:") ? .overlay : .none
-        }
+        if Introduction.isTailnet(address) { return .overlay }
+        // Other IPv6 addresses change too often to be worth keeping. Looking at bytes keeps
+        // Foundation, and 40 MB of ICU, out of the static Linux build.
+        guard !address.utf8.contains(58) else { return .none }
         let parts = address.split(separator: ".").compactMap { UInt8($0) }
         guard parts.count == 4, parts[0] != 127, parts[0] != 0, !(parts[0] == 169 && parts[1] == 254) else { return .none }
-        // 100.64.0.0/10: Tailscale and Headscale.
-        return parts[0] == 100 && (64..<128).contains(parts[1]) ? .overlay : .local
+        return .local
     }
 
     static func isVirtual(_ interface: String) -> Bool {

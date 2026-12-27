@@ -99,7 +99,7 @@ extension AgentServer {
         switch connection.ownerCheck?.finish(output) {
         case .waiting: return
         case .sameOwner:
-            guard let invitation = try? store.invite(lifetime: 60) else { return drop(connection) }
+            guard let invitation = try? store.invite(lifetime: 60, isAutomatic: true) else { return drop(connection) }
             let host = HostRecord(key: identity.publicKey, name: name, port: port, addresses: Machine.addresses())
             connection.introduce(PairingLink(host: host, token: invitation.token, expiresAt: invitation.expiresAt), now: now)
             connection.phase = .closing

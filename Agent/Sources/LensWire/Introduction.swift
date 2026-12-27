@@ -10,6 +10,13 @@ public enum Introduction {
     public static let request: [UInt8] = [0, 0] + Array("LENS1".utf8)
     public static let answerLimit = 4096
 
+    /// 100.64.0.0/10 and the IPv6 range of Tailscale, which Headscale uses by default too.
+    public static func isTailnet(_ address: String) -> Bool {
+        if address.utf8.contains(58) { return address.lowercased().hasPrefix("fd7a:115c:a1e0:") }
+        let parts = address.split(separator: ".").compactMap { UInt8($0) }
+        return parts.count == 4 && parts[0] == 100 && (64..<128).contains(parts[1])
+    }
+
     public static func answer(_ link: PairingLink) -> [UInt8] {
         let text = Array(link.text.utf8)
         return [UInt8(text.count >> 8), UInt8(text.count & 0xFF)] + text

@@ -65,3 +65,19 @@ private func device(_ seed: UInt8, _ name: String = "iPhone") -> DeviceRecord {
     for index in 0..<StateStore.maximumDevices { #expect(try store.authorize(device(UInt8(index)))) }
     #expect(try !store.authorize(device(200)))
 }
+
+@Test func aRevokedDeviceReturnsOnlyByInvitationOfAPerson() throws {
+    let store = try temporaryStore()
+    #expect(try store.redeem(store.invite(isAutomatic: true).token, for: device(1)))
+    try store.revoke(device(1).key)
+    #expect(try !store.redeem(store.invite(isAutomatic: true).token, for: device(1)))
+    #expect(try store.devices().isEmpty)
+    // Other devices are not affected.
+    #expect(try store.redeem(store.invite(isAutomatic: true).token, for: device(2)))
+    #expect(try store.redeem(store.invite().token, for: device(1)))
+    #expect(try store.devices().count == 2)
+    // The link a person made also lifts the block.
+    try store.revoke(device(2).key)
+    try store.authorize(device(2))
+    #expect(try store.redeem(store.invite(isAutomatic: true).token, for: device(2)))
+}

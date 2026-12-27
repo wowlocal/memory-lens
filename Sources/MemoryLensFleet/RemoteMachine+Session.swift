@@ -5,7 +5,7 @@ import MemoryLensCore
 /// Keeps one machine connected for as long as it is wanted.
 extension RemoteMachine {
     /// Events the fleet reacts to.
-    enum Event { case welcomed(MachineInfo), roster(Roster) }
+    enum Event { case welcomed(MachineInfo), roster(Roster), refused }
 
     func start(identity: IdentityKey, deviceName: String, onEvent: @escaping @MainActor (RemoteMachine, Event) -> Void) {
         guard worker == nil else { return }
@@ -23,6 +23,7 @@ extension RemoteMachine {
                 } catch {
                     if Task.isCancelled { return }
                     change(to: .offline(error as? LinkError ?? .closed))
+                    if error as? LinkError == .rejected(.notPaired) { onEvent(self, .refused) }
                 }
                 failures += 1
                 // 1, 2, 4 … 30 s, spread out so that many machines do not reconnect in step.

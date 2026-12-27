@@ -13,7 +13,7 @@ enum Service {
         #endif
         let port = options.port ?? Wire.defaultPort
         let address = options.bind.first ?? "127.0.0.1"
-        for _ in 0..<50 where !Sockets.isListening(address: address, port: port) { usleep(100_000) }
+        for _ in 0..<200 where !Sockets.isListening(address: address, port: port) { usleep(100_000) }
         guard Sockets.isListening(address: address, port: port) else {
             throw AgentError("The agent is installed but does not answer on port \(port). \(logHint)")
         }

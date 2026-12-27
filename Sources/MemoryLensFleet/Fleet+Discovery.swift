@@ -11,6 +11,24 @@ extension Fleet {
         return try await pair(link)
     }
 
+    /// The shared list can name a machine that has not met this device yet. On a tailnet the
+    /// device introduces itself, without waiting for another one to let it in.
+    func requestAccess(to machine: RemoteMachine) {
+        guard discoversMachines, unanswered[machine.id, default: .distantPast] < .now else { return }
+        let addresses = machine.host.addresses.filter(Introduction.isTailnet)
+        guard !addresses.isEmpty else { return }
+        unanswered[machine.id] = .now + 600
+        Task {
+            for address in addresses {
+                guard let link = try? await AgentLink.introduce(to: address, port: machine.host.port) else { continue }
+                // The address may have moved to another machine of the account.
+                guard link.host.key == machine.host.key, isActive, self.machine(machine.id) != nil else { return }
+                guard (try? await pair(link)) != nil else { return }
+                return reconnect(machine)
+            }
+        }
+    }
+
     #if os(macOS)
     /// Asks Tailscale for the devices of this account and tries those not in the list yet. An
     /// address without an agent is left alone for a while, so a large tailnet stays quiet.
