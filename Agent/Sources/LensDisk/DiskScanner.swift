@@ -13,6 +13,8 @@ public final class DiskScanner: @unchecked Sendable {
 
     private let root: String
     private let devices: Set<UInt64>
+    /// Absolute paths of folders to pass over, as bytes.
+    private let skipped: Set<[UInt8]>
     private var mutex = pthread_mutex_t()
     private var wake = pthread_cond_t()
     // Guarded by `mutex`.
@@ -40,6 +42,9 @@ public final class DiskScanner: @unchecked Sendable {
         }
         #endif
         devices = allowed
+        // Asking for a private folder by name means it may be read.
+        let root = root
+        skipped = Set(ProtectedFolders.list().filter { !(root + "/").hasPrefix($0 + "/") }.map { Array($0.utf8) })
         tree = DiskTree(root: root, scannedAt: Clock.now(), unreadable: 0,
                         folders: [.init(parent: -1, nameStart: 0, nameLength: 0, allocated: 0, files: 0)], names: [])
         pthread_mutex_init(&mutex, nil)
@@ -72,24 +77,7 @@ public final class DiskScanner: @unchecked Sendable {
 
     /// Blocks until the walk ends. Nil when it was cancelled.
     public func run(threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
-        var workers: [pthread_t] = []
-        for _ in 0..<threads {
-            #if canImport(Darwin)
-            var thread: pthread_t?
-            #else
-            var thread = pthread_t(bitPattern: 0)
-            #endif
-            let context = Unmanaged.passRetained(self).toOpaque()
-            let status = pthread_create(&thread, nil, { context in
-                #if canImport(Darwin)
-                Unmanaged<DiskScanner>.fromOpaque(context).takeRetainedValue().work()
-                #else
-                Unmanaged<DiskScanner>.fromOpaque(context!).takeRetainedValue().work()
-                #endif
-                return nil
-            }, context)
-            if status == 0, let thread { workers.append(thread) } else { Unmanaged<DiskScanner>.fromOpaque(context).release() }
-        }
+        let workers = (0..<threads).compactMap { _ in Threads.start { self.work() } }
         if workers.isEmpty { work() }
         for worker in workers { pthread_join(worker, nil) }
         return locked {
@@ -125,8 +113,17 @@ public final class DiskScanner: @unchecked Sendable {
             // The data volume is reached through firmlinks already.
             if path.dropLast().elementsEqual("/System/Volumes".utf8.map { CChar(bitPattern: $0) }) { found = [] }
             #endif
+            if !skipped.isEmpty, !found.isEmpty { skipPrivate(&found, in: path) }
             finish(folder, isReadable: isReadable, allocated: allocated, files: files, found: found, linked: linked)
         }
+    }
+
+    private func skipPrivate(_ found: inout [(name: [UInt8], entry: DiskEntry)], in path: [CChar]) {
+        let base = path.dropLast().map { UInt8(bitPattern: $0) } + (path.count > 2 ? [47] : [])
+        guard skipped.contains(where: { $0.starts(with: base) }) else { return }
+        let count = found.count
+        found.removeAll { skipped.contains(base + $0.name) }
+        if found.count < count { locked { tree.isPartial = true } }
     }
 
     /// Takes a folder to read and writes its path. Nil when there is nothing left to do.

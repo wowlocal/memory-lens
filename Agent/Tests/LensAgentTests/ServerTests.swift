@@ -230,6 +230,19 @@ extension Client {
         guard case .unchanged? = try third.next() else { Issue.record("sent again"); return }
     }
 
+    @Test func answersHistoryAndDetailTopics() throws {
+        let agent = try RunningAgent()
+        defer { agent.stop() }
+        let client = try Client.paired(with: agent)
+        try client.send(.history(request: 4, isLong: true, after: 0))
+        let history = try client.first { if case let .history(4, history) = $0 { history } else { nil } }
+        #expect(history?.minutesPerPoint == 15)
+        try client.send(.subscribe(Subscription([.cores: 500, .graphics: 500])))
+        let cores = try client.first { if case let .cores(loads) = $0 { loads } else { nil } }
+        #expect((cores?.count ?? 0) > 0)
+        #expect(try client.first { if case .graphics = $0 { true } else { nil } } == true)
+    }
+
     @Test func onlyTheTailnetIsIntroduced() throws {
         let agent = try RunningAgent()
         defer { agent.stop() }

@@ -13,9 +13,33 @@ public final class HostSampler {
     let ticksPerSecond = UInt64(max(1, sysconf(Int32(_SC_CLK_TCK))))
     private lazy var compressedSwaps = directory("/sys/block").filter { $0.hasPrefix("zram") }
     private lazy var hasZFS = files.read("/proc/spl/kstat/zfs/arcstats") != nil
+    var sleeps: [String: (time: UInt64, asleep: UInt64)] = [:]
     lazy var cards = Self.findCards(files)
 
+    var baselines = AverageBaselines()
+    var graphicsTimes: [Int32: UInt64] = [:]
+
+    func cpuTicks() -> [ProcText.CPUTicks] { files.read("/proc/stat").map { ProcText.cpu($0) } ?? [] }
+    func readGraphicsTimes() -> [Int32: UInt64] { [:] }
+
+    /// CPU time in nanoseconds and the path or name of every process.
+    func processTimes() -> (times: [Int32: UInt64], identities: [Int32: String]) {
+        var times: [Int32: UInt64] = [:], names: [Int32: String] = [:]
+        for entry in directory("/proc") {
+            guard let pid = Int32(entry), let stat = files.read("/proc/\(entry)/stat").flatMap({ ProcText.stat($0) }) else { continue }
+            times[pid] = stat.cpu * 1_000_000_000 / ticksPerSecond
+            names[pid] = identities[pid].flatMap { $0.started == stat.started ? $0.identity : nil } ?? stat.name
+        }
+        return (times, names)
+    }
+
+    /// Percent by core, from the last system sample.
+    public private(set) var cores: [UInt8] = []
+
     public init() {}
+
+    /// Linux drivers tell this only through the files of each process, which is too slow to poll.
+    public func graphicsLoads() -> [Int32: UInt64] { [:] }
 
     // MARK: System
 
@@ -46,6 +70,7 @@ public final class HostSampler {
         let now = Clock.monotonic()
         let rates = files.read("/proc/stat").flatMap { cpu.update(ProcText.cpu($0), now: now) }
         let paging = pagingCounters()
+        if let rates { cores = rates.cores }
         let disk = Volume.root()
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: anonymous, compressed: zipped, wired: wired,

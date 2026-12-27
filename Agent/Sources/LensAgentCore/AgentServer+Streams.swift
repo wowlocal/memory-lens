@@ -67,10 +67,7 @@ extension AgentServer {
     private func send(_ topic: Topic, to connection: Connection, now: UInt64) -> Bool {
         switch topic {
         case .system:
-            if systemCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {
-                systemCache = sampler.system().map { (now, $0) }
-            }
-            guard let sample = systemCache?.sample else { return true }
+            guard let sample = freshSystemSample(now: now) else { return true }
             // In detail every sample is a point of a chart. An overview hears only of changes.
             let isCoarse = connection.subscription.isCoarse
             let interval = UInt64(connection.subscription[.system] ?? 0)
@@ -79,6 +76,16 @@ extension AgentServer {
                 connection.send(.system(frame), now: now)
             }
             return sample.cpu != nil
+        case .cores:
+            _ = freshSystemSample(now: now)
+            guard !sampler.cores.isEmpty else { return false }
+            connection.send(.cores(sampler.cores), now: now)
+            return true
+        case .graphics:
+            let hadBaseline = graphicsCache.map { now - $0.time < CPUBaseline.lifetime } ?? false
+            if graphicsCache.map({ now - $0.time > Self.sampleLifetime }) ?? true { graphicsCache = (now, sampler.graphicsLoads()) }
+            connection.send(.graphics(graphicsCache?.loads ?? [:]), now: now)
+            return hadBaseline
         case .processes:
             let hadBaseline = processCache.map { now - $0.time < CPUBaseline.lifetime } ?? false
             let isFresh = processCache.map { now - $0.time <= Self.sampleLifetime && ($0.isComplete || !connection.needsEverything) } ?? false
@@ -90,6 +97,11 @@ extension AgentServer {
             if let frame = connection.processes.encode(cache.list) { connection.send(.processes(frame), now: now) }
             return hadBaseline
         }
+    }
+
+    private func freshSystemSample(now: UInt64) -> SystemSample? {
+        if systemCache.map({ now - $0.time > Self.sampleLifetime }) ?? true { systemCache = sampler.system().map { (now, $0) } }
+        return systemCache?.sample
     }
 
     // MARK: Helpers

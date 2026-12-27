@@ -25,7 +25,7 @@ enum Spawn {
         }
         if output != nil || quiet { posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) }
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) } + [nil]
-        let inherited = output == nil ? ["HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] : ["HOME"]
+        let inherited = output == nil ? ["HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] : ["HOME", "CACHE_DIRECTORY", "XDG_CACHE_HOME"]
         // The Tailscale app on macOS is also its command line, and has to be told which to be.
         let variables = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TAILSCALE_BE_CLI=1"]
             + inherited.compactMap { name in getenv(name).map { "\(name)=\(String(cString: $0))" } }
@@ -49,11 +49,11 @@ enum Spawn {
 
 /// A helper program whose output the poll loop collects without ever waiting for it.
 final class Helper {
-    static let timeout: UInt64 = 10_000
     static let maximumOutput = 4 * 1024 * 1024
 
     let path: String
     let arguments: [String]
+    let timeout: UInt64
     private(set) var descriptor: Int32 = -1
     private(set) var lastStart: UInt64?
     /// Running this often keeps the helper at one percent of a core.
@@ -61,7 +61,8 @@ final class Helper {
     private var pid: pid_t = 0
     private var output: [UInt8] = []
 
-    init(path: String, arguments: [String]) {
+    init(path: String, arguments: [String], timeout: UInt64 = 10_000) {
+        self.timeout = timeout
         self.path = path
         self.arguments = arguments
     }
@@ -69,7 +70,7 @@ final class Helper {
     deinit { stop() }
 
     var isRunning: Bool { descriptor >= 0 }
-    var deadline: UInt64? { isRunning ? (lastStart ?? 0) + Self.timeout : nil }
+    var deadline: UInt64? { isRunning ? (lastStart ?? 0) + timeout : nil }
 
     func start(now: UInt64) {
         guard !isRunning else { return }
@@ -108,6 +109,24 @@ final class Helper {
         }
         stop()
         return nil
+    }
+
+    /// Takes what has arrived so far, for a program that answers piece by piece.
+    func drain() -> (bytes: [UInt8], isOver: Bool) {
+        var bytes: [UInt8] = [], chunk = [UInt8](repeating: 0, count: 32 * 1024)
+        while true {
+            let count = read(descriptor, &chunk, chunk.count)
+            if count > 0 {
+                bytes.append(contentsOf: chunk[..<count])
+            } else if count < 0, errno == EINTR {
+                continue
+            } else if count < 0, errno == EAGAIN {
+                return (bytes, false)
+            } else {
+                stop()
+                return (bytes, true)
+            }
+        }
     }
 
     /// Also reaps the program. It has closed its output or run out of time, so it may be killed.

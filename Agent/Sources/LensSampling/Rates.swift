@@ -5,8 +5,11 @@ struct CPURates {
     /// Older baselines would average over a period nobody asked about.
     static let maximumAge: UInt64 = 60_000
 
+    private let maximumAge: UInt64
     private var previous: [ProcText.CPUTicks] = []
     private var time: UInt64 = 0
+
+    init(maximumAge: UInt64 = Self.maximumAge) { self.maximumAge = maximumAge }
 
     /// `ticks` holds all cores first, then each core. Nil until a recent baseline exists.
     mutating func update(_ ticks: [ProcText.CPUTicks], now: UInt64) -> (total: UInt64, cores: [UInt8])? {
@@ -14,7 +17,7 @@ struct CPURates {
             previous = ticks
             time = now
         }
-        guard !ticks.isEmpty, previous.count == ticks.count, now > time, now - time <= Self.maximumAge else { return nil }
+        guard !ticks.isEmpty, previous.count == ticks.count, now > time, now - time <= maximumAge else { return nil }
         let shares = zip(previous, ticks).map { old, new -> Double in
             guard new.total > old.total, new.busy >= old.busy else { return 0 }
             return min(1, Double(new.busy - old.busy) / Double(new.total - old.total))
@@ -23,10 +26,13 @@ struct CPURates {
     }
 }
 
-/// CPU use per process, in tenths of a percent of one core.
+/// CPU use per process, in tenths of a percent of one core. Works for GPU time as well.
 struct ProcessCPURates {
+    private let maximumAge: UInt64
     private var previous: [Int32: UInt64] = [:]
     private var time: UInt64 = 0
+
+    init(maximumAge: UInt64 = CPURates.maximumAge) { self.maximumAge = maximumAge }
 
     /// `nanoseconds` is the CPU time each process has used since it started.
     mutating func update(_ nanoseconds: [Int32: UInt64], now: UInt64) -> [Int32: UInt64] {
@@ -34,7 +40,7 @@ struct ProcessCPURates {
             previous = nanoseconds
             time = now
         }
-        guard now > time, now - time <= CPURates.maximumAge else { return [:] }
+        guard now > time, now - time <= maximumAge else { return [:] }
         let elapsed = Double(now - time) * 1_000_000
         var rates: [Int32: UInt64] = [:]
         rates.reserveCapacity(nanoseconds.count)

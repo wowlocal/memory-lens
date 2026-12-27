@@ -25,7 +25,7 @@ enum Sockets {
         set(descriptor, SOL_SOCKET, SO_REUSEADDR, 1)
         if info.ai_family == AF_INET6 { set(descriptor, Int32(IPPROTO_IPV6), IPV6_V6ONLY, address == "::" ? 0 : 1) }
         prepare(descriptor)
-        guard bind(descriptor, info.ai_addr, info.ai_addrlen) == 0, systemListen(descriptor, 16) == 0 else {
+        guard bind(descriptor, info.ai_addr, info.ai_addrlen) == 0, systemListen(descriptor, 128) == 0 else {
             let error = AgentError.system("Cannot listen on \(address) port \(port)")
             close(descriptor)
             throw error

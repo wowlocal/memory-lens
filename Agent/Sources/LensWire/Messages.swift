@@ -5,7 +5,9 @@
 /// calls it may make. Changing the meaning of an existing field needs a new `prologue`.
 public enum Wire {
     public static let prologue = Array("memory-lens/2".utf8)
-    public static let revision: UInt64 = 2
+    public static let revision: UInt64 = 3
+    /// Agents before this one know neither the disk calls nor the core and graphics topics.
+    public static let diskRevision: UInt64 = 3
     public static let defaultPort: UInt16 = 7717
     /// Handshake messages without a payload: `e`, an encrypted static key and tags. On the wire a
     /// two-byte length comes first.
@@ -98,6 +100,10 @@ public enum Topic: UInt8, CaseIterable, Sendable {
     /// Memory, swap, CPU, GPU and root volume totals.
     case system = 1
     case processes = 2
+    /// GPU use per process, for those that use one.
+    case graphics = 3
+    /// Load of each processor core.
+    case cores = 4
 }
 
 public struct Subscription: Equatable, Sendable {
@@ -127,6 +133,11 @@ public enum ClientMessage: Equatable, Sendable {
     case revoke(request: UInt64, key: [UInt8])
     case putHost(request: UInt64, HostRecord)
     case removeHost(request: UInt64, key: [UInt8])
+    /// What a folder holds. An empty path asks for the volumes. Scanning goes on until it is done
+    /// or another folder is asked for.
+    case disk(request: UInt64, path: String, limit: UInt32, refresh: Bool)
+    /// A day by minutes, or a month by quarters of an hour; only points after the given minute.
+    case history(request: UInt64, isLong: Bool, after: UInt32)
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -169,6 +180,17 @@ public enum ClientMessage: Equatable, Sendable {
             writer.byte(8)
             writer.varint(request)
             writer.raw(key)
+        case let .disk(request, path, limit, refresh):
+            writer.byte(9)
+            writer.varint(request)
+            writer.string(path)
+            writer.varint(UInt64(limit))
+            writer.byte(refresh ? 1 : 0)
+        case let .history(request, isLong, after):
+            writer.byte(10)
+            writer.varint(request)
+            writer.byte(isLong ? 1 : 0)
+            writer.varint(UInt64(after))
         case let .unknown(type):
             writer.byte(type)
         }
@@ -200,6 +222,8 @@ public enum ClientMessage: Equatable, Sendable {
         case 6: self = .revoke(request: try reader.varint(), key: try reader.raw(IdentityKey.length))
         case 7: self = .putHost(request: try reader.varint(), try HostRecord(from: &reader))
         case 8: self = .removeHost(request: try reader.varint(), key: try reader.raw(IdentityKey.length))
+        case 9: self = .disk(request: try reader.varint(), path: try reader.string(), limit: try reader.integer(), refresh: try reader.byte() != 0)
+        case 10: self = .history(request: try reader.varint(), isLong: try reader.byte() != 0, after: try reader.integer())
         default: self = .unknown(type)
         }
     }
@@ -225,6 +249,12 @@ public enum AgentMessage: Sendable {
     case result(request: UInt64, succeeded: Bool, payload: [UInt8])
     /// Instead of the welcome and the roster: they are what the client already has.
     case unchanged
+    /// Thousandths of one GPU by process.
+    case graphics([Int32: UInt64])
+    /// Percent by core.
+    case cores([UInt8])
+    case disk(request: UInt64, DiskReply)
+    case history(request: UInt64, History)
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -259,6 +289,26 @@ public enum AgentMessage: Sendable {
             writer.byte(succeeded ? 1 : 0)
             writer.data(payload)
         case .unchanged: writer.byte(8)
+        case let .graphics(loads):
+            writer.byte(9)
+            writer.varint(loads.count)
+            var last: Int64 = 0
+            for (pid, load) in loads.sorted(by: { $0.key < $1.key }) {
+                writer.varint(UInt64(Int64(pid) - last))
+                writer.varint(load)
+                last = Int64(pid)
+            }
+        case let .cores(loads):
+            writer.byte(10)
+            writer.data(loads)
+        case let .disk(request, reply):
+            writer.byte(11)
+            writer.varint(request)
+            reply.write(to: &writer)
+        case let .history(request, history):
+            writer.byte(12)
+            writer.varint(request)
+            history.write(to: &writer)
         case let .unknown(type):
             writer.byte(type)
         }
@@ -282,6 +332,18 @@ public enum AgentMessage: Sendable {
             self = .details(request: request, try reader.byte() == 0 ? nil : try ProcessDetails(from: &reader))
         case 7: self = .result(request: try reader.varint(), succeeded: try reader.byte() == 1, payload: try reader.data())
         case 8: self = .unchanged
+        case 9:
+            var loads: [Int32: UInt64] = [:], last: Int64 = 0
+            for _ in 0..<(try reader.count(minimumSize: 2)) {
+                let step: UInt32 = try reader.integer()
+                last += Int64(step)
+                guard let pid = Int32(exactly: last) else { throw WireError.malformed }
+                loads[pid] = min(try reader.varint(), 1_000_000)
+            }
+            self = .graphics(loads)
+        case 10: self = .cores(try reader.data(limit: 4096))
+        case 11: self = .disk(request: try reader.varint(), try DiskReply(from: &reader))
+        case 12: self = .history(request: try reader.varint(), try History(from: &reader))
         default: self = .unknown(type)
         }
     }

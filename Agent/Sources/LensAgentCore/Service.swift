@@ -28,6 +28,7 @@ enum Service {
         if let name = options.name { arguments += ["--name", name] }
         if let state = options.state { arguments += ["--state", state] }
         if !options.trustsTailnet { arguments.append("--no-tailnet") }
+        if !options.keepsHistory { arguments.append("--no-history") }
         return arguments
     }
 
@@ -42,7 +43,7 @@ enum Service {
         try Files.replace(path, with: bytes, mode: 0o755, owner: owner)
     }
 
-    private static func programPath() throws -> String? {
+    static func programPath() throws -> String? {
         #if canImport(Darwin)
         return KernelProcesses.executablePath(for: getpid())
         #else

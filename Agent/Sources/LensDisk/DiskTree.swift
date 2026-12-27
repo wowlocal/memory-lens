@@ -15,6 +15,8 @@ public struct DiskTree: Sendable {
     public internal(set) var scannedAt: UInt64
     /// Folders that could not be read, usually for lack of permission.
     public internal(set) var unreadable: Int
+    /// Private folders were passed over.
+    public internal(set) var isPartial = false
     /// Parents come before their children.
     var folders: [Folder]
     var names: [UInt8]

@@ -28,6 +28,7 @@ public enum AgentCommand {
       --state DIR       Folder for keys and lists
       --no-tailnet      Do not let in devices of the same Tailscale or Headscale account
                         without a pairing link
+      --no-history      Do not record CPU, GPU and memory use once a minute
     """
 
     struct Options {
@@ -39,6 +40,7 @@ public enum AgentCommand {
         var addresses: [String] = []
         var state: String?
         var trustsTailnet = true
+        var keepsHistory = true
 
         init(_ arguments: [String]) throws {
             var rest = arguments[...]
@@ -61,6 +63,7 @@ public enum AgentCommand {
                     addresses.append(address)
                 case "--state": state = try value(argument)
                 case "--no-tailnet": trustsTailnet = false
+                case "--no-history": keepsHistory = false
                 case "--help", "-h": command = "help"
                 case "--version": command = "version"
                 default:
@@ -74,6 +77,7 @@ public enum AgentCommand {
     public static func main() -> Never {
         // The disk command has options of its own.
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk-worker" { DiskWorker.run(Array(CommandLine.arguments.dropFirst(2))) }
         do {
             let options = try Options(Array(CommandLine.arguments.dropFirst()))
             switch options.command {

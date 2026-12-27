@@ -1,0 +1,84 @@
+import LensSampling
+import LensWire
+
+/// Mounted disks worth looking into.
+public enum DiskVolumes {
+    public static func list() -> [DiskReply.Volume] {
+        #if canImport(Darwin)
+        var table: UnsafeMutablePointer<statfs>?
+        let count = getmntinfo(&table, MNT_NOWAIT)
+        guard count > 0, let table else { return [] }
+        return (0..<Int(count)).compactMap { index in
+            var info = table[index]
+            // Network disks are slow to scan and belong to the machine that serves them.
+            guard info.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
+            let path = withUnsafeBytes(of: &info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            guard path == "/" || (path.hasPrefix("/Volumes/") && info.f_flags & UInt32(MNT_DONTBROWSE) == 0) else { return nil }
+            let unit = UInt64(info.f_bsize)
+            return DiskReply.Volume(path: path, name: path == "/" ? "" : String(path.dropFirst(9)), total: info.f_blocks * unit, free: info.f_bavail * unit)
+        }
+        #else
+        guard let bytes = readWhole("/proc/self/mounts") else { return [] }
+        var seen = Set<Substring>(), volumes: [DiskReply.Volume] = []
+        for line in String(decoding: bytes, as: UTF8.self).split(separator: "\n") {
+            let fields = line.split(separator: " ")
+            guard fields.count > 2, fields[0].hasPrefix("/dev/") || fields[2] == "zfs" || fields[2] == "overlay" && fields[1] == "/",
+                  !fields[0].hasPrefix("/dev/loop"), fields[2] != "squashfs" else { continue }
+            // One device can be mounted in several places; the first is the main one.
+            guard seen.insert(fields[0]).inserted else { continue }
+            let path = unescape(fields[1])
+            var info = statvfs()
+            guard statvfs(path, &info) == 0, info.f_blocks > 0 else { continue }
+            let unit = UInt64(info.f_frsize)
+            volumes.append(DiskReply.Volume(path: path, name: path == "/" ? "" : path, total: UInt64(info.f_blocks) * unit, free: UInt64(info.f_bavail) * unit))
+        }
+        return volumes
+        #endif
+    }
+
+    #if !canImport(Darwin)
+    private static func readWhole(_ path: String) -> [UInt8]? {
+        guard let file = fopen(path, "r") else { return nil }
+        defer { fclose(file) }
+        var bytes: [UInt8] = [], chunk = [UInt8](repeating: 0, count: 16_384)
+        while case let count = fread(&chunk, 1, chunk.count, file), count > 0 { bytes += chunk[..<count] }
+        return bytes
+    }
+
+    /// Spaces and a few others are written as octal codes, such as `\040`.
+    private static func unescape(_ text: Substring) -> String {
+        let bytes = Array(text.utf8)
+        var result: [UInt8] = [], index = 0
+        while index < bytes.count {
+            if bytes[index] == 92, index + 3 < bytes.count, let code = UInt8(String(decoding: bytes[index + 1...index + 3], as: UTF8.self), radix: 8) {
+                result.append(code)
+                index += 4
+            } else {
+                result.append(bytes[index])
+                index += 1
+            }
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
+    #endif
+}
+
+/// macOS asks the person at the Mac before a program may read certain folders. A scan started
+/// from another device must not make such questions pop up there, so without Full Disk Access
+/// these folders are passed over and the result says so.
+enum ProtectedFolders {
+    static func list() -> Set<String> {
+        #if canImport(Darwin)
+        guard let home = getenv("HOME").map({ String(cString: $0) }) else { return [] }
+        let descriptor = open(home + "/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY | O_CLOEXEC)
+        if descriptor >= 0 {
+            close(descriptor)
+            return []
+        }
+        return Set(["Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Library/Containers", "Library/Group Containers",
+                    "Library/Mobile Documents", "Library/CloudStorage"].map { "\(home)/\($0)" })
+        #else
+        return []
+        #endif
+    }
+}

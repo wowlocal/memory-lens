@@ -8,14 +8,38 @@ public final class HostSampler {
 
     private var cpu = CPURates()
     private var processCPU = ProcessCPURates()
+    private var processGPU = ProcessCPURates()
     private let reader = KernelProcessReader()
 
+    var baselines = AverageBaselines()
+    var graphicsTimes: [Int32: UInt64] = [:]
+
+    func cpuTicks() -> [ProcText.CPUTicks] { DarwinCounters.cpu() }
+    func readGraphicsTimes() -> [Int32: UInt64] { DarwinGraphics.processTimes() }
+
+    /// CPU time in nanoseconds and the path or name of every process within reach.
+    func processTimes() -> (times: [Int32: UInt64], identities: [Int32: String]) {
+        reader.read(everything: false).reduce(into: ([:], [:])) { result, record in
+            result.0[record.pid] = record.cpuNanoseconds
+            result.1[record.pid] = record.path ?? record.name
+        }
+    }
+
+    /// Percent by core, from the last system sample.
+    public private(set) var cores: [UInt8] = []
+
     public init() {}
+
+    /// Thousandths of the GPU by process. Empty until two samples exist.
+    public func graphicsLoads() -> [Int32: UInt64] {
+        processGPU.update(DarwinGraphics.processTimes(), now: Clock.monotonic()).filter { $0.value > 0 }
+    }
 
     public func system() -> SystemSample? {
         guard let memory = DarwinCounters.memory() else { return nil }
         let now = Clock.monotonic()
         let rates = cpu.update(DarwinCounters.cpu(), now: now)
+        if let rates { cores = rates.cores }
         let disk = Volume.root()
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed,

@@ -6,6 +6,8 @@ extension HostSampler {
         let name: String
         let path: String
         let busyFile: String?
+        /// Intel: milliseconds the GPU has been asleep.
+        var sleepFile: String?
     }
 
     /// Cards whose driver publishes load or memory in `/sys`: AMD and some embedded GPUs.
@@ -16,6 +18,10 @@ extension HostSampler {
         }.sorted().compactMap { card in
             let path = "/sys/class/drm/\(card)/device"
             let busy = ["gpu_busy_percent", "load"].map { "\(path)/\($0)" }.first { files.number($0) != nil }
+            let sleep = "/sys/class/drm/\(card)/gt/gt0/rc6_residency_ms"
+            if busy == nil, files.number(sleep) != nil {
+                return Card(name: "Intel GPU", path: path, busyFile: nil, sleepFile: sleep)
+            }
             guard busy != nil || files.number("\(path)/mem_info_vram_total") != nil else { return nil }
             let vendor = files.text("\(path)/vendor")
             let name = files.text("\(path)/product_name") ?? (vendor == "0x1002" ? "AMD GPU" : "GPU")
@@ -23,9 +29,19 @@ extension HostSampler {
         }
     }
 
+    /// Percent of the time since the last sample the GPU was not asleep.
+    private func awakeShare(_ file: String) -> UInt64? {
+        guard let asleep = files.number(file) else { return nil }
+        let now = Clock.monotonic()
+        defer { sleeps[file] = (now, asleep) }
+        guard let last = sleeps[file], now > last.time, now - last.time <= CPURates.maximumAge, asleep >= last.asleep else { return nil }
+        let elapsed = now - last.time
+        return 100 - min(100, (asleep - last.asleep) * 100 / elapsed)
+    }
+
     func graphics() -> [GPUSample] {
         cards.map { card in
-            let load = card.busyFile.flatMap { files.number($0) }
+            let load = card.busyFile.flatMap { files.number($0) } ?? card.sleepFile.flatMap(awakeShare)
             return GPUSample(
                 name: card.name,
                 // The Tegra driver reports tenths of a percent.

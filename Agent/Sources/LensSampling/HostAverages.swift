@@ -1,0 +1,65 @@
+import LensWire
+
+/// What a machine did since the last look.
+public struct HostAverages: Sendable {
+    public var cpu: UInt16?
+    public var gpu: UInt16?
+    public var memory: UInt16
+    public var swap: UInt32
+    public var topCPU: [HistoryPoint.Share]
+    public var topGPU: [HistoryPoint.Share]
+}
+
+/// Baselines of the history, separate from those of the live readings: the two have different
+/// intervals and must not shorten each other's.
+struct AverageBaselines {
+    /// After a longer gap the machine slept, and an average over it would mean nothing.
+    static let maximumAge: UInt64 = 150_000
+
+    var cpu = CPURates(maximumAge: maximumAge)
+    var processes = ProcessCPURates(maximumAge: maximumAge)
+    var graphics = ProcessCPURates(maximumAge: maximumAge)
+}
+
+enum ProgramNames {
+    /// The app a process belongs to, or the program itself.
+    static func program(_ identity: String) -> String {
+        guard identity.utf8.first == 47 else { return identity }
+        for part in identity.split(separator: "/") where part.hasSuffix(".app") { return String(part.dropLast(4)) }
+        return identity.utf8.lastIndex(of: 47).map { String(identity[identity.index(after: $0)...]) } ?? identity
+    }
+
+    static func top(_ loads: [Int32: UInt64], _ identities: [Int32: String]) -> [HistoryPoint.Share] {
+        var sums: [String: UInt64] = [:]
+        for (pid, load) in loads where load > 0 {
+            if let identity = identities[pid] { sums[program(identity), default: 0] += load }
+        }
+        // Below one percent of a core nobody will ask who it was.
+        return sums.filter { $0.value >= 10 }.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(History.topCount)
+            .map { HistoryPoint.Share(name: $0.key.singleLine(limit: 80), load: UInt32(clamping: $0.value)) }
+    }
+}
+
+extension HostSampler {
+    /// Averages since the previous call. Nil without one in the last minutes.
+    public func averages() -> HostAverages? {
+        let now = Clock.monotonic()
+        guard let sample = system() else { return nil }
+        let cpu = baselines.cpu.update(cpuTicks(), now: now)
+        let (times, identities) = processTimes()
+        let loads = baselines.processes.update(times, now: now)
+        let hadGraphics = !graphicsTimes.isEmpty
+        graphicsTimes = readGraphicsTimes()
+        let graphics = baselines.graphics.update(graphicsTimes, now: now)
+        guard let cpu else { return nil }
+        // Where the driver counts GPU time, its sum is a true average. Elsewhere take the reading.
+        let gpu: UInt16? = hadGraphics && !graphicsTimes.isEmpty
+            ? UInt16(clamping: min(1000, graphics.values.reduce(0, +)))
+            : sample.gpus.compactMap(\.utilization).max().map { UInt16(clamping: min(100, $0) * 10) }
+        let used = sample.total - min(sample.total, sample.free + sample.files)
+        return HostAverages(
+            cpu: UInt16(clamping: cpu.total), gpu: gpu, memory: sample.total > 0 ? UInt16(clamping: used * 1000 / sample.total) : 0,
+            swap: UInt32(clamping: (sample.swapUsed ?? 0) >> 20), topCPU: ProgramNames.top(loads, identities),
+            topGPU: ProgramNames.top(graphics, identities))
+    }
+}

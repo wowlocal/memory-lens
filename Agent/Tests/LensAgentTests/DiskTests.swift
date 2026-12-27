@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LensDisk
+@testable import LensWire
 
 private func makeFolder() throws -> URL {
     let url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "disk-\(UUID().uuidString)")
@@ -84,4 +85,25 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     let object = try #require(parsed as? [String: Any])
     #expect(((object["items"] as? [[String: Any]])?.first?["name"] as? String) == item.name)
     #expect(!DiskCommand.text(report).contains("\u{1B}"))
+}
+
+@Test func workerRepliesSurviveAnyPieces() throws {
+    let folder = DiskReply.Folder(path: "/a", scannedAt: 5, allocated: 1 << 40, files: 9, unreadable: 1, isPartial: true,
+                                  items: [.init(name: "б", isFolder: true, allocated: 8192, files: 3), .init(name: "f", isFolder: false, allocated: 4096, files: 0)],
+                                  omitted: 2, omittedBytes: 77)
+    let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .folder(folder),
+                                .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x"), .failed]
+    var bytes: [UInt8] = []
+    for reply in replies {
+        var writer = WireWriter()
+        reply.write(to: &writer)
+        bytes += [0, 0, UInt8(writer.bytes.count >> 8), UInt8(writer.bytes.count & 255)] + writer.bytes
+    }
+    var buffer: [UInt8] = [], received: [DiskReply] = []
+    for byte in bytes {
+        buffer.append(byte)
+        received += try DiskWorker.replies(from: &buffer)
+    }
+    #expect(received == replies && buffer.isEmpty)
+    #expect(DiskVolumes.list().contains { $0.path == "/" && $0.total > $0.free })
 }

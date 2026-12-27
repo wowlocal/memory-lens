@@ -10,14 +10,15 @@ public enum DiskCommand {
       -n, --limit N     Items per folder (default 20)
       -d, --depth N     Levels to show (default 1, at most 5)
       -r, --refresh     Scan again
+      --threads N       Threads to scan with (default \(DiskScanner.defaultThreads) here)
       --max-age MIN     Scan again if the last scan is older (default 1440)
       --json            One JSON object: path, bytes, files, scannedAt, ageSeconds, unreadableFolders,
-                        omitted, omittedBytes, items [{name, type, bytes, files, items}]
+                        isPartial, omitted, omittedBytes, items [{name, type, bytes, files, items}]
     """
 
     public static func run(_ arguments: [String]) -> Int32 {
         var path = getenv("HOME").map { String(cString: $0) } ?? "/"
-        var limit = 20, depth = 1, maximumAge: UInt64 = 1440, isJSON = false, refresh = false
+        var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false
         var rest = arguments[...]
         func fail(_ text: String) -> Int32 {
             fputs("disk: \(text)\n", stderr)
@@ -30,11 +31,12 @@ public enum DiskCommand {
             case "-h", "--help":
                 print(usage)
                 return 0
-            case "-n", "--limit", "-d", "--depth", "--max-age":
+            case "-n", "--limit", "-d", "--depth", "--max-age", "--threads":
                 guard let value = rest.popFirst().flatMap({ Int($0) }), value >= 0 else { return fail("\(argument) needs a number") }
                 switch argument {
                 case "-n", "--limit": limit = max(1, value)
                 case "-d", "--depth": depth = min(5, max(1, value))
+                case "--threads": threads = min(32, max(1, value))
                 default: maximumAge = UInt64(value)
                 }
             default:
@@ -53,13 +55,15 @@ public enum DiskCommand {
             return 0
         }
         guard let scanner = DiskScanner(path) else { return fail("not a readable folder: \(path)") }
-        guard let tree = scanner.run(), let report = DiskReport(tree, path: path, limit: limit, depth: depth) else { return fail("scan failed") }
+        guard let tree = scanner.run(threads: threads), let report = DiskReport(tree, path: path, limit: limit, depth: depth) else { return fail("scan failed") }
         cache?.save(tree)
         print(isJSON ? json(report) : text(report))
         return 0
     }
 
     // MARK: Output
+
+    static let partialNote = "Private folders (Desktop, Documents, Downloads, app containers and media) were passed over. Give the terminal Full Disk Access, or name such a folder."
 
     static func size(_ bytes: UInt64) -> String {
         for (scale, unit) in [(1 << 40, "TiB"), (1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")] as [(UInt64, String)] where bytes >= scale {
@@ -84,6 +88,7 @@ public enum DiskCommand {
         add(report.items, 0)
         if report.omittedBytes > 0 { lines.append("\(pad(size(report.omittedBytes), 11))          everything else") }
         if report.unreadable > 0 { lines.append("\(report.unreadable) folders could not be read") }
+        if report.isPartial { lines.append(partialNote) }
         return lines.joined(separator: "\n")
     }
 
@@ -116,6 +121,6 @@ public enum DiskCommand {
             }.joined(separator: ",") + "]"
         }
         let age = Clock.now() - min(Clock.now(), report.scannedAt)
-        return "{\"path\":\(quote(report.path)),\"bytes\":\(report.allocated),\"files\":\(report.files),\"scannedAt\":\(report.scannedAt),\"ageSeconds\":\(age),\"unreadableFolders\":\(report.unreadable),\"omitted\":\(report.omitted),\"omittedBytes\":\(report.omittedBytes),\"items\":\(list(report.items))}"
+        return "{\"path\":\(quote(report.path)),\"bytes\":\(report.allocated),\"files\":\(report.files),\"scannedAt\":\(report.scannedAt),\"ageSeconds\":\(age),\"unreadableFolders\":\(report.unreadable),\"isPartial\":\(report.isPartial),\"omitted\":\(report.omitted),\"omittedBytes\":\(report.omittedBytes),\"items\":\(list(report.items))}"
     }
 }

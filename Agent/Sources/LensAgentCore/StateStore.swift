@@ -51,6 +51,8 @@ public final class StateStore {
         try Files.replace(path(name), with: Array(text.utf8), mode: 0o600, owner: owner)
     }
 
+    func replace(_ name: String, with bytes: [UInt8]) throws { try Files.replace(path(name), with: bytes, mode: 0o600, owner: owner) }
+
     // MARK: Identity
 
     /// The agent's key, created on first use. A damaged file is an error, never a silent new

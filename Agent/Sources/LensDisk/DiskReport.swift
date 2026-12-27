@@ -17,6 +17,8 @@ public struct DiskReport: Sendable {
     public var allocated: UInt64
     public var files: Int
     public var unreadable: Int
+    /// Private folders were passed over for lack of Full Disk Access.
+    public var isPartial: Bool
     public var items: [Item]
     /// Items left out by the limit, and what they take together.
     public var omitted: Int
@@ -28,6 +30,7 @@ public struct DiskReport: Sendable {
         self.path = path
         scannedAt = tree.scannedAt
         unreadable = tree.unreadable
+        isPartial = tree.isPartial
         allocated = tree.folders[index].allocated
         files = Int(tree.folders[index].files)
         // Finding children by a pass over the tree is fast once, but not for every folder shown.

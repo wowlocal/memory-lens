@@ -13,7 +13,9 @@ extension Service {
     StateDirectory=memory-lens-agent
     StateDirectoryMode=0700
     ProtectSystem=strict
-    ProtectHome=yes
+    CacheDirectory=memory-lens-agent
+    CacheDirectoryMode=0700
+    ProtectHome=read-only
     PrivateTmp=yes
     ProtectKernelTunables=yes
     ProtectKernelModules=yes

@@ -32,10 +32,11 @@ public struct DiskCache {
 
     public func save(_ tree: DiskTree) {
         var writer = WireWriter(capacity: tree.names.count + tree.folders.count * 12)
-        writer.varint(1 as UInt64)
+        writer.varint(2 as UInt64)
         writer.string(tree.root)
         writer.varint(tree.scannedAt)
         writer.varint(tree.unreadable)
+        writer.byte(tree.isPartial ? 1 : 0)
         writer.varint(tree.folders.count)
         for index in tree.folders.indices {
             let folder = tree.folders[index]
@@ -75,8 +76,9 @@ public struct DiskCache {
 
     private static func decode(_ bytes: [UInt8], root: String) throws -> DiskTree? {
         var reader = WireReader(bytes)
-        guard try reader.varint() == 1, try reader.string(limit: 1 << 16) == root else { return nil }
+        guard try reader.varint() == 2, try reader.string(limit: 1 << 16) == root else { return nil }
         var tree = DiskTree(root: root, scannedAt: try reader.varint(), unreadable: try reader.integer(), folders: [], names: [])
+        tree.isPartial = try reader.byte() != 0
         let count = try reader.count(minimumSize: 4)
         tree.folders.reserveCapacity(count)
         for index in 0..<count {

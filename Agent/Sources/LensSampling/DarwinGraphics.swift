@@ -28,6 +28,35 @@ enum DarwinGraphics {
         return result
     }
 
+    /// GPU time in nanoseconds by process, added up over its connections to the driver. The
+    /// driver tells it to everybody.
+    static func processTimes() -> [Int32: UInt64] {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS
+        else { return [:] }
+        defer { IOObjectRelease(iterator) }
+        var times: [Int32: UInt64] = [:]
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            var children: io_iterator_t = 0
+            guard IORegistryEntryGetChildIterator(service, kIOServicePlane, &children) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(children) }
+            while case let client = IOIteratorNext(children), client != 0 {
+                defer { IOObjectRelease(client) }
+                func value(_ key: String) -> Any? {
+                    IORegistryEntryCreateCFProperty(client, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+                }
+                // "pid 433, WindowServer"
+                guard let usage = value("AppUsage") as? [[String: Any]], !usage.isEmpty,
+                      let creator = value("IOUserClientCreator") as? String,
+                      let pid = Int32(creator.dropFirst(4).prefix { $0.isNumber }) else { continue }
+                let spent = usage.reduce(UInt64(0)) { $0 &+ (($1["accumulatedGPUTime"] as? NSNumber)?.uint64Value ?? 0) }
+                times[pid, default: 0] += spent
+            }
+        }
+        return times
+    }
+
     private static func name(of service: io_object_t) -> String {
         switch property("model", of: service) {
         case let text as String: text

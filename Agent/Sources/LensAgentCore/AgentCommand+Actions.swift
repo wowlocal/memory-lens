@@ -8,7 +8,8 @@ extension AgentCommand {
 
     static func run(_ options: Options) throws -> Never {
         let server = try AgentServer(store: try store(options), port: options.port ?? Wire.defaultPort,
-                                     addresses: options.bind, name: options.name, trustsTailnet: options.trustsTailnet)
+                                     addresses: options.bind, name: options.name, trustsTailnet: options.trustsTailnet,
+                                     keepsHistory: options.keepsHistory)
         log("version \(AgentServer.version), listening on port \(server.port)")
         server.run()
     }
