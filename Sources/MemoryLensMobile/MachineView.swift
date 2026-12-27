@@ -27,11 +27,12 @@ struct MachineView: View {
                     Section { ResourceCard(machine: machine) }
                 case .cpu, .gpu: Section { LoadCard(machine: machine, isGPU: section == .gpu).id(section) }
                 case .disk: DiskSection(machine: machine)
+                case .agents: AgentsSection(machine: machine)
                 }
             } else if machine.problem == nil {
                 Section { HStack { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
             }
-            if section != .disk { groups }
+            if section.listsPrograms { groups }
         }
         .onChange(of: section) { fleet.opened[machine.id] = section }
         .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }

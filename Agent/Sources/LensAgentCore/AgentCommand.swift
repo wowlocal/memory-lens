@@ -1,6 +1,7 @@
 import LensDisk
 import LensSampling
 import LensWire
+import LensWork
 
 /// The command line of `memory-lens-agent`.
 public enum AgentCommand {
@@ -19,6 +20,10 @@ public enum AgentCommand {
       status      Print one reading and check whether the agent is running
       access      On macOS, show how to let the agent look into all folders
       disk PATH   Show what takes space in a folder; see disk --help
+      agents      Coding agents such as Claude Code and Codex: what each uses and for which task
+      who NAME    Who uses a port, a simulator or a process; see who --help
+      lease       Take turns over shared resources; see lease --help
+      skill       Teach the coding agents here to do so; see skill --help
       run         Run in the foreground
       connect     Join standard input and output with the agent. Memory Lens runs this over ssh
 
@@ -84,6 +89,7 @@ public enum AgentCommand {
     public static func main() -> Never {
         // The disk command has options of its own.
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk" { exit(DiskCommand.run(Array(CommandLine.arguments.dropFirst(2)))) }
+        if CommandLine.arguments.count > 1, WorkCommand.names.contains(CommandLine.arguments[1]) { exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()))) }
         if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "disk-worker" { DiskWorker.run(Array(CommandLine.arguments.dropFirst(2))) }
         do {
             let options = try Options(Array(CommandLine.arguments.dropFirst()))

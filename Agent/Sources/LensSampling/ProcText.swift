@@ -2,7 +2,7 @@ import LensWire
 
 /// Parsers for Linux `/proc` and `nvidia-smi` text. They build on every platform, so the tests
 /// run on a Mac too.
-enum ProcText {
+package enum ProcText {
     /// `Name:   123 kB` lines, in KiB. Lines without a number are skipped.
     static func fields(_ text: ArraySlice<UInt8>, _ body: (ArraySlice<UInt8>, UInt64) -> Void) {
         for line in text.split(separator: 10) {
@@ -12,7 +12,7 @@ enum ProcText {
     }
 
     /// The first run of digits after any blanks.
-    static func number(_ text: ArraySlice<UInt8>) -> UInt64? {
+    package static func number(_ text: ArraySlice<UInt8>) -> UInt64? {
         var result: UInt64?
         for byte in text {
             if (48...57).contains(byte) {
@@ -83,25 +83,27 @@ enum ProcText {
         return result
     }
 
-    struct Stat: Equatable {
-        var name: String
-        var parent: Int32
+    package struct Stat: Equatable {
+        package var name: String
+        package var parent: Int32
         /// Clock ticks.
         var cpu: UInt64
         var threads: UInt64
         /// Clock ticks after boot.
-        var started: UInt64
+        package var started: UInt64
+        /// It ended, and only its parent has not taken notice.
+        package var isZombie = false
     }
 
     /// `/proc/PID/stat`. The name may contain spaces and parentheses, so it ends at the last one.
-    static func stat(_ text: ArraySlice<UInt8>) -> Stat? {
+    package static func stat(_ text: ArraySlice<UInt8>) -> Stat? {
         guard let open = text.firstIndex(of: 40), let close = text.lastIndex(of: 41), open < close else { return nil }
         let fields = text[(close + 1)...].split(separator: 32)
         guard fields.count > 19, let parent = number(fields[1]), let user = number(fields[11]),
               let system = number(fields[12]), let threads = number(fields[17]), let started = number(fields[19])
         else { return nil }
         return Stat(name: String(decoding: text[(open + 1)..<close], as: UTF8.self),
-                    parent: Int32(truncatingIfNeeded: parent), cpu: user &+ system, threads: threads, started: started)
+                    parent: Int32(truncatingIfNeeded: parent), cpu: user &+ system, threads: threads, started: started, isZombie: fields[0].first == 90)
     }
 
     struct Status: Equatable {

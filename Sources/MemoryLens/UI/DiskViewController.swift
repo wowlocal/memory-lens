@@ -520,7 +520,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         let item = folder.items[row]
         if id.rawValue == "name" {
             let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DiskNameCell ?? DiskNameCell(identifier: id)
-            cell.show(item, kind: kinds.indices.contains(row) ? kinds[row] : .other)
+            cell.show(item, name: folder.shortName(of: item), kind: kinds.indices.contains(row) ? kinds[row] : .other)
             return cell
         }
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? TextCellView
@@ -582,11 +582,11 @@ private final class DiskNameCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ item: DiskReply.Item, kind: DiskKind) {
+    func show(_ item: DiskReply.Item, name: String, kind: DiskKind) {
         icon.image = Icons.symbol(item.isFolder ? "folder.fill" : "doc.fill", size: item.isFolder ? 15 : 13)
         icon.contentTintColor = kind.color
-        label.stringValue = item.name
-        mark.isHidden = item.origin != .untracked
+        label.stringValue = name
+        mark.isHidden = item.origin != .untracked || name != item.name
         toolTip = "\(item.name)\n\(item.origin == .rebuildable ? "Можно собрать заново" : item.origin == .untracked ? "Вне git: возможно, единственная копия" : kind.title)"
         needsLayout = true
     }

@@ -21,6 +21,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
     private let disks: DiskViewController
+    private let agents: AgentsViewController
     private let sidebarItem: NSSplitViewItem
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private var section = MachineSection.memory
@@ -50,6 +51,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             monitor = MemoryMonitor()
         }
         disks = DiskViewController(monitor: monitor)
+        agents = AgentsViewController(monitor: monitor)
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         let frameName = machine == nil ? "MemoryLensMain" : "MemoryLensRemote"
         let window = NSWindow(
@@ -64,11 +66,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.canCollapse = true
         let content = NSViewController()
         content.view = NSView()
-        for child in [detail, disks] {
+        for child in [detail, disks, agents] as [NSViewController] {
             content.addChild(child)
             content.view.pinned(child.view)
         }
         disks.view.isHidden = true
+        agents.view.isHidden = true
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 640
         contentItem.automaticallyAdjustsSafeAreaInsets = true
@@ -131,6 +134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
         }
+        monitor.onWork = { [weak self] in self?.showWork() }
         monitor.onProcesses = { [weak self] result, privilegedError in
             guard let self else { return }
             switch result {
@@ -147,7 +151,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 processError = error.localizedDescription
             }
             self.privilegedError = privilegedError
-            rebuildGroups()
+            section == .agents ? showWork() : rebuildGroups()
         }
     }
 
@@ -266,21 +270,32 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func show(_ section: MachineSection) {
         guard section != self.section else { return }
+        let wasListing = self.section.listsPrograms
         self.section = section
         sections.selectedSegment = section.rawValue
         monitor.section = section
-        let isDisk = section == .disk
-        disks.view.isHidden = !isDisk
-        detail.view.isHidden = isDisk
-        // Programs have no place among the folders. Come back to what the user had before.
-        if isDisk { hidSidebar = !sidebarItem.isCollapsed }
-        if hidSidebar { sidebarItem.animator().isCollapsed = isDisk }
-        searchItem?.searchField.isEnabled = !isDisk
-        if isDisk { return disks.activate() }
+        disks.view.isHidden = section != .disk
+        agents.view.isHidden = section != .agents
+        detail.view.isHidden = !section.listsPrograms
+        // Disks and agents take the whole window. Come back to what the user had before.
+        if !section.listsPrograms, wasListing { hidSidebar = !sidebarItem.isCollapsed }
+        if hidSidebar { sidebarItem.animator().isCollapsed = !section.listsPrograms }
+        searchItem?.searchField.isEnabled = section.listsPrograms
+        if section == .disk { return disks.activate() }
+        if section == .agents {
+            agents.activate()
+            return showWork()
+        }
         detail.show(section)
         if let metric = section.metric { self.metric = metric }
         selectedGroupID = nil
         rebuildGroups()
+    }
+
+    private func showWork() {
+        guard section == .agents else { return }
+        agents.update(monitor.work, snapshot: snapshot, memory: monitor.system?.physical)
+        updateSubtitle()
     }
 
     #if DEBUG
@@ -465,7 +480,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(showSection(_:)): menuItem.state = menuItem.tag == section.rawValue ? .on : .off
         case #selector(goUp(_:)): return section == .disk
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
-            return monitor.isLocal && section != .disk && detail.processPanel.terminationTargets != nil
+            return monitor.isLocal && section.listsPrograms && detail.processPanel.terminationTargets != nil
         default: break
         }
         return true

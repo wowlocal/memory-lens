@@ -35,7 +35,7 @@ extension DiskReply.Place {
         case .logs: "Журналы"
         case .home: "Домашняя папка"
         case .wholeDisk: "Весь диск"
-        case .projectBuilds: "Сборки и кэши проектов"
+        case .projectBuilds: "Сборки проектов"
         case .untracked: "Вне git"
         }
     }

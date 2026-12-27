@@ -163,7 +163,7 @@ struct FolderView: View {
             if let folder, width >= 640 { wide(folder) } else { narrow }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .navigationTitle(path == "/" ? "Весь диск" : DiskReply.Origin.list(path).map { $0.origin == .rebuildable ? "Сборки и кэши проектов" : "Вне git" } ?? String(path.split(separator: "/").last ?? ""))
+        .navigationTitle(path == "/" ? "Весь диск" : DiskReply.Origin.list(path).map { $0.origin == .rebuildable ? "Сборки проектов" : "Вне git" } ?? String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isRecounting || isGrowing {
@@ -291,8 +291,8 @@ struct FolderView: View {
             Image(systemName: item.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(kind.color).frame(width: 26)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(item.name).lineLimit(1).truncationMode(.middle)
-                    if item.origin == .untracked { Text("вне git").font(.caption).foregroundStyle(.secondary).fixedSize() }
+                    Text(folder.shortName(of: item)).lineLimit(1).truncationMode(.middle)
+                    if item.origin == .untracked, folder.list == nil { Text("вне git").font(.caption).foregroundStyle(.secondary).fixedSize() }
                     Spacer(minLength: 8)
                     Text(Format.bytes(item.allocated)).fontWeight(.medium).monospacedDigit()
                 }

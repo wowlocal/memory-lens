@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "LensWire", targets: ["LensWire"]),
         .library(name: "LensSampling", targets: ["LensSampling"]),
         .library(name: "LensDisk", targets: ["LensDisk"]),
+        .library(name: "LensWork", targets: ["LensWork"]),
         .library(name: "LensAgentCore", targets: ["LensAgentCore"]),
         .executable(name: "memory-lens-agent", targets: ["memory-lens-agent"]),
     ],
@@ -29,9 +30,11 @@ let package = Package(
         .target(name: "LensSampling", dependencies: ["LensWire"]),
         // Finds out what fills a disk.
         .target(name: "LensDisk", dependencies: ["LensWire", "LensSampling"]),
+        // Finds coding agents and what they use, and keeps their leases.
+        .target(name: "LensWork", dependencies: ["LensWire", "LensSampling"]),
         // The poll loop, access list and service installation.
-        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling", "LensDisk"]),
+        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensWork"]),
         .executableTarget(name: "memory-lens-agent", dependencies: ["LensAgentCore"]),
-        .testTarget(name: "LensAgentTests", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensAgentCore"]),
+        .testTarget(name: "LensAgentTests", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensWork", "LensAgentCore"]),
     ]
 )

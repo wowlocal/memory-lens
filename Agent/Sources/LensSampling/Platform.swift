@@ -27,7 +27,7 @@ public enum Clock {
 }
 
 /// Decodes a C string field, stopping at the first NUL.
-func string(_ buffer: [CChar]) -> String {
+package func string(_ buffer: [CChar]) -> String {
     String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
 

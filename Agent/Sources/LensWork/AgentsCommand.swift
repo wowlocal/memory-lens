@@ -1,0 +1,190 @@
+import LensSampling
+import LensWire
+
+/// `agents` and `who`: which coding agent uses what, and for which task.
+enum AgentsCommand {
+    static let usage = """
+    agents          Coding agents on this machine: task, folder, memory, CPU, ports and leases, running
+                    simulators, and programs left behind by finished sessions
+    who NAME|PID    Who holds or uses a resource or a process: who port:3000, who simulator:UDID, who 4123
+
+      -j, --json    One JSON object. What is not known is null; "evidence" says how a user was found:
+                    lease, process-tree, environment or command
+
+    Exit status: 0 done, 1 failed, 2 wrong usage or nothing found.
+    """
+
+    private static func options(_ arguments: ArraySlice<String>) throws -> (isJSON: Bool, words: [String])? {
+        if arguments.contains("-h") || arguments.contains("--help") {
+            print(usage)
+            return nil
+        }
+        let words = arguments.filter { $0 != "-j" && $0 != "--json" }
+        if let unknown = words.first(where: { $0.hasPrefix("-") }) { throw UsageProblem("unknown option \(unknown)") }
+        return (words.count < arguments.count, Array(words))
+    }
+
+    // MARK: agents
+
+    static func agents(_ arguments: ArraySlice<String>) throws -> Int32 {
+        guard let (isJSON, _) = try options(arguments) else { return WorkExit.success }
+        let sampler = HostSampler()
+        _ = sampler.processes(everything: false)
+        let report = WorkWatch().report()
+        // CPU use is the difference between two readings.
+        usleep(300_000)
+        let usage = WorkUsage(report, processes: sampler.processes(everything: true).map {
+            .init(pid: $0.pid, parent: $0.parent, name: $0.name, memory: $0.footprint ?? 0, cpu: $0.cpu.map { Double($0) / 1000 })
+        })
+        print(isJSON ? json(report, usage).encoded : text(report, usage))
+        return WorkExit.success
+    }
+
+    static func json(_ report: WorkReport, _ usage: WorkUsage) -> JSONText {
+        func load(_ load: WorkUsage.Load) -> [(String, JSONText)] {
+            [("processes", .number(UInt64(load.processes))), ("footprintBytes", .number(load.memory)), ("cpuCores", load.cpu.map { .decimal($0) } ?? .null)]
+        }
+        return .object([
+            ("agents", .list(report.sessions.indices.map { index in
+                let session = report.sessions[index]
+                let state = switch session.state { case .running: "running"; case .ended: "ended"; case .unknown: "unknown" }
+                return .object([
+                    ("agent", .optional(session.kind)), ("state", .text(state)), ("pid", session.pid > 0 ? .number(UInt64(session.pid)) : .null),
+                    ("folder", .optional(session.folder)), ("task", .optional(report.task(of: index))), ("startedAt", session.startedAt > 0 ? .number(session.startedAt) : .null),
+                ] + load(usage.sessions[index]) + [
+                    ("topPrograms", .list(top(usage.sessions[index]).map { .object([("name", .text($0.key)), ("footprintBytes", .number($0.value))]) })),
+                    ("ports", .list(session.ports.map { .number(UInt64($0)) })), ("detachedPids", .list(session.detached.map { .number(UInt64($0)) })),
+                    ("resources", .list(report.claims.filter { $0.state == .held && report.session(of: $0) == index }.flatMap(\.resources).map { .text($0.text) })),
+                ])
+            })),
+            ("devices", .list(report.devices.indices.map { index in
+                let device = report.devices[index]
+                return .object([("resource", .text(device.resource.text)), ("name", .text(device.name)), ("pid", .number(UInt64(device.pid)))] + load(usage.devices[index])
+                    + [("usedBy", .list(users(of: device.resource, in: report).map(\.json)))])
+            })),
+            ("leases", .list(report.claims.filter { !$0.resources.isEmpty }.map(LeaseCommand.json))),
+            ("isLimited", .flag(report.isLimited)),
+        ])
+    }
+
+    private static func top(_ load: WorkUsage.Load) -> [(key: String, value: UInt64)] {
+        Array(load.programs.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.prefix(3))
+    }
+
+    static func text(_ report: WorkReport, _ usage: WorkUsage) -> String {
+        var lines: [String] = []
+        func describe(_ load: WorkUsage.Load) -> String {
+            "\(Words.size(load.memory))\(load.cpu.map { ", CPU \(Int(($0 * 100).rounded()))%" } ?? ""), \(load.processes) processes"
+        }
+        for (index, session) in report.sessions.enumerated() {
+            let title = CodingAgent.title(of: session.kind), load = usage.sessions[index]
+            let line = switch session.state {
+            case .running: "\(title) (\(session.pid)) in \(session.folder.isEmpty ? "an unknown folder" : session.folder): \(report.task(of: index) ?? "task not named")"
+            case .ended: "Left by a finished \(title) session"
+            case .unknown: "Started by \(title), session unknown"
+            }
+            lines.append(line)
+            lines.append("    \(describe(load)): \(top(load).map { "\($0.key) \(Words.size($0.value))" }.joined(separator: ", "))")
+            if !session.ports.isEmpty { lines.append("    listens on \(session.ports.map(String.init).joined(separator: ", "))") }
+            let held = report.claims.filter { $0.state == .held && report.session(of: $0) == index && !$0.resources.isEmpty }
+            if !held.isEmpty { lines.append("    holds \(held.map { "\(Words.names($0)) for “\($0.task)”" }.joined(separator: ", "))") }
+        }
+        if report.sessions.isEmpty { lines.append("No coding agents are running") }
+        for (index, device) in report.devices.enumerated() {
+            let users = users(of: device.resource, in: report).map(\.text).joined(separator: "; ")
+            lines.append("\(device.name) (\(device.resource.text)): \(describe(usage.devices[index])), \(users.isEmpty ? "user unknown" : users)")
+        }
+        for claim in report.claims where !claim.resources.isEmpty && (claim.state == .waiting || report.session(of: claim) == nil) {
+            lines.append("\(Words.names(claim)): \(claim.state == .waiting ? "wanted" : claim.state == .held ? "held" : "lost") by \(Words.holder(claim))")
+        }
+        if report.isLimited { lines.append("Some agents belong to another user, so their folders and leases are hidden") }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: who
+
+    struct User {
+        var kind: String, pid: Int32?, folder: String, task: String?, evidence: String
+
+        var json: JSONText {
+            .object([("agent", .optional(kind)), ("pid", pid.map { .number(UInt64($0)) } ?? .null), ("folder", .optional(folder)), ("task", .optional(task)), ("evidence", .text(evidence))])
+        }
+
+        var text: String {
+            let who = kind.isEmpty ? "process \(pid ?? 0)" : CodingAgent.title(of: kind) + (pid.map { " (\($0))" } ?? "")
+            let why = ["lease": "by lease", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command"][evidence] ?? evidence
+            return "\(who)\(folder.isEmpty ? "" : " in \(folder)"): \(task ?? "task not named") [\(why)]"
+        }
+    }
+
+    /// Everybody a lease or a fact connects with a resource. Leases come first.
+    static func users(of resource: ResourceName, in report: WorkReport) -> [User] {
+        var users = report.claims.filter { $0.state == .held && $0.resources.contains(resource) }.map {
+            User(kind: $0.agentKind, pid: $0.agent?.pid ?? $0.owner.pid, folder: $0.folder, task: $0.task, evidence: "lease")
+        }
+        func add(_ index: Int, _ evidence: String) {
+            let session = report.sessions[index]
+            guard session.pid == 0 || !users.contains(where: { $0.pid == session.pid }) else { return }
+            users.append(User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index), evidence: evidence))
+        }
+        for device in report.devices where device.resource == resource { device.users.forEach { add($0, "command") } }
+        if let port = resource.port { for (index, session) in report.sessions.enumerated() where session.ports.contains(port) { add(index, "process-tree") } }
+        return users
+    }
+
+    static func who(_ arguments: ArraySlice<String>) throws -> Int32 {
+        guard let (isJSON, words) = try options(arguments) else { return WorkExit.success }
+        guard words.count == 1, let word = words.first else { throw UsageProblem("name one resource or process, for example port:3000") }
+        let watch = WorkWatch(), report = watch.report()
+        var found: [User] = [], waiting: [Claim] = []
+        if let pid = Int32(word) {
+            guard let entry = Processes.entry(pid) else { throw UsageProblem("no process \(pid)") }
+            if let index = watch.session(of: pid, in: report) {
+                let session = report.sessions[index]
+                let isDetached = Processes.chain(from: pid).contains { session.detached.contains($0.key.pid) }
+                found = [User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index),
+                              evidence: isDetached ? "environment" : "process-tree")]
+            } else if let device = report.devices.first(where: { device in Processes.chain(from: pid).contains { $0.key.pid == device.pid } }) {
+                found = users(of: device.resource, in: report)
+            }
+            if !isJSON, found.isEmpty { print("\(entry.name) (\(pid)): no coding agent is known to use it") }
+        } else {
+            guard let resource = ResourceName(word) else { throw UsageProblem("\(word) cannot name a resource") }
+            found = users(of: resource, in: report)
+            waiting = report.claims.filter { $0.state == .waiting && $0.resources.contains(resource) }
+            if !isJSON, found.isEmpty { print("\(resource.text): nobody is known to use it") }
+        }
+        if isJSON {
+            print(JSONText.object([("resource", .text(word)), ("usedBy", .list(found.map(\.json))), ("waiting", .list(waiting.map(LeaseCommand.json)))]).encoded)
+        } else {
+            found.forEach { print($0.text) }
+            waiting.forEach { print("waiting: \(Words.holder($0))") }
+        }
+        return found.isEmpty ? WorkExit.usage : WorkExit.success
+    }
+}
+
+/// The commands about coding agents, with the same words and output on every system.
+public enum WorkCommand {
+    public static let names: Set<String> = ["agents", "who", "lease", "skill"]
+
+    /// Runs the command, whose name comes first.
+    public static func run(_ arguments: [String]) -> Int32 {
+        let rest = arguments.dropFirst(), name = arguments.first ?? ""
+        do {
+            switch name {
+            case "agents": return try AgentsCommand.agents(rest)
+            case "who": return try AgentsCommand.who(rest)
+            case "lease": return try LeaseCommand.run(rest)
+            case "skill": return try SkillCommand.run(rest)
+            default: throw UsageProblem("unknown command")
+            }
+        } catch let problem as UsageProblem {
+            fputs("\(name): \(problem). See \(name) --help\n", stderr)
+            return WorkExit.usage
+        } catch {
+            fputs("\(name): \(error)\n", stderr)
+            return WorkExit.failure
+        }
+    }
+}

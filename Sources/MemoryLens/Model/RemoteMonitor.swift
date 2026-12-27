@@ -8,6 +8,7 @@ import MemoryLensFleet
 final class RemoteMonitor: MachineMonitor {
     var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)?
     var onProcesses: ((Result<ProcessSnapshot, any Error>, String?) -> Void)?
+    var onWork: (() -> Void)?
     let isLocal = false
 
     private let machine: RemoteMachine
@@ -26,6 +27,7 @@ final class RemoteMonitor: MachineMonitor {
             guard let self, let snapshot = self.machine.snapshot else { return }
             onProcesses?(.success(snapshot), nil)
         }
+        machine.onWork = { [weak self] in self?.onWork?() }
         machine.onState = { [weak self] in
             guard let self, let problem = self.machine.problem else { return }
             swapHistory.pause()
@@ -55,6 +57,9 @@ final class RemoteMonitor: MachineMonitor {
     var historyProblem: String? {
         machine.isOutdated ? "Агент на этом компьютере нужно обновить: история и диски появились в версии 2.1." : nil
     }
+
+    var work: WorkReport? { machine.work }
+    var workProblem: String? { machine.workProblem }
 
     func history(isLong: Bool) async -> History {
         await machine.updateHistory(isLong: isLong)

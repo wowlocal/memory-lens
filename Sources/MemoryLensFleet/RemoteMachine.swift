@@ -21,6 +21,7 @@ struct Demand: Equatable {
         case .cpu: [.system, .processes, .cores]
         case .gpu: [.system, .processes, .graphics]
         case .disk: []
+        case .agents: [.system, .processes, .work]
         }
         guard !topics.isEmpty else { return overview(every: .seconds(15)) }
         return Demand(intervals: Dictionary(uniqueKeysWithValues: topics.map { ($0, .seconds(3)) }))
@@ -71,6 +72,8 @@ package final class RemoteMachine: Identifiable {
     package internal(set) var sampledAt: Date?
     package internal(set) var history: [HistoryPoint] = []
     package internal(set) var snapshot: ProcessSnapshot?
+    /// Coding agents and what they hold. Filled while their section is open.
+    package internal(set) var work: WorkReport?
     /// Percent by processor core. Filled while the CPU section is open.
     package internal(set) var cores: [UInt8] = []
     /// The recorded past, by minutes and by quarters of an hour.
@@ -89,6 +92,7 @@ package final class RemoteMachine: Identifiable {
     /// Called after each reading, for views that are not SwiftUI.
     @ObservationIgnored package var onSystem: (() -> Void)?
     @ObservationIgnored package var onProcesses: (() -> Void)?
+    @ObservationIgnored package var onWork: (() -> Void)?
     @ObservationIgnored package var onState: (() -> Void)?
 
     @ObservationIgnored var link: AgentLink?
@@ -131,6 +135,8 @@ package final class RemoteMachine: Identifiable {
     package var memoryUse: Double? { memory.map { Double($0.physical.used) / Double($0.physical.total) } }
     /// Agents before 2.1 know neither history nor folders.
     package var isOutdated: Bool { info.map { $0.revision < Wire.diskRevision } ?? false }
+    /// Whether the agent there can tell about coding agents. Nil before it answers.
+    package var knowsWork: Bool? { info.map { $0.revision >= Wire.workRevision } }
     /// Load of the processor in cores.
     package var coresUsed: Double? { info.flatMap { info in cpuUse.map { $0 * Double(info.cores) } } }
     package var cpuUse: Double? { sample?.cpu.map { Double($0) / 1000 } }

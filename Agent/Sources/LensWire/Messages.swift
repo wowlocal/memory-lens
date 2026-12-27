@@ -5,9 +5,11 @@
 /// calls it may make. Changing the meaning of an existing field needs a new `prologue`.
 public enum Wire {
     public static let prologue = Array("memory-lens/2".utf8)
-    public static let revision: UInt64 = 3
+    public static let revision: UInt64 = 4
     /// Agents before this one know neither the disk calls nor the core and graphics topics.
     public static let diskRevision: UInt64 = 3
+    /// Agents before this one do not tell which coding agents work on their machine.
+    public static let workRevision: UInt64 = 4
     public static let defaultPort: UInt16 = 7717
     /// Handshake messages without a payload: `e`, an encrypted static key and tags. On the wire a
     /// two-byte length comes first.
@@ -104,6 +106,8 @@ public enum Topic: UInt8, CaseIterable, Sendable {
     case graphics = 3
     /// Load of each processor core.
     case cores = 4
+    /// Coding agents, their leases and what they started.
+    case work = 5
 }
 
 public struct Subscription: Equatable, Sendable {
@@ -255,6 +259,8 @@ public enum AgentMessage: Sendable {
     case cores([UInt8])
     case disk(request: UInt64, DiskReply)
     case history(request: UInt64, History)
+    /// Sent when it changes.
+    case work(WorkReport)
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -309,6 +315,9 @@ public enum AgentMessage: Sendable {
             writer.byte(12)
             writer.varint(request)
             history.write(to: &writer)
+        case let .work(report):
+            writer.byte(13)
+            report.write(to: &writer)
         case let .unknown(type):
             writer.byte(type)
         }
@@ -344,6 +353,7 @@ public enum AgentMessage: Sendable {
         case 10: self = .cores(try reader.data(limit: 4096))
         case 11: self = .disk(request: try reader.varint(), try DiskReply(from: &reader))
         case 12: self = .history(request: try reader.varint(), try History(from: &reader))
+        case 13: self = .work(try WorkReport(from: &reader))
         default: self = .unknown(type)
         }
     }

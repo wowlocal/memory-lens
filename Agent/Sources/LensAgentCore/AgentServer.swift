@@ -1,5 +1,6 @@
 import LensSampling
 import LensWire
+import LensWork
 
 /// Set by the signal handler, which may do nothing else.
 nonisolated(unsafe) private var isStopping: sig_atomic_t = 0
@@ -11,7 +12,7 @@ nonisolated(unsafe) private var checksAccess: sig_atomic_t = 0
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it wakes once a minute for the history, or never when that is turned off.
 public final class AgentServer {
-    public static let version = "2.3.0"
+    public static let version = "2.4.0"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
@@ -40,6 +41,9 @@ public final class AgentServer {
     var fingerprint: [Int64]
     var systemCache: (time: UInt64, sample: SystemSample)?
     var graphicsCache: (time: UInt64, loads: [Int32: UInt64])?
+    /// Made when somebody first asks, and dropped when nobody does.
+    var work: WorkWatch?
+    var workCache: (time: UInt64, report: WorkReport)?
     var processCache: (time: UInt64, isComplete: Bool, list: [WireProcess])?
 
     private let listeners: [Int32]

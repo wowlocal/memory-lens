@@ -39,6 +39,8 @@ final class Connection {
     var lastSent: UInt64 = 0
     var rosterSeen: Roster?
     var ownerCheck: OwnerCheck?
+    /// Sent last, so that only changes travel.
+    var workSeen: WorkReport?
 
     private var greeting: [UInt8] = []
     /// Messages of this moment. They leave in one record.
@@ -120,6 +122,7 @@ final class Connection {
         system.reset()
         processes.reset()
         needsEverything = true
+        workSeen = nil
     }
 
     func send(_ message: AgentMessage, now: UInt64) {

@@ -2,6 +2,7 @@ import AppKit
 import LensDisk
 import LensSampling
 import LensWire
+import LensWork
 import MemoryLensCore
 import MemoryLensFleet
 
@@ -17,6 +18,9 @@ struct SwapPoint: Sendable {
 protocol MachineMonitor: AnyObject {
     var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)? { get set }
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)? { get set }
+    var onWork: (() -> Void)? { get set }
+    /// Coding agents and leases, read while their section is open.
+    var work: WorkReport? { get }
     var system: SystemMemory? { get }
     var sample: SystemSample? { get }
     /// Percent by core, while the CPU section is open.
@@ -31,6 +35,8 @@ protocol MachineMonitor: AnyObject {
     var isLocal: Bool { get }
     /// Why there is no recorded history, if there is a reason to tell.
     var historyProblem: String? { get }
+    /// Why nothing is known about coding agents, if there is a reason to tell.
+    var workProblem: String? { get }
     func refreshNow()
     func inspect(_ pid: Int32) async -> ProcessInspection?
     func history(isLong: Bool) async -> History
@@ -82,6 +88,10 @@ final class MemoryMonitor: MachineMonitor {
     var onSystem: ((SystemMemory?, [SwapPoint]) -> Void)?
     var onProcesses: ((Result<ProcessSnapshot, any Error>, _ privilegedError: String?) -> Void)?
 
+    var onWork: (() -> Void)?
+    private(set) var work: WorkReport?
+    let workProblem: String? = nil
+
     private(set) var system: SystemMemory?
     private(set) var sample: SystemSample?
     var cores: [UInt8] { host.cores }
@@ -94,6 +104,8 @@ final class MemoryMonitor: MachineMonitor {
     private let samplingQueue = DispatchQueue(label: "memory-lens.processes", qos: .utility)
     private let privilegedQueue = DispatchQueue(label: "memory-lens.privileged", qos: .background)
     private let sampler = ProcessSampler()
+    /// Lives only while its section is open. Touched on the sampling queue alone.
+    private nonisolated(unsafe) var workWatch: WorkWatch?
     private var timers: [any DispatchSourceTimer] = []
     private var lastPrivilegedRun: Date = .distantPast
     /// Running `top` this often keeps it at one percent of a core, whatever the machine.
@@ -177,8 +189,11 @@ final class MemoryMonitor: MachineMonitor {
     // MARK: Processes
 
     private func sampleProcesses(everything: Bool = true) {
-        let withGraphics = section == .gpu
-        samplingQueue.async { [weak self] in self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics) }
+        let withGraphics = section == .gpu, withWork = section == .agents
+        samplingQueue.async { [weak self] in
+            self?.sampleWorkOnQueue(isWanted: withWork)
+            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics)
+        }
     }
 
     private func samplePrivileged() {
@@ -196,6 +211,22 @@ final class MemoryMonitor: MachineMonitor {
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.onProcesses?(result, privilegedError) }
+        }
+    }
+
+    private nonisolated func sampleWorkOnQueue(isWanted: Bool) {
+        guard isWanted else {
+            workWatch = nil
+            return
+        }
+        let watch = workWatch ?? WorkWatch()
+        workWatch = watch
+        let report = watch.report()
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.work = report
+                self?.onWork?()
+            }
         }
     }
 
