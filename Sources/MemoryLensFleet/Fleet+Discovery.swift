@@ -42,26 +42,25 @@ extension Fleet {
                 known.isDisjoint(with: device.addresses) && unanswered[device.addresses[0], default: .distantPast] < .now
             }
             guard !Task.isCancelled, !candidates.isEmpty else { return }
-            let links = await withTaskGroup(of: (Int, PairingLink?).self) { group -> [Int: PairingLink] in
-                for (index, device) in candidates.enumerated() {
-                    group.addTask { (index, try? await Introducer.introduce(to: device.addresses[0], port: Wire.defaultPort)) }
-                }
-                var links: [Int: PairingLink] = [:]
-                for await (index, link) in group { links[index] = link }
-                return links
-            }
             // On a new Mac some machine may already keep the list of the other devices. Decide
             // only after meeting them all, and share nothing until then.
             isChoosingHome = home == nil
             defer { isChoosingHome = false }
-            for (index, device) in candidates.enumerated() {
-                guard isActive, !Task.isCancelled else { return }
-                guard let link = links[index] else {
-                    unanswered[device.addresses[0]] = .now + 600
-                    continue
+            await withTaskGroup(of: (String, PairingLink?).self) { group in
+                for device in candidates {
+                    let address = device.addresses[0]
+                    group.addTask { (address, try? await Introducer.introduce(to: address, port: Wire.defaultPort)) }
                 }
-                let id = Hex.encode(link.host.key)
-                if machine(id) == nil, archive.ignored?.contains(id) != true { _ = try? await pair(link) }
+                // Pair with each as it answers: a silent computer must not hold up the others.
+                for await (address, link) in group {
+                    guard isActive, !Task.isCancelled else { return group.cancelAll() }
+                    guard let link else {
+                        unanswered[address] = .now + 600
+                        continue
+                    }
+                    let id = Hex.encode(link.host.key)
+                    if machine(id) == nil, archive.ignored?.contains(id) != true { _ = try? await pair(link) }
+                }
             }
             if isChoosingHome {
                 try? await Task.sleep(for: .seconds(3))  // the machines say hello

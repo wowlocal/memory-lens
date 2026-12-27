@@ -12,7 +12,11 @@ final class Introducer: @unchecked Sendable {
     private let connection: NWConnection
     private var continuation: CheckedContinuation<PairingLink, any Error>?
     private var answer: [UInt8] = []
+    private var isConnected = false
     private var isFinished = false
+
+    /// A computer that is on accepts within this time. Its Tailscale may then take longer.
+    private static let connectionTimeout: TimeInterval = 5
 
     private init(address: String, port: UInt16) { connection = AgentLink.connection(to: address, port: port) }
 
@@ -29,10 +33,14 @@ final class Introducer: @unchecked Sendable {
             guard !isFinished else { return continuation.resume(throwing: CancellationError()) }
             self.continuation = continuation
             queue.asyncAfter(deadline: .now() + timeout) { [weak self] in self?.finish(.failure(LinkError.timedOut)) }
+            queue.asyncAfter(deadline: .now() + Self.connectionTimeout) { [weak self] in
+                if let self, !isConnected { finish(.failure(LinkError.timedOut)) }
+            }
             connection.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
                 switch state {
                 case .ready:
+                    isConnected = true
                     connection.send(content: Introduction.request, completion: .contentProcessed { _ in })
                     receive()
                 case let .waiting(error), let .failed(error):
