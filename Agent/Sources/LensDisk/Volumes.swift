@@ -24,9 +24,10 @@ public enum DiskVolumes {
             let fields = line.split(separator: " ")
             guard fields.count > 2, fields[0].hasPrefix("/dev/") || fields[2] == "zfs" || fields[2] == "overlay" && fields[1] == "/",
                   !fields[0].hasPrefix("/dev/loop"), fields[2] != "squashfs" else { continue }
-            // One device can be mounted in several places; the first is the main one.
-            guard seen.insert(fields[0]).inserted else { continue }
             let path = unescape(fields[1])
+            // One device can be mounted in several places; the first is the main one. On Btrfs
+            // the home folders are often a part of their own, which a scan of `/` does not enter.
+            guard seen.insert(fields[0]).inserted || (fields[2] == "btrfs" && path == "/home") else { continue }
             var info = statvfs()
             guard statvfs(path, &info) == 0, info.f_blocks > 0 else { continue }
             let unit = UInt64(info.f_frsize)
