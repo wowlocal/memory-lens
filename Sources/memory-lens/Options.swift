@@ -133,8 +133,15 @@ READING
   search <text>           Groups and processes matching a name or PID (the app's search field)
   snapshot                Everything at once as JSON: system, swap rates and all groups with processes
   disk [path]             What takes space in a folder, largest first (see `memory-lens disk --help`)
+  agents                  Coding agents such as Claude Code and Codex: task, folder, memory, CPU, ports,
+                          simulators and leases (see `memory-lens agents --help`)
+  who <name|pid>          Who uses port:3000, simulator:UDID or a process
   watch [command]         Repeat a reading command every --interval seconds (default 2).
                           With --json prints one JSON document per line (NDJSON)
+
+COORDINATING CODING AGENTS
+  lease ...               Take turns over simulators, ports and heavy builds (`memory-lens lease --help`)
+  skill ...               Teach the coding agents on this computer to do so (`memory-lens skill --help`)
 
 ACTING
   kill <pid|query>...     End processes. Numbers are PIDs; anything else names a group (all its
@@ -164,6 +171,7 @@ OPTIONS
 
 EXIT STATUS
   0 success · 1 sampling failed or a process survived · 2 usage error or nothing matched
+  75 lease: somebody else holds the resource
 
 EXAMPLES
   memory-lens                               # overview

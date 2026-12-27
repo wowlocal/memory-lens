@@ -93,6 +93,9 @@ extension RemoteMachine {
                 case let .message(message):
                     switch message {
                     case let .cores(loads): cores = loads
+                    case let .work(report):
+                        work = report
+                        onWork?()
                     case let .disk(request, reply):
                         guard let browsing, browsing.request == request else { break }
                         if case .scanning = reply {} else { self.browsing = nil }

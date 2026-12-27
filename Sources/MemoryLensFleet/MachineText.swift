@@ -48,6 +48,11 @@ extension RemoteMachine {
         }
     }
 
+    /// Why the section about agents is empty, if it is not simply quiet there.
+    package var workProblem: String? {
+        knowsWork == false ? "Агент Memory Lens на этом компьютере нужно обновить: про агентов для программирования он ещё не знает." : nil
+    }
+
     package var problem: String? {
         if case let .offline(error) = state { error.explanation } else { nil }
     }

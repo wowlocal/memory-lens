@@ -71,6 +71,10 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         #expect(machine.snapshot?.groupID(containing: getpid()) != nil)
         fleet.opened = [machine.id: .cpu]
         try await eventually("cores") { machine.cores.count == machine.info?.cores }
+        #expect(machine.work == nil)  // only its own section asks for it
+        fleet.opened = [machine.id: .agents]
+        try await eventually("coding agents") { machine.work != nil }
+        #expect(machine.knowsWork == true && machine.workProblem == nil)
         var replies: [DiskReply] = []
         machine.browse("") { replies.append($0) }
         // The agent runs inside this test, which is not a program that can list disks.

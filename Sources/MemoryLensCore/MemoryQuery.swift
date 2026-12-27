@@ -2,12 +2,14 @@ import Foundation
 
 /// What a window shows about a machine.
 package enum MachineSection: Int, CaseIterable, Sendable {
-    case memory, cpu, gpu, disk
+    case memory, cpu, gpu, disk, agents
 
-    package var title: String { ["Память", "CPU", "GPU", "Диски"][rawValue] }
-    package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive"][rawValue] }
-    /// What programs are ranked by here. Disks are ranked by folder instead.
-    package var metric: Metric? { [.physical, .cpu, .gpu, nil][rawValue] }
+    package var title: String { ["Память", "CPU", "GPU", "Диски", "Агенты"][rawValue] }
+    package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive", "person.2.wave.2"][rawValue] }
+    /// Programs are not listed among the disks and the agents: those have the whole window.
+    package var listsPrograms: Bool { metric != nil }
+    /// What programs are ranked by here.
+    package var metric: Metric? { [.physical, .cpu, .gpu, nil, nil][rawValue] }
 }
 
 /// What groups are ranked by. The CLI's `--metric` takes the memory ones.
