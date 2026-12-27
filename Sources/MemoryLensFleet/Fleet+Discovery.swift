@@ -117,10 +117,10 @@ extension Fleet {
         }
     }
 
-    private func settleHome() {
-        guard expectedHome == nil else { return followSharedHome() }
+    func settleHome() {
+        followSharedHome()
         let lists = machines.filter { $0.ssh == nil }.compactMap { machine in machine.roster.map { (machine.id, $0.hosts.count) } }
-        if let best = Self.preferredHome(home, lists), best != home { setHome(best) }
+        if expectedHome == nil, let best = Self.preferredHome(home, lists), best != home { setHome(best) }
         if let home, let machine = machine(home), let roster = machine.roster { synchronize(machine, roster) }
     }
 

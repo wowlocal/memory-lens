@@ -118,8 +118,16 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         tablet.readShared = { SharedFleet(home: id, hosts: []) }
         let first = try await tablet.pair(try other.link()).id
         #expect(tablet.home == nil && !tablet.isSettled)
+        // The list is read as soon as the search ends, not the next time the app opens.
+        try home.store.put(HostRecord(key: [UInt8](repeating: 7, count: 32), name: "pi", port: 7717, addresses: ["127.0.0.1"]))
+        tablet.isChoosingHome = true
         try await tablet.pair(try home.link())
         #expect(tablet.home == id && tablet.isSettled)
+        try await eventually("the list arrives") { tablet.machine(id)?.roster != nil }
+        #expect(tablet.machines.count == 2)
+        tablet.isChoosingHome = false
+        tablet.settleHome()
+        #expect(tablet.machines.count == 3)
 
         // A device that already started a list of its own comes back.
         tablet.readShared = { nil }
@@ -128,7 +136,7 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         #expect(!tablet.isSettled)
         tablet.followSharedHome()
         #expect(tablet.home == id)
-        try await eventually("the home knows both machines") { Set(phone.machines.map(\.id)) == [id, first] }
+        try await eventually("the home knows both machines") { Set(phone.machines.map(\.id)).isSuperset(of: [id, first]) }
     }
 
     @Test func reconnectsAfterAnAgentRestarts() async throws {
