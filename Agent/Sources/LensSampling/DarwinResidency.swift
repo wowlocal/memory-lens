@@ -26,7 +26,23 @@ final class GraphicsResidency {
     private let count: Count
     private let stateName: StateName
     private let residency: Residency
-    private var previous: (time: UInt64, busy: Int64, total: Int64)?
+    /// One IOReport subscription, with independent intervals for the charts and the minute log.
+    struct Interval {
+        private var previous: (time: UInt64, busy: Int64, total: Int64)?
+        let maximumAge: UInt64
+
+        init(maximumAge: UInt64) { self.maximumAge = maximumAge }
+
+        mutating func update(busy: Int64, total: Int64, now: UInt64) -> Double? {
+            defer { previous = (now, busy, total) }
+            guard let previous, now > previous.time, now - previous.time <= maximumAge,
+                  busy >= previous.busy, total > previous.total else { return nil }
+            return GraphicsResidency.share(busy - previous.busy, of: total - previous.total)
+        }
+    }
+
+    private var live = Interval(maximumAge: CPURates.maximumAge)
+    private var history = Interval(maximumAge: AverageBaselines.maximumAge)
 
     init?() {
         guard let library = dlopen("/usr/lib/libIOReport.dylib", RTLD_LAZY) else { return nil }
@@ -45,11 +61,10 @@ final class GraphicsResidency {
     }
 
     /// The busy part of the time since the last call. Nil after a long pause.
-    func busy(now: UInt64) -> Double? {
+    func busy(now: UInt64, forHistory: Bool = false) -> Double? {
         guard let (busy, total) = read() else { return nil }
-        defer { previous = (now, busy, total) }
-        guard let previous, now > previous.time, now - previous.time <= CPURates.maximumAge else { return nil }
-        return Self.share(busy - previous.busy, of: total - previous.total)
+        if forHistory { return history.update(busy: busy, total: total, now: now) }
+        return live.update(busy: busy, total: total, now: now)
     }
 
     static func share(_ busy: Int64, of total: Int64) -> Double? { total > 0 && busy >= 0 ? min(1, Double(busy) / Double(total)) : nil }
@@ -59,10 +74,13 @@ final class GraphicsResidency {
               let list = reading["IOReportChannels"] as? [NSDictionary] else { return nil }
         for channel in list where name(channel)?.takeUnretainedValue() as String? == "GPUPH" {
             var busy: Int64 = 0, total: Int64 = 0
-            for index in 0..<count(channel) {
+            let states = count(channel)
+            guard states > 0 else { return nil }
+            for index in 0..<states {
                 let time = residency(channel, index)
+                guard time >= 0, let state = stateName(channel, index)?.takeUnretainedValue() as String? else { return nil }
                 total += time
-                if let state = stateName(channel, index)?.takeUnretainedValue() as String?, !["OFF", "IDLE", "DOWN"].contains(state) { busy += time }
+                if !["OFF", "IDLE", "DOWN"].contains(state) { busy += time }
             }
             return total > 0 ? (busy, total) : nil
         }

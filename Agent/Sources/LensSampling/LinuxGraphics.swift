@@ -30,18 +30,20 @@ extension HostSampler {
     }
 
     /// Percent of the time since the last sample the GPU was not asleep.
-    private func awakeShare(_ file: String) -> UInt64? {
+    private func awakeShare(_ file: String, forHistory: Bool) -> UInt64? {
         guard let asleep = files.number(file) else { return nil }
         let now = Clock.monotonic()
-        defer { sleeps[file] = (now, asleep) }
-        guard let last = sleeps[file], now > last.time, now - last.time <= CPURates.maximumAge, asleep >= last.asleep else { return nil }
+        let last = forHistory ? baselines.sleeps[file] : sleeps[file]
+        if forHistory { baselines.sleeps[file] = (now, asleep) } else { sleeps[file] = (now, asleep) }
+        let age = forHistory ? AverageBaselines.maximumAge : CPURates.maximumAge
+        guard let last, now > last.time, now - last.time <= age, asleep >= last.asleep else { return nil }
         let elapsed = now - last.time
         return 100 - min(100, (asleep - last.asleep) * 100 / elapsed)
     }
 
-    func graphics() -> [GPUSample] {
+    func graphics(forHistory: Bool) -> [GPUSample] {
         cards.map { card in
-            let load = card.busyFile.flatMap { files.number($0) } ?? card.sleepFile.flatMap(awakeShare)
+            let load = card.busyFile.flatMap { files.number($0) } ?? card.sleepFile.flatMap { awakeShare($0, forHistory: forHistory) }
             return GPUSample(
                 name: card.name,
                 // The Tegra driver reports tenths of a percent.

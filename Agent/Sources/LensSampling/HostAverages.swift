@@ -19,9 +19,13 @@ struct AverageBaselines {
     var cpu = CPURates(maximumAge: maximumAge)
     var processes = ProcessCPURates(maximumAge: maximumAge)
     var graphics = ProcessCPURates(maximumAge: maximumAge)
+    /// Hardware busy time includes short-lived GPU clients that disappeared between samples.
+    var gpu: UInt16?
     #if os(macOS)
     /// Read by `ps` at moments of its own.
     var others = ProcessCPURates(maximumAge: maximumAge)
+    #else
+    var sleeps: [String: (time: UInt64, asleep: UInt64)] = [:]
     #endif
 }
 
@@ -50,8 +54,7 @@ extension HostSampler {
     /// Averages since the previous call. Nil without one in the last minutes.
     public func averages() -> HostAverages? {
         let now = Clock.monotonic()
-        guard let sample = system() else { return nil }
-        let cpu = baselines.cpu.update(cpuTicks(), now: now)
+        guard let sample = system(forHistory: true) else { return nil }
         let (times, identities) = processTimes()
         var loads = baselines.processes.update(times, now: now)
         #if os(macOS)
@@ -62,14 +65,14 @@ extension HostSampler {
         let hadGraphics = !graphicsTimes.isEmpty
         graphicsTimes = readGraphicsTimes()
         let graphics = baselines.graphics.update(graphicsTimes, now: now)
-        guard let cpu else { return nil }
-        // Where the driver counts GPU time, its sum is a true average. Elsewhere take the reading.
-        let gpu: UInt16? = hadGraphics && !graphicsTimes.isEmpty
+        guard let cpu = sample.cpu else { return nil }
+        // Without hardware residency counters, estimate from the surviving clients or the driver.
+        let fallback: UInt16? = hadGraphics && !graphicsTimes.isEmpty
             ? UInt16(clamping: min(1000, graphics.values.reduce(0, +)))
             : sample.gpus.compactMap(\.utilization).max().map { UInt16(clamping: min(100, $0) * 10) }
         let used = sample.total - min(sample.total, sample.free + sample.files)
         return HostAverages(
-            cpu: UInt16(clamping: cpu.total), gpu: gpu, memory: sample.total > 0 ? UInt16(clamping: used * 1000 / sample.total) : 0,
+            cpu: UInt16(clamping: cpu), gpu: baselines.gpu ?? fallback, memory: sample.total > 0 ? UInt16(clamping: used * 1000 / sample.total) : 0,
             swap: UInt32(clamping: (sample.swapUsed ?? 0) >> 20), topCPU: ProgramNames.top(loads, identities),
             topGPU: ProgramNames.top(graphics, identities))
     }

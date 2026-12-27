@@ -43,7 +43,9 @@ public final class HostSampler {
 
     // MARK: System
 
-    public func system() -> SystemSample? {
+    public func system() -> SystemSample? { system(forHistory: false) }
+
+    func system(forHistory: Bool) -> SystemSample? {
         guard let text = files.read("/proc/meminfo") else { return nil }
         let memory = ProcText.memory(text)
         guard memory.total > 0 else { return nil }
@@ -68,16 +70,17 @@ public final class HostSampler {
         let cached = take(cache)
 
         let now = Clock.monotonic()
-        let rates = files.read("/proc/stat").flatMap { cpu.update(ProcText.cpu($0), now: now) }
+        let ticks = cpuTicks()
+        let rates = forHistory ? baselines.cpu.update(ticks, now: now) : cpu.update(ticks, now: now)
         let paging = pagingCounters()
-        if let rates { cores = rates.cores }
+        if !forHistory, let rates { cores = rates.cores }
         let disk = Volume.root()
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: anonymous, compressed: zipped, wired: wired,
             files: cached, free: free, pressure: pressure(memory),
             swapUsed: memory.swapTotal - min(memory.swapTotal, memory.swapFree), swapTotal: memory.swapTotal,
             swapIns: paging.read, swapOuts: paging.written, cpu: rates?.total, load: loadAverage(),
-            diskTotal: disk?.total, diskFree: disk?.free, gpus: graphics()
+            diskTotal: disk?.total, diskFree: disk?.free, gpus: graphics(forHistory: forHistory)
         )
     }
 }

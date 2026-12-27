@@ -137,12 +137,35 @@ private func bytes(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] 
     #expect(reads[7]! == before + 1)
 }
 
+@Test func collectingHistoryDoesNotStartTheLiveCPUInterval() throws {
+    let sampler = HostSampler()
+    #expect(sampler.averages() == nil)
+    usleep(100_000)
+    let first = try #require(sampler.system())
+    #expect(first.cpu == nil)
+    #expect(sampler.cores.isEmpty)
+    #expect(sampler.averages()?.cpu != nil)
+    #expect(sampler.cores.isEmpty)
+    #expect(sampler.system()?.cpu != nil)
+}
+
 @Test func psTellsTheTimeOfEveryProcess() {
     let times = PsText.parse("    1  45:07.12\n  420 8196:55.93\n 99999   0:00.00\n7 1:02:03\nnonsense\n8 1:xx.00\n9 1:00.5\n")
     #expect(times == [1: 2_707_120_000_000, 420: 491_815_930_000_000, 99999: 0, 7: 3_723_000_000_000])
 }
 
 #if os(macOS)
+@Test func historyRetainsTheWholeMinuteOfGPUTime() {
+    var history = GraphicsResidency.Interval(maximumAge: AverageBaselines.maximumAge)
+    var live = GraphicsResidency.Interval(maximumAge: CPURates.maximumAge)
+    #expect(history.update(busy: 0, total: 0, now: 0) == nil)
+    #expect(live.update(busy: 250, total: 950, now: 57_000) == nil)
+    #expect(history.update(busy: 250, total: 1000, now: 60_100) == 0.25)
+    #expect(live.update(busy: 250, total: 1000, now: 60_100) == 0)
+    #expect(history.update(busy: 100, total: 1500, now: 120_100) == nil)
+    #expect(history.update(busy: 200, total: 2000, now: 320_100) == nil)
+}
+
 @Test func rootProcessesShowTheirLoad() throws {
     let sampler = HostSampler()
     func ps() throws -> String {

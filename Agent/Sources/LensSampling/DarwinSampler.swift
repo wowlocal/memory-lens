@@ -20,7 +20,6 @@ public final class HostSampler {
     /// CPU use of other users' processes, which the kernel tells only to `ps`.
     public private(set) var otherLoads: [Int32: UInt64] = [:]
 
-    func cpuTicks() -> [ProcText.CPUTicks] { DarwinCounters.cpu() }
     func readGraphicsTimes() -> [Int32: UInt64] { DarwinGraphics.processTimes() }
 
     /// CPU time in nanoseconds and the path or name of every process within reach.
@@ -49,15 +48,20 @@ public final class HostSampler {
         processGPU.update(DarwinGraphics.processTimes(), now: Clock.monotonic()).filter { $0.value > 0 }
     }
 
-    public func system() -> SystemSample? {
+    public func system() -> SystemSample? { system(forHistory: false) }
+
+    func system(forHistory: Bool) -> SystemSample? {
         guard let memory = DarwinCounters.memory() else { return nil }
         let now = Clock.monotonic()
-        let rates = cpu.update(DarwinCounters.cpu(), now: now)
-        if let rates { cores = rates.cores }
+        let ticks = DarwinCounters.cpu()
+        let rates = forHistory ? baselines.cpu.update(ticks, now: now) : cpu.update(ticks, now: now)
+        if !forHistory, let rates { cores = rates.cores }
         let disk = Volume.root()
         var gpus = DarwinGraphics.read()
         // With a second card nobody knows which one the counters mean.
-        if gpus.count == 1, let busy = residency?.busy(now: now) { gpus[0].utilization = UInt64((busy * 100).rounded()) }
+        let busy = gpus.count == 1 ? residency?.busy(now: now, forHistory: forHistory) : nil
+        if forHistory { baselines.gpu = busy.map { UInt16(($0 * 1000).rounded()) } }
+        if let busy { gpus[0].utilization = UInt64((busy * 100).rounded()) }
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed,
             wired: memory.wired, files: memory.files, free: memory.free, pressure: DarwinCounters.pressure(),

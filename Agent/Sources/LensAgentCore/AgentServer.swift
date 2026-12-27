@@ -31,6 +31,8 @@ public final class AgentServer {
     let clock: Helper?
     /// Nil when it was turned off.
     let history: HistoryKeeper?
+    /// The history waits for this minute's CPU times without blocking other clients.
+    private var historyWaitingForClock = false
     /// The Tailscale program, unless introductions are turned off.
     let tailscale: String?
     var connections: [Connection] = []
@@ -113,7 +115,8 @@ public final class AgentServer {
         }
         if accepting { entries += listeners.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) } }
 
-        let deadlines = connections.compactMap(\.deadline) + helpers.compactMap(\.deadline) + disks.compactMap(\.worker.deadline) + [acceptAgainAt, history?.due].compactMap { $0 }
+        let nextHistory = historyWaitingForClock ? nil : history?.due
+        let deadlines = connections.compactMap(\.deadline) + helpers.compactMap(\.deadline) + disks.compactMap(\.worker.deadline) + [acceptAgainAt, nextHistory].compactMap { $0 }
         var wait: Int32 = -1
         if let next = (deadlines + [limit.map { now + $0 }].compactMap { $0 }).min() {
             wait = Int32(clamping: next > now ? next - now : 0)
@@ -143,9 +146,14 @@ public final class AgentServer {
         for helper in helpers where helper.deadline.map({ now >= $0 }) == true { helper.stop() }
         for job in disks where job.worker.deadline.map({ now >= $0 }) == true { finish(job, with: .failed, now: now) }
         connections.filter { $0.hasExpired(now: now) }.forEach(drop)
-        if let history, now >= history.due { history.record(sampler.averages(), now: now)
-            // For the next minute.
-            if let clock, !clock.isRunning { clock.start(now: now) }
+        if let history, now >= history.due {
+            if let clock, !historyWaitingForClock, !clock.isRunning,
+               clock.lastStart.map({ now >= $0 + max(Self.clockInterval, clock.fairInterval) }) ?? true {
+                clock.start(now: now)
+            }
+            // While ps runs, poll its pipe or its timeout instead of the expired history deadline.
+            historyWaitingForClock = clock?.isRunning == true
+            if !historyWaitingForClock { history.record(sampler.averages(), now: now) }
         }
         serve(now: now)
         for connection in connections where connection.hasOutput {
