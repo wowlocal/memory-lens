@@ -12,7 +12,8 @@ public enum DiskCommand {
       -d, --depth N     Levels to show (default 1, at most 5)
       -b, --builds      Instead of the items: all folders inside, however deep, that builds left behind
       -u, --untracked   The same for other folders that git ignores
-      -r, --refresh     Bring the last scan up to date. On macOS only folders that changed are read
+      -r, --refresh     Bring PATH up to date and leave the rest of the last scan as it was. On macOS
+                        only folders that changed are read
       --full            Scan everything again
       --threads N       Threads to scan with (default \(DiskScanner.defaultThreads) here)
       --max-age MIN     Scan again if the last scan is older (default 1440)

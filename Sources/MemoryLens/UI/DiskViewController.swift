@@ -74,7 +74,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         trail.setHuggingPriority(.defaultLow, for: .horizontal)
         refreshButton.image = Icons.symbol("arrow.clockwise", size: 12)
         refreshButton.bezelStyle = .glass
-        refreshButton.toolTip = "Просканировать заново (⌘R)"
+        refreshButton.toolTip = "Пересчитать эту папку (⌘R)"
         refreshButton.target = self
         refreshButton.action = #selector(rescan)
         stopButton.title = "Остановить"

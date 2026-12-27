@@ -191,12 +191,16 @@ public final class DiskScanner: @unchecked Sendable {
 
     /// Brings an earlier scan of the same folder up to date: reads only the folders that changed
     /// since. Nil when that is impossible and `run` has to read everything.
-    public func update(_ old: DiskTree, threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
+    ///
+    /// With `path`, only inside that folder. The rest keeps its sizes and its age.
+    public func update(_ old: DiskTree, only path: String? = nil, threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
         #if canImport(Darwin)
         guard old.root == root, let before = old.origin, let now = tree.origin, before.journal == now.journal, before.hadAccess == now.hadAccess,
               tree.scannedAt < before.fullScanAt + Self.longestWithoutFullScan,
-              let changes = DiskChanges.since(.init(event: before.event, journal: before.journal), in: root) else { return nil }
-        return update(old, changed: changes.folders, whole: changes.whole, threads: threads)
+              let changes = DiskChanges.since(.init(event: before.event, journal: before.journal), in: path ?? root) else { return nil }
+        guard let path, path != root else { return update(old, changed: changes.folders, whole: changes.whole, threads: threads) }
+        guard let index = old.index(of: path), changes.whole.allSatisfy({ $0.hasPrefix(path + "/") }) else { return nil }
+        return update(old, changed: changes.folders.filter { $0 == path || $0.hasPrefix(path + "/") }, whole: changes.whole, part: index, threads: threads)
         #else
         return nil
         #endif
@@ -205,13 +209,10 @@ public final class DiskScanner: @unchecked Sendable {
     /// Scans one folder again and leaves the rest as it was. Works on every system.
     func recount(_ path: String, in old: DiskTree, threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
         guard old.root == root, path != root, let index = old.index(of: path) else { return nil }
-        var old = old
-        old.recounted = old.recounted.filter { $0.folder != Int32(index) }.suffix(63) + [.init(folder: Int32(index), scannedAt: tree.scannedAt)]
-        // The rest is still as old as before, so the journal will be asked from the same moment.
-        return update(old, changed: [], whole: [path], isPart: true, threads: threads)
+        return update(old, changed: [], whole: [path], part: index, threads: threads)
     }
 
-    func update(_ old: DiskTree, changed: Set<String>, whole: Set<String>, isPart: Bool = false, threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
+    func update(_ old: DiskTree, changed: Set<String>, whole: Set<String>, part: Int? = nil, threads: Int = DiskScanner.defaultThreads) -> DiskTree? {
         let whole = old.nearest(whole)
         guard !whole.contains(0) else { return nil }
         var dirty = old.nearest(changed).union(whole)
@@ -220,12 +221,20 @@ public final class DiskScanner: @unchecked Sendable {
             origin?.fullScanAt = old.origin?.fullScanAt ?? 0
             let scannedAt = tree.scannedAt
             tree = old
-            if !isPart { (tree.scannedAt, tree.origin, tree.recounted) = (scannedAt, origin, []) }
+            // The rest of a tree is still as old as before, so the journal will be asked from the same moment.
+            if let part {
+                tree.recounted = old.recounted.filter { $0.folder != Int32(part) }.suffix(63) + [.init(folder: Int32(part), scannedAt: scannedAt)]
+            } else {
+                (tree.scannedAt, tree.origin, tree.recounted) = (scannedAt, origin, [])
+            }
+            var isInside = [Bool](repeating: part == nil, count: tree.folders.count)
+            if let part { isInside[part] = true }
             tree.undoSums()
             var known: [Int32: [[UInt8]: Int32]] = [:]
             for index in tree.folders.indices {
-                if !isPart, tree.folders[index].allocated >= Self.alwaysRead { dirty.insert(index) }
                 let parent = tree.folders[index].parent
+                if parent >= 0, isInside[Int(parent)] { isInside[index] = true }
+                if isInside[index], tree.folders[index].allocated >= Self.alwaysRead { dirty.insert(index) }
                 guard index > 0 else { continue }
                 if whole.contains(Int(parent)) || removed.contains(parent) {
                     removed.insert(Int32(index))

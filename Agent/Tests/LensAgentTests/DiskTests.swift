@@ -267,7 +267,15 @@ private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
     try #require(old.origin != nil)
     try change(root)
     try await Task.sleep(for: .seconds(2))
+    // One folder alone: the others stay as they were.
+    let part = try #require(DiskScanner(root.path)?.update(old, only: root.path + "/same"))
+    let same = try #require(part.index(of: root.path + "/same"))
+    #expect(part.folders[same].allocated >= 5 << 20 && part.time(of: same) >= old.scannedAt && part.origin == old.origin)
+    #expect(part.index(of: root.path + "/gone") != nil && part.index(of: root.path + "/added") == nil)
+    // What it left out is still found afterwards.
+    let later = try #require(DiskScanner(root.path)?.update(part))
     let new = try #require(DiskScanner(root.path)?.update(old))
+    #expect(later.allocated == new.allocated && later.files == new.files)
     let full = try #require(DiskScanner(root.path)?.run())
     #expect(new.allocated == full.allocated && new.files == full.files)
     #expect(new.origin?.fullScanAt == old.origin?.fullScanAt)
