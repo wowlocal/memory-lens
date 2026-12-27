@@ -48,7 +48,7 @@ final class DiskAccessPanel: NSObject {
         fill([
             step(1, "Откройте «Полный доступ к диску»", "Системные настройки → Конфиденциальность и безопасность", open),
             step(2, programs.count > 1 ? "Перетащите обе программы в список" : "Перетащите программу в список", "Прямо отсюда, мышью. Если программа уже в списке, этот шаг не нужен.", list),
-            step(3, "Включите переключатели", "macOS спросит пароль и может предложить перезапустить Memory Lens. Соглашайтесь."),
+            step(3, programs.count > 1 ? "Включите переключатели" : "Включите переключатель", "macOS спросит пароль и может предложить перезапустить Memory Lens. Соглашайтесь."),
         ], buttons: [done])
         for (program, row) in rows { list.setAccessibilityLabel(program.title); row.widthAnchor.constraint(equalToConstant: 420).isActive = true }
     }

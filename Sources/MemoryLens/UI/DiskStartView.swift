@@ -41,7 +41,7 @@ final class DiskPlacesView: NSStackView {
         let footer = NSStackView(views: [age, NSView(), recount])
         let lock = NSImageView(image: Icons.symbol("lock.shield", size: 18))
         lock.contentTintColor = .systemOrange
-        let closed = NSTextField.label("macOS закрывает часть папок, их размер не попадёт в подсчёт", size: 13)
+        let closed = NSTextField.label("macOS закрывает часть папок, их не посчитать", size: 13)
         closed.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let allow = NSButton(title: "Открыть доступ…", target: self, action: #selector(allowAccess))
         allow.bezelStyle = .glass
