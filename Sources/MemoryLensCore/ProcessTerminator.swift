@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import Darwin
 
@@ -97,3 +98,4 @@ package enum ProcessTerminator {
         }
     }
 }
+#endif

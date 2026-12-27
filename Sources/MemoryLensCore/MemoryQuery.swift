@@ -45,7 +45,7 @@ package enum Metric: Int, CaseIterable, Sendable {
 
 /// Process table columns, usable as sort keys.
 package enum ProcessSortKey: String, CaseIterable, Sendable {
-    case name, pid, parent, footprint, compressed
+    case name, pid, parent, footprint, compressed, cpu
 
     /// Numeric columns sort largest first by default; text and PID ascending.
     package var defaultAscending: Bool { self == .name || self == .pid || self == .parent }
@@ -179,6 +179,9 @@ package enum MemoryQuery {
             case .footprint, .compressed:
                 let a = (key == .footprint ? lhs.footprint : lhs.compressed) ?? 0
                 let b = (key == .footprint ? rhs.footprint : rhs.compressed) ?? 0
+                if a != b { return ascending ? a < b : a > b }
+            case .cpu:
+                let a = lhs.cpu ?? -1, b = rhs.cpu ?? -1
                 if a != b { return ascending ? a < b : a > b }
             }
             return key == .pid && !ascending ? lhs.id > rhs.id : lhs.id < rhs.id

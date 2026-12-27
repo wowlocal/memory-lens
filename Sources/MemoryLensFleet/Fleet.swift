@@ -1,0 +1,170 @@
+import Foundation
+import LensWire
+import MemoryLensCore
+import Network
+import Observation
+
+/// Every machine this device watches.
+///
+/// The design follows Rex. Agents are equal and none is a server for the others. One of them is
+/// this device's *home*: it keeps the shared list of machines, so a phone paired with the home
+/// alone sees them all. Without the home everything still works from the list saved here, and
+/// changes wait until the home answers.
+@MainActor @Observable
+package final class Fleet {
+    package private(set) var machines: [RemoteMachine] = []
+    package internal(set) var home: MachineID?
+    /// Why the saved list could not be read or written, for the user to see.
+    package private(set) var storageError: String?
+
+    @ObservationIgnored let storage: FleetStorage
+    @ObservationIgnored let identity: IdentityKey
+    @ObservationIgnored package let deviceName: String
+    @ObservationIgnored var archive = FleetArchive()
+    /// Machines known to be in the home's list, and those on their way there.
+    @ObservationIgnored var sharing: Set<MachineID> = []
+    @ObservationIgnored var sending: Set<MachineID> = []
+    @ObservationIgnored private var monitor: NWPathMonitor?
+    @ObservationIgnored private var knowsPath = false
+    @ObservationIgnored private var canSave = true
+
+    /// Seconds between updates of the overview.
+    package var overviewInterval = 5 { didSet { if overviewInterval != oldValue { updateDemand() } } }
+    /// Whether the app is on screen. Everything disconnects while it is not.
+    package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
+    /// Whether all machines are visible, or only the ones opened in detail.
+    package var showsOverview = true { didSet { if showsOverview != oldValue { updateDemand() } } }
+    /// Machines open in detail. The value says whether their process list is visible too.
+    package var opened: [MachineID: Bool] = [:] { didSet { if opened != oldValue { updateDemand() } } }
+
+    package init(storage: FleetStorage, deviceName: String) throws {
+        self.storage = storage
+        self.deviceName = deviceName
+        identity = try storage.identity()
+        do {
+            archive = try storage.load() ?? FleetArchive()
+        } catch {
+            // Keep the damaged file for repair instead of overwriting it.
+            canSave = false
+            storageError = "Не удалось прочитать список компьютеров: \(error.localizedDescription)"
+        }
+        home = archive.home
+        sharing = Set(archive.hosts.filter(\.isShared).map(\.key))
+        machines = archive.hosts.compactMap { saved in saved.record.map { RemoteMachine(host: $0, address: saved.lastAddress) } }
+        sort()
+    }
+
+    package var publicKey: [UInt8] { identity.publicKey }
+    package func machine(_ id: MachineID) -> RemoteMachine? { machines.first { $0.id == id } }
+    package var totals: FleetTotals { FleetTotals(machines.filter(\.isOnline).compactMap(\.sample)) }
+
+    // MARK: Activity
+
+    private func resume() {
+        updateDemand()
+        machines.forEach(start)
+        let monitor = NWPathMonitor()
+        knowsPath = false
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                // The first report describes the network we already started on.
+                if self.knowsPath { self.reconnect() }
+                self.knowsPath = true
+            }
+        }
+        monitor.start(queue: .main)
+        self.monitor = monitor
+    }
+
+    private func suspend() {
+        monitor?.cancel()
+        monitor = nil
+        machines.forEach { $0.stop() }
+        save()
+    }
+
+    /// Retries machines that do not answer now, without waiting for their next attempt.
+    package func reconnect() {
+        guard isActive else { return }
+        for machine in machines where !machine.isOnline {
+            machine.stop()
+            start(machine)
+        }
+    }
+
+    package func refresh() {
+        machines.filter(\.isOnline).forEach { $0.refresh() }
+        reconnect()
+    }
+
+    private func start(_ machine: RemoteMachine) {
+        guard isActive else { return }
+        machine.start(identity: identity, deviceName: deviceName) { [weak self] machine, event in
+            switch event {
+            case let .welcomed(info): self?.update(machine, from: info)
+            case let .roster(roster): self?.synchronize(machine, roster)
+            }
+        }
+    }
+
+    private func updateDemand() {
+        for machine in machines {
+            var demand = Demand()
+            if let showsProcesses = opened[machine.id] {
+                demand.system = .seconds(2)
+                demand.processes = showsProcesses ? .seconds(3) : nil
+            } else if showsOverview {
+                demand.system = .seconds(overviewInterval)
+            }
+            machine.demand = demand
+        }
+    }
+
+    // MARK: List
+
+    func add(_ host: HostRecord, address: String? = nil, isShared: Bool) {
+        let id = Hex.encode(host.key)
+        if let known = machine(id) {
+            known.host = host
+            known.address = address ?? known.address
+        } else {
+            let machine = RemoteMachine(host: host, address: address)
+            machines.append(machine)
+            start(machine)
+        }
+        if isShared { sharing.insert(id) }
+        sort()
+        updateDemand()
+        save()
+    }
+
+    func drop(_ id: MachineID) {
+        machine(id)?.stop()
+        machines.removeAll { $0.id == id }
+        opened[id] = nil
+        sharing.remove(id)
+        if home == id { home = nil }
+        save()
+    }
+
+    private func sort() {
+        machines.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func save() {
+        guard canSave else { return }
+        archive.home = home
+        archive.hosts = machines.map {
+            FleetArchive.Host(key: $0.id, name: $0.host.name, port: $0.host.port, addresses: $0.host.addresses,
+                              lastAddress: $0.address, isShared: sharing.contains($0.id))
+        }
+        do {
+            try storage.save(archive)
+            storageError = nil
+        } catch {
+            storageError = "Не удалось сохранить список компьютеров: \(error.localizedDescription)"
+        }
+    }
+}

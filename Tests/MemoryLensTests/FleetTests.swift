@@ -1,0 +1,159 @@
+import Foundation
+import LensAgentCore
+import LensWire
+import Testing
+@testable import MemoryLensCore
+@testable import MemoryLensFleet
+
+/// An agent on a loopback port, stepping on its own thread.
+private final class TestAgent: @unchecked Sendable {
+    let store: StateStore
+    let host: HostRecord
+    private let lock = NSLock()
+    private var stopping = false
+    private let done = DispatchSemaphore(value: 0)
+
+    init(_ name: String, port: UInt16 = 0, directory: String? = nil) throws {
+        store = try StateStore(directory: directory ?? temporaryDirectory().path)
+        nonisolated(unsafe) let server = try AgentServer(store: store, port: port, addresses: ["127.0.0.1"], name: name)
+        host = HostRecord(key: server.publicKey, name: name, port: server.port, addresses: ["127.0.0.1"])
+        Thread.detachNewThread { [self] in
+            while !lock.withLock({ stopping }) { server.step(limit: 20) }
+            done.signal()
+        }
+    }
+
+    func link() throws -> PairingLink {
+        let invitation = try store.invite()
+        return PairingLink(host: host, token: invitation.token, expiresAt: invitation.expiresAt)
+    }
+
+    func stop() {
+        lock.withLock { stopping = true }
+        done.wait()
+    }
+}
+
+private func temporaryDirectory() -> URL { FileManager.default.temporaryDirectory.appending(path: "lens-\(UUID().uuidString)") }
+
+@MainActor private func makeFleet(_ name: String, at directory: URL = temporaryDirectory()) throws -> Fleet {
+    let fleet = try Fleet(storage: FleetStorage(directory: directory), deviceName: name)
+    fleet.isActive = true
+    return fleet
+}
+
+@MainActor private func eventually(_ what: String, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(15)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("Timed out: \(what)")
+            throw CancellationError()
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+@Suite(.serialized) @MainActor struct FleetTests {
+    @Test func streamsMemoryAndProcessesOfAPairedMachine() async throws {
+        let agent = try TestAgent("mini")
+        defer { agent.stop() }
+        let fleet = try makeFleet("Mac")
+        defer { fleet.isActive = false }
+        let machine = try await fleet.pair(try agent.link())
+        #expect(fleet.home == machine.id)
+        try await eventually("overview") { machine.memory != nil }
+        #expect(machine.snapshot == nil)  // nobody asked for processes yet
+        #expect(fleet.totals.memory.total == machine.memory?.physical.total)
+
+        fleet.opened = [machine.id: true]
+        try await eventually("processes") { machine.snapshot != nil }
+        #expect(machine.snapshot?.groupID(containing: getpid()) != nil)
+        let details = await machine.inspect(getpid())
+        #expect(details?.pid == getpid())
+    }
+
+    @Test func aPhonePairedWithTheHomeSeesEveryMachine() async throws {
+        let home = try TestAgent("home"), box = try TestAgent("box")
+        defer { home.stop(); box.stop() }
+        let mac = try makeFleet("Mac"), phone = try makeFleet("iPhone")
+        defer { mac.isActive = false; phone.isActive = false }
+        try await mac.pair(try home.link())
+        try await mac.pair(try box.link())
+        try await eventually("the home learns both machines") { (try? home.store.hosts().count) == 2 }
+
+        try await phone.pair(try await mac.invitation())
+        try await eventually("the phone reads both machines") {
+            phone.machines.count == 2 && phone.machines.allSatisfy { $0.memory != nil }
+        }
+
+        // Removing a machine on one device removes it on the other.
+        let boxID = Hex.encode(box.host.key)
+        mac.remove(boxID)
+        try await eventually("the phone forgets the box") { phone.machine(boxID) == nil }
+        #expect(phone.machines.count == 1)
+
+        // A device shut out of the home is shut out for good.
+        let device = try #require(mac.devices.first { $0.name == "iPhone" })
+        mac.revoke(device)
+        try await eventually("the phone is turned away") { phone.machines.first?.state == .offline(.rejected(.notPaired)) }
+    }
+
+    @Test func reconnectsAfterAnAgentRestarts() async throws {
+        let directory = temporaryDirectory()
+        let first = try TestAgent("mini", directory: directory.path)
+        let fleet = try makeFleet("Mac")
+        defer { fleet.isActive = false }
+        let machine = try await fleet.pair(try first.link())
+        try await eventually("online") { machine.memory != nil }
+        first.stop()
+        try await eventually("offline") { !machine.isOnline }
+        let second = try TestAgent("mini", port: first.host.port, directory: directory.path)
+        defer { second.stop() }
+        try await eventually("online again") { machine.isOnline }
+    }
+
+    @Test func listSurvivesARelaunchAndADamagedFileIsKept() async throws {
+        let agent = try TestAgent("mini")
+        defer { agent.stop() }
+        let directory = temporaryDirectory()
+        let fleet = try makeFleet("Mac", at: directory)
+        let id = try await fleet.pair(try agent.link()).id
+        fleet.isActive = false
+        let again = try Fleet(storage: FleetStorage(directory: directory), deviceName: "Mac")
+        #expect(again.machines.map(\.id) == [id] && again.home == id && again.publicKey == fleet.publicKey)
+
+        let file = directory.appending(path: "machines.json")
+        try Data("{ damaged".utf8).write(to: file)
+        let damaged = try Fleet(storage: FleetStorage(directory: directory), deviceName: "Mac")
+        damaged.save()
+        #expect(damaged.storageError != nil)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ damaged")
+    }
+
+    @Test func aSpentLinkAndAStrangerAreExplained() async throws {
+        let agent = try TestAgent("mini"), other = try TestAgent("other")
+        defer { agent.stop(); other.stop() }
+        let link = try agent.link()
+        try await makeFleet("A").pair(link)
+        await #expect(throws: LinkError.rejected(.badToken)) { try await makeFleet("B").pair(link) }
+        // The address now belongs to another machine.
+        var moved = try agent.link()
+        moved.host.port = other.host.port
+        await #expect(throws: LinkError.wrongAgent) { try await makeFleet("C").pair(moved) }
+    }
+}
+
+@Test func totalsAddUpOnlyWhatMachinesReport() {
+    let gib: UInt64 = 1 << 30
+    let server = SystemSample(uptimeMilliseconds: 1, total: 64 * gib, anonymous: 20 * gib, compressed: 0, wired: 4 * gib,
+                              files: 30 * gib, free: 10 * gib, cpu: 500, cores: [50, 50], diskTotal: 100 * gib, diskFree: 25 * gib,
+                              gpus: [GPUSample(name: "a", utilization: 80, memoryUsed: 6 * gib, memoryTotal: 24 * gib)])
+    let mac = SystemSample(uptimeMilliseconds: 1, total: 16 * gib, anonymous: 8 * gib, compressed: 2 * gib, wired: 2 * gib,
+                           files: 2 * gib, free: 2 * gib, gpus: [GPUSample(name: "m", utilization: 20, memoryUsed: gib)])
+    let totals = FleetTotals([server, mac])
+    #expect(totals.memory.used == 36 * gib && totals.memory.total == 80 * gib && totals.memory.machines == 2)
+    #expect(totals.cpu.used == 1000 && totals.cpu.total == 2000)
+    #expect(totals.disk.used == 75 * gib && totals.disk.machines == 1)
+    #expect(totals.gpu.fraction == 0.5 && totals.graphicsMemory.total == 24 * gib)
+    #expect(FleetTotals([]).memory.fraction == nil)
+}

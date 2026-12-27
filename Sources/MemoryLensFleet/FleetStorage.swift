@@ -1,0 +1,105 @@
+import Foundation
+import LensWire
+#if os(iOS)
+import Security
+#endif
+
+/// What a device remembers between launches.
+struct FleetArchive: Codable, Equatable {
+    struct Host: Codable, Equatable {
+        var key: String
+        var name: String
+        var port: UInt16
+        var addresses: [String]
+        var lastAddress: String?
+        /// Seen in the home's list. If it later disappears from there, another device removed it.
+        var isShared = false
+
+        var record: HostRecord? {
+            guard let key = Hex.decode(key), key.count == IdentityKey.length else { return nil }
+            return HostRecord(key: key, name: name, port: port, addresses: addresses)
+        }
+    }
+
+    var hosts: [Host] = []
+    var home: MachineID?
+    /// Machines removed here that the home does not know about yet.
+    var removals: Set<MachineID> = []
+    /// Devices to shut out, with the machines that have not confirmed it yet.
+    var revocations: [String: Set<MachineID>] = [:]
+}
+
+package struct FleetStorage: Sendable {
+    let directory: URL
+    /// Off in tests, which must not touch the real keychain.
+    let usesKeychain: Bool
+
+    package static let standard = FleetStorage(
+        directory: URL.applicationSupportDirectory.appending(path: "Memory Lens"), usesKeychain: true)
+
+    package init(directory: URL, usesKeychain: Bool = false) {
+        self.directory = directory
+        self.usesKeychain = usesKeychain
+    }
+
+    private var archiveURL: URL { directory.appending(path: "machines.json") }
+    private var identityURL: URL { directory.appending(path: "identity") }
+
+    /// Nil when nothing was saved yet. A file that cannot be read is an error, so that a damaged
+    /// list is never quietly replaced by an empty one.
+    func load() throws -> FleetArchive? {
+        guard FileManager.default.fileExists(atPath: archiveURL.path) else { return nil }
+        return try JSONDecoder().decode(FleetArchive.self, from: Data(contentsOf: archiveURL))
+    }
+
+    func save(_ archive: FleetArchive) throws {
+        try prepareDirectory()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(archive).write(to: archiveURL, options: .atomic)
+    }
+
+    private func prepareDirectory() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    // MARK: Identity
+
+    /// This device's private key. On iPhone and iPad it stays in the keychain and never leaves the
+    /// device. The Mac app has no signing team, so there the key is a file only its owner can
+    /// read, like an SSH key.
+    func identity() throws -> IdentityKey {
+        #if os(iOS)
+        if usesKeychain { return try keychainIdentity() }
+        #endif
+        if FileManager.default.fileExists(atPath: identityURL.path) {
+            guard let key = IdentityKey(raw: [UInt8](try Data(contentsOf: identityURL))) else { throw CocoaError(.fileReadCorruptFile) }
+            return key
+        }
+        try prepareDirectory()
+        let key = IdentityKey()
+        guard FileManager.default.createFile(atPath: identityURL.path, contents: Data(key.raw), attributes: [.posixPermissions: 0o600])
+        else { throw CocoaError(.fileWriteUnknown) }
+        return key
+    }
+
+    #if os(iOS)
+    private func keychainIdentity() throws -> IdentityKey {
+        let item: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: "memory-lens", kSecAttrAccount: "identity",
+        ]
+        var result: CFTypeRef?
+        let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecSuccess, let data = result as? Data, let key = IdentityKey(raw: [UInt8](data)) { return key }
+        guard status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        let key = IdentityKey()
+        let added = SecItemAdd(item.merging([
+            kSecValueData: Data(key.raw), kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]) { $1 } as CFDictionary, nil)
+        guard added == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(added)) }
+        return key
+    }
+    #endif
+}

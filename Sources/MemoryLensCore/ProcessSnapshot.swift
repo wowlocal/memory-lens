@@ -1,4 +1,5 @@
 import Foundation
+import LensWire
 
 /// One process as read from the kernel (or from `top` for processes we may not inspect).
 package struct ProcessRecord: Sendable {
@@ -9,6 +10,24 @@ package struct ProcessRecord: Sendable {
     package let name: String
     package var footprint: UInt64?
     package var compressed: UInt64?
+    /// Share of one core, so a busy multithreaded process exceeds 1. Agents report it.
+    package var cpu: Double?
+
+    package init(pid: Int32, parent: Int32, path: String?, name: String, footprint: UInt64?, compressed: UInt64?,
+                 cpu: Double? = nil) {
+        self.pid = pid
+        self.parent = parent
+        self.path = path
+        self.name = name
+        self.footprint = footprint
+        self.compressed = compressed
+        self.cpu = cpu
+    }
+
+    package init(_ process: WireProcess) {
+        self.init(pid: process.pid, parent: process.parent, path: process.path, name: process.name,
+                  footprint: process.footprint, compressed: process.compressed, cpu: process.cpu.map { Double($0) / 1000 })
+    }
 }
 
 package struct ProcessMemory: Identifiable, Sendable {
@@ -18,6 +37,7 @@ package struct ProcessMemory: Identifiable, Sendable {
     package let parentName: String?
     package let footprint: UInt64?
     package let compressed: UInt64?
+    package let cpu: Double?
 }
 
 package struct ProcessGroup: Identifiable, Sendable {
@@ -34,6 +54,7 @@ package struct ProcessGroup: Identifiable, Sendable {
     package let processes: [ProcessMemory]
     package let compressed: UInt64?
     package let footprint: UInt64?
+    package let cpu: Double?
 
     package init(id: String, name: String, kind: Kind, processes: [ProcessMemory]) {
         self.id = id
@@ -43,6 +64,7 @@ package struct ProcessGroup: Identifiable, Sendable {
         let totals = ProcessTotals(processes)
         compressed = totals.compressed
         footprint = totals.footprint
+        cpu = processes.reduce(nil) { sum, process in process.cpu.map { (sum ?? 0) + $0 } ?? sum }
     }
 }
 
@@ -142,7 +164,7 @@ package struct ProcessSnapshot: Sendable {
             let row = ProcessMemory(
                 id: record.pid, name: record.name,
                 parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
-                footprint: record.footprint, compressed: record.compressed
+                footprint: record.footprint, compressed: record.compressed, cpu: record.cpu
             )
             let group = group(for: record, identities: identities, memo: &memo)
             members[group, default: []].append(row)
@@ -237,7 +259,7 @@ package enum SamplingError: LocalizedError {
 
     package var errorDescription: String? {
         switch self {
-        case .noProcesses: "macOS не вернула показатели процессов."
+        case .noProcesses: "Система не вернула показатели процессов."
         case let .commandFailed(command, status): "Системная команда \(command) завершилась с кодом \(status)."
         }
     }

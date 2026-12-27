@@ -60,7 +60,8 @@ struct Options {
                 metricExplicit = true
             case "--sort", "-s":
                 let raw = try value(for: argument)
-                guard let key = ProcessSortKey(rawValue: raw.lowercased()) else {
+                // One reading has no CPU load: that takes two.
+                guard let key = ProcessSortKey(rawValue: raw.lowercased()), key != .cpu else {
                     throw UsageError("unknown sort '\(raw)': use name, pid, footprint or compressed")
                 }
                 sort = key

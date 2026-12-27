@@ -1,0 +1,145 @@
+#if os(iOS)
+import LensWire
+import MemoryLensCore
+import MemoryLensFleet
+import SwiftUI
+
+/// The processes of one program. Details of a process are asked for only when it is tapped.
+struct GroupView: View {
+    let machine: RemoteMachine
+    let groupID: ProcessGroup.ID
+    @State private var sort = ProcessSortKey.footprint
+    @State private var inspected: ProcessMemory?
+
+    var body: some View {
+        let group = machine.snapshot?.groups.first { $0.id == groupID }
+        List {
+            if let group {
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let path = group.kind.path {
+                            Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        HStack(alignment: .top, spacing: 24) {
+                            Stat(title: "Сейчас", value: Format.bytes(group.footprint))
+                            Stat(title: "Пик", value: Format.bytes(machine.footprintPeaks[group.id]))
+                            Stat(title: machine.terms.beforeCompression, value: Format.bytes(group.compressed))
+                            Stat(title: "CPU", value: group.cpu.percent)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } footer: {
+                    Text("CPU считается в долях одного ядра. Пик отсчитывается с подключения.")
+                }
+                Section(Format.processes(group.processes.count)) {
+                    ForEach(MemoryQuery.processes(in: group, sort: sort)) { process in
+                        Button { inspected = process } label: { ProcessRow(process: process, terms: machine.terms) }
+                            .foregroundStyle(.primary)
+                    }
+                }
+            } else {
+                ContentUnavailableView("Программа завершилась", systemImage: "moon.zzz")
+            }
+        }
+        .navigationTitle(group?.name ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu("Сортировка", systemImage: "arrow.up.arrow.down") {
+                Picker("Сортировка", selection: $sort) {
+                    Text("След в памяти").tag(ProcessSortKey.footprint)
+                    Text(machine.terms.compressedColumn).tag(ProcessSortKey.compressed)
+                    Text("CPU").tag(ProcessSortKey.cpu)
+                    Text("Имя").tag(ProcessSortKey.name)
+                    Text("PID").tag(ProcessSortKey.pid)
+                }
+            }
+        }
+        .sheet(item: $inspected) { ProcessInspectorView(machine: machine, process: $0) }
+    }
+}
+
+struct ProcessRow: View {
+    let process: ProcessMemory
+    let terms: MemoryTerms
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(process.name).lineLimit(1).truncationMode(.middle)
+                Text("PID \(String(process.id))" + (process.cpu.map { _ in " · CPU \(process.cpu.percent)" } ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(Format.bytes(process.footprint)).fontWeight(.medium)
+                if let compressed = process.compressed, compressed > 0 {
+                    Text("\(terms.beforeCompression.lowercased()) \(Format.bytes(compressed))").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .monospacedDigit()
+        .contentShape(.rect)
+    }
+}
+
+struct ProcessInspectorView: View {
+    let machine: RemoteMachine
+    let process: ProcessMemory
+    @Environment(\.dismiss) private var dismiss
+    @State private var details: ProcessDetails?
+    @State private var isLoading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("PID", String(process.id))
+                    if let chain = machine.snapshot?.processChain(for: process.id), chain.count > 1 {
+                        row("Цепочка запуска", chain.map { $0.name ?? "PID \($0.pid)" }.joined(separator: " → "))
+                    }
+                    row("След в памяти", Format.bytes(process.footprint))
+                    row(machine.terms.compressedColumn, Format.bytes(process.compressed))
+                }
+                Section {
+                    if let details {
+                        row("Исполняемый файл", details.path)
+                        row("Запущен", details.startedAt.map {
+                            Date(timeIntervalSince1970: Double($0) / 1000).formatted(
+                                .dateTime.day().month().year().hour().minute().second().locale(Locale(identifier: "ru_RU")))
+                        })
+                        row("Потоки", details.threads.map { String($0) })
+                        row("В RAM, с общими страницами", details.resident.map { Format.bytes($0) })
+                        row("В RAM, доля общих поделена", details.proportional.map { Format.bytes($0) })
+                        row("UID", details.user.map { String($0) })
+                        row("Роль", details.options.role?.rawValue)
+                        row("Подтип", details.options.utilitySubtype)
+                        row("Папка профиля", details.options.browserProfile)
+                        row("Порт отладки", details.options.debuggingPort.map { $0 == 0 ? "Автовыбор" : String($0) })
+                    } else if isLoading {
+                        HStack { ProgressView(); Text("Запрашиваем у компьютера…").foregroundStyle(.secondary) }
+                    } else {
+                        Text("Сведения недоступны: процесс завершился или компьютер не ответил.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(process.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+        .task {
+            details = await machine.inspect(process.id)
+            isLoading = false
+        }
+    }
+
+    @ViewBuilder private func row(_ title: String, _ value: String?) -> some View {
+        if let value {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                Text(value).textSelection(.enabled).monospacedDigit()
+            }
+        }
+    }
+}
+#endif

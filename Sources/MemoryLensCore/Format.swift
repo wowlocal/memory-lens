@@ -1,0 +1,81 @@
+import Foundation
+
+/// Russian number and size formatting shared by the apps.
+@MainActor
+package enum Format {
+    private static let locale = Locale(identifier: "ru_RU")
+
+    private static let decimal: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 1
+        formatter.maximumFractionDigits = 1
+        return formatter
+    }()
+
+    private static let rateFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 1
+        return formatter
+    }()
+
+    private static let percentFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .percent
+        formatter.maximumFractionDigits = 1
+        return formatter
+    }()
+
+    private static let integer: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        return formatter
+    }()
+
+    private static let time: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    package static func bytes(_ bytes: UInt64?) -> String {
+        guard let bytes else { return "—" }
+        let units: [(UInt64, String)] = [(1_073_741_824, "ГиБ"), (1_048_576, "МиБ"), (1_024, "КиБ")]
+        for (scale, unit) in units where bytes >= scale {
+            let value = decimal.string(from: NSNumber(value: Double(bytes) / Double(scale))) ?? ""
+            return "\(value) \(unit)"
+        }
+        return "\(bytes) Б"
+    }
+
+    package static func rate(_ value: Double) -> String {
+        rateFormatter.string(from: NSNumber(value: value)) ?? "0"
+    }
+
+    package static func percent(_ fraction: Double) -> String {
+        percentFormatter.string(from: NSNumber(value: fraction)) ?? ""
+    }
+
+    package static func count(_ value: Int) -> String {
+        integer.string(from: NSNumber(value: value)) ?? String(value)
+    }
+
+    package static func time(_ date: Date) -> String { time.string(from: date) }
+
+    /// Russian plural: 1 процесс, 2 процесса, 5 процессов.
+    package static func plural(_ value: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let mod10 = value % 10, mod100 = value % 100
+        let word = if mod10 == 1 && mod100 != 11 { one }
+            else if (2...4).contains(mod10) && !(12...14).contains(mod100) { few }
+            else { many }
+        return "\(count(value)) \(word)"
+    }
+
+    package static func processes(_ value: Int) -> String { plural(value, "процесс", "процесса", "процессов") }
+}

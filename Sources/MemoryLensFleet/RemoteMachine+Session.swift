@@ -1,0 +1,167 @@
+import Foundation
+import LensWire
+import MemoryLensCore
+
+/// Keeps one machine connected for as long as it is wanted.
+extension RemoteMachine {
+    /// Events the fleet reacts to.
+    enum Event { case welcomed(MachineInfo), roster(Roster) }
+
+    func start(identity: IdentityKey, deviceName: String, onEvent: @escaping @MainActor (RemoteMachine, Event) -> Void) {
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            var failures = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                // A machine that keeps failing stays "offline" between attempts instead of blinking.
+                if state == .paused { change(to: .connecting) }
+                do {
+                    try await session(identity: identity, deviceName: deviceName) { machine, event in
+                        failures = 0
+                        onEvent(machine, event)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    change(to: .offline(error as? LinkError ?? .closed))
+                }
+                failures += 1
+                // 1, 2, 4 … 30 s, spread out so that many machines do not reconnect in step.
+                let seconds = min(30, pow(2, Double(min(failures, 6) - 1))) * Double.random(in: 0.8...1.2)
+                try? await Task.sleep(for: .seconds(seconds))
+            }
+        }
+    }
+
+    func stop() {
+        worker?.cancel()
+        worker = nil
+        disconnect(CancellationError())
+        change(to: .paused)
+    }
+
+    private func disconnect(_ error: any Error) {
+        link?.close()
+        link = nil
+        roster = nil
+        let waiting = requests.values
+        requests = [:]
+        waiting.forEach { $0.resume(throwing: error) }
+    }
+
+    private func session(identity: IdentityKey, deviceName: String,
+                         onEvent: @escaping @MainActor (RemoteMachine, Event) -> Void) async throws {
+        let link = try await AgentLink.open(host, preferring: address, identity: identity)
+        guard !Task.isCancelled else {
+            link.close()
+            throw CancellationError()
+        }
+        self.link = link
+        lastMessage = .now
+        let watchdog = Task { [weak self] in await self?.watch(link) }
+        defer {
+            watchdog.cancel()
+            if self.link === link { disconnect(LinkError.closed) }
+        }
+        link.send(.hello(revision: Wire.revision, name: deviceName, token: nil))
+
+        try await withTaskCancellationHandler {
+            for try await update in Self.updates(from: link) {
+                lastMessage = .now
+                switch update {
+                case let .message(.welcome(info)):
+                    self.info = info
+                    address = link.address
+                    change(to: .online)
+                    subscribe()
+                    onEvent(self, .welcomed(info))
+                case let .message(.rejected(reason)): throw LinkError.rejected(reason)
+                case let .message(.roster(roster)):
+                    self.roster = roster
+                    onEvent(self, .roster(roster))
+                case let .message(.system(sample)): record(sample)
+                case let .snapshot(snapshot): record(snapshot)
+                case let .message(message):
+                    switch message {
+                    case let .details(request, _), let .result(request, _, _):
+                        requests.removeValue(forKey: request)?.resume(returning: message)
+                    default: break
+                    }
+                }
+            }
+        } onCancel: { link.close() }
+        throw LinkError.closed
+    }
+
+    enum Update: Sendable { case message(AgentMessage), snapshot(ProcessSnapshot) }
+
+    /// Rebuilds process lists away from the main thread.
+    private nonisolated static func updates(from link: AgentLink) -> AsyncThrowingStream<Update, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                var decoder = ProcessFrameDecoder()
+                var paths: [String: ProcessSnapshot.PathClass] = [:]
+                do {
+                    for try await message in link.messages {
+                        guard case let .processes(frame) = message else {
+                            continuation.yield(.message(message))
+                            continue
+                        }
+                        do { try decoder.apply(frame) } catch { throw LinkError.protocolViolation }
+                        let records = decoder.processes.values.map(ProcessRecord.init)
+                        if let snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
+                            continuation.yield(.snapshot(snapshot))
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    link.close()
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Closes a connection that went silent, as after a phone moved to another network.
+    private func watch(_ link: AgentLink) async {
+        while !Task.isCancelled, self.link === link {
+            // Before the welcome, and with nothing subscribed, only the handshake is timed.
+            guard let patience = state == .online ? demand.patience : .seconds(10) else {
+                try? await Task.sleep(for: .seconds(5))
+                continue
+            }
+            let silence = ContinuousClock.now - lastMessage
+            if silence > patience { return link.close(LinkError.timedOut) }
+            try? await Task.sleep(for: patience - silence + .milliseconds(50))
+        }
+    }
+
+    // MARK: Requests
+
+    func request(timeout: Duration = .seconds(10), _ make: (UInt64) -> ClientMessage) async throws -> AgentMessage {
+        guard state == .online, let link else { throw LinkError.closed }
+        let id = nextRequest
+        nextRequest += 1
+        let timer = Task { [weak self] in
+            try await Task.sleep(for: timeout)
+            self?.requests.removeValue(forKey: id)?.resume(throwing: LinkError.timedOut)
+        }
+        defer { timer.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            requests[id] = continuation
+            link.send(make(id))
+        }
+    }
+
+    /// True when the agent made the change.
+    func perform(_ make: (UInt64) -> ClientMessage) async -> Bool {
+        guard case .result(_, true, _)? = try? await request(make) else { return false }
+        return true
+    }
+
+    /// Reads one process on request. Nil when it is gone or the machine does not answer.
+    package func inspect(_ pid: Int32) async -> ProcessDetails? {
+        guard case let .details(_, details)? = try? await request({ .inspect(request: $0, pid: pid) }) else { return nil }
+        return details
+    }
+}

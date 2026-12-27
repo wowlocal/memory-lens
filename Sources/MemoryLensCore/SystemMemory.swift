@@ -1,5 +1,8 @@
-import Darwin
 import Foundation
+import LensWire
+#if os(macOS)
+import LensSampling
+#endif
 
 package enum Pressure: UInt32, Sendable {
     case normal = 1
@@ -49,6 +52,17 @@ package struct PhysicalMemory: Equatable, Sendable {
     }
 }
 
+extension PhysicalMemory {
+    /// Bytes of each category. `other` is what they leave of the installed memory.
+    package init?(total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64, files: UInt64, free: UInt64) {
+        self.init(total: total, pageSize: 1, anonymousPages: anonymous, compressorPages: compressed, wiredPages: wired,
+                  filePages: files, freePages: free, speculativePages: 0)
+    }
+
+    /// Memory that cannot be had back just by dropping cached files.
+    package var used: UInt64 { total - free - files }
+}
+
 package struct SystemMemory: Sendable {
     package let physical: PhysicalMemory
     package let pressure: Pressure?
@@ -57,51 +71,40 @@ package struct SystemMemory: Sendable {
     package let swapOuts: UInt64
     package let uptime: TimeInterval
 
-    package static func read() -> Self? {
-        var statistics = vm_statistics64_data_t()
-        let capacity = MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size
-        var count = mach_msg_type_number_t(capacity)
-        let host = mach_host_self()
-        defer { mach_port_deallocate(mach_task_self_, host) }
-        var pageSize: vm_size_t = 0
-        guard host_page_size(host, &pageSize) == KERN_SUCCESS else { return nil }
-        let status = withUnsafeMutablePointer(to: &statistics) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: capacity) {
-                host_statistics64(host, HOST_VM_INFO64, $0, &count)
-            }
-        }
-        guard status == KERN_SUCCESS, let physical = PhysicalMemory(
-            total: ProcessInfo.processInfo.physicalMemory,
-            pageSize: UInt64(pageSize),
-            anonymousPages: UInt64(statistics.internal_page_count),
-            compressorPages: UInt64(statistics.compressor_page_count),
-            wiredPages: UInt64(statistics.wire_count),
-            filePages: UInt64(statistics.external_page_count),
-            freePages: UInt64(statistics.free_count),
-            speculativePages: UInt64(statistics.speculative_count)
+    package init(physical: PhysicalMemory, pressure: Pressure?, swapUsed: UInt64?, swapIns: UInt64, swapOuts: UInt64,
+                 uptime: TimeInterval) {
+        self.physical = physical
+        self.pressure = pressure
+        self.swapUsed = swapUsed
+        self.swapIns = swapIns
+        self.swapOuts = swapOuts
+        self.uptime = uptime
+    }
+
+    /// A reading an agent sent.
+    package init?(_ sample: SystemSample) {
+        guard let physical = PhysicalMemory(
+            total: sample.total, anonymous: sample.anonymous, compressed: sample.compressed, wired: sample.wired,
+            files: sample.files, free: sample.free
         ) else { return nil }
+        self.init(physical: physical, pressure: sample.pressure.flatMap { Pressure(rawValue: UInt32($0)) },
+                  swapUsed: sample.swapUsed, swapIns: sample.swapIns, swapOuts: sample.swapOuts,
+                  uptime: Double(sample.uptimeMilliseconds) / 1000)
+    }
 
-        var swap = xsw_usage()
-        var pressure: UInt32 = 0
-        let hasSwap = readSysctl("vm.swapusage", into: &swap)
-        let hasPressure = readSysctl("kern.memorystatus_vm_pressure_level", into: &pressure)
-
+    #if os(macOS)
+    package static func read() -> Self? {
+        guard let memory = DarwinCounters.memory(), let physical = PhysicalMemory(
+            total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed, wired: memory.wired,
+            files: memory.files, free: memory.free
+        ) else { return nil }
         return Self(
-            physical: physical,
-            pressure: hasPressure ? Pressure(rawValue: pressure) : nil,
-            swapUsed: hasSwap ? swap.xsu_used : nil,
-            swapIns: statistics.swapins,
-            swapOuts: statistics.swapouts,
+            physical: physical, pressure: DarwinCounters.pressure().flatMap { Pressure(rawValue: UInt32($0)) },
+            swapUsed: memory.swapUsed, swapIns: memory.swapIns, swapOuts: memory.swapOuts,
             uptime: ProcessInfo.processInfo.systemUptime
         )
     }
-
-    private static func readSysctl<T>(_ name: String, into value: inout T) -> Bool {
-        withUnsafeMutableBytes(of: &value) { buffer in
-            var size = buffer.count
-            return sysctlbyname(name, buffer.baseAddress, &size, nil, 0) == 0 && size == buffer.count
-        }
-    }
+    #endif
 }
 
 package struct SwapActivity: Sendable {

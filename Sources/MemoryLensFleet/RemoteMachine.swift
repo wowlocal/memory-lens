@@ -1,0 +1,129 @@
+import Foundation
+import LensWire
+import MemoryLensCore
+import Observation
+
+/// Names a machine for as long as it keeps its key, whatever its name and addresses are.
+package typealias MachineID = String
+
+/// What a machine should be streaming, depending on what is on screen.
+struct Demand: Equatable {
+    var system: Duration?
+    var processes: Duration?
+
+    var subscription: Subscription {
+        var intervals: [Topic: UInt32] = [:]
+        intervals[.system] = system?.milliseconds
+        intervals[.processes] = processes?.milliseconds
+        return Subscription(intervals)
+    }
+
+    /// Silence longer than this means the connection is dead.
+    var patience: Duration? { [system, processes].compactMap { $0 }.min().map { $0 * 2.5 + .seconds(5) } }
+}
+
+private extension Duration {
+    var milliseconds: UInt32 { UInt32(clamping: components.seconds * 1000 + components.attoseconds / 1_000_000_000_000_000) }
+}
+
+/// Another computer as seen from here: how to reach it, whether it answers and its last readings.
+@MainActor @Observable
+package final class RemoteMachine: Identifiable {
+    package enum State: Equatable, Sendable {
+        case paused
+        case connecting
+        case online
+        case offline(LinkError)
+    }
+
+    /// One reading kept for the charts.
+    package struct HistoryPoint: Sendable {
+        /// Seconds on the machine's own clock.
+        package let time: TimeInterval
+        package let memory: Double
+        package let cpu: Double?
+        package let gpu: Double?
+    }
+
+    package static let historyDuration: TimeInterval = 600
+
+    package nonisolated let id: MachineID
+    package internal(set) var host: HostRecord
+    package internal(set) var state = State.paused
+    package internal(set) var info: MachineInfo?
+    package internal(set) var sample: SystemSample?
+    package internal(set) var memory: SystemMemory?
+    package internal(set) var sampledAt: Date?
+    package internal(set) var history: [HistoryPoint] = []
+    package internal(set) var snapshot: ProcessSnapshot?
+    package internal(set) var footprintPeaks: [ProcessGroup.ID: UInt64] = [:]
+    /// The address that worked last. Tried first next time.
+    package internal(set) var address: String?
+    var roster: Roster?
+
+    /// Called after each reading, for views that are not SwiftUI.
+    @ObservationIgnored package var onSystem: (() -> Void)?
+    @ObservationIgnored package var onProcesses: (() -> Void)?
+    @ObservationIgnored package var onState: (() -> Void)?
+
+    @ObservationIgnored var link: AgentLink?
+    @ObservationIgnored var demand = Demand() { didSet { if demand != oldValue { subscribe() } } }
+    @ObservationIgnored var worker: Task<Void, Never>?
+    @ObservationIgnored var lastMessage = ContinuousClock.now
+    @ObservationIgnored var requests: [UInt64: CheckedContinuation<AgentMessage, any Error>] = [:]
+    @ObservationIgnored var nextRequest: UInt64 = 1
+
+    init(host: HostRecord, address: String? = nil) {
+        id = Hex.encode(host.key)
+        self.host = host
+        self.address = address
+    }
+
+    package var name: String { host.name.isEmpty ? host.addresses.first ?? "" : host.name }
+    package var system: MachineInfo.System { info?.system ?? .other }
+    package var isOnline: Bool { state == .online }
+
+    /// Share of RAM that is really taken, file cache not counted.
+    package var memoryUse: Double? { memory.map { Double($0.physical.used) / Double($0.physical.total) } }
+    package var cpuUse: Double? { sample?.cpu.map { Double($0) / 1000 } }
+    package var gpuUse: Double? {
+        let loads = sample?.gpus.compactMap(\.utilization) ?? []
+        return loads.isEmpty ? nil : Double(loads.reduce(0, +)) / Double(loads.count) / 100
+    }
+
+    func subscribe() {
+        guard state == .online else { return }
+        lastMessage = .now
+        link?.send(.subscribe(demand.subscription))
+    }
+
+    package func refresh() { subscribe() }
+
+    func record(_ sample: SystemSample) {
+        self.sample = sample
+        memory = SystemMemory(sample)
+        sampledAt = .now
+        if let memory, let use = memoryUse {
+            // The machine restarted: its clock starts over.
+            if let last = history.last, last.time > memory.uptime { history = [] }
+            history.append(HistoryPoint(time: memory.uptime, memory: use, cpu: cpuUse, gpu: gpuUse))
+            let cutoff = memory.uptime - Self.historyDuration
+            if let first = history.firstIndex(where: { $0.time >= cutoff }), first > 0 { history.removeFirst(first) }
+        }
+        onSystem?()
+    }
+
+    func record(_ snapshot: ProcessSnapshot) {
+        self.snapshot = snapshot
+        for group in snapshot.groups {
+            if let footprint = group.footprint { footprintPeaks[group.id] = max(footprintPeaks[group.id] ?? 0, footprint) }
+        }
+        onProcesses?()
+    }
+
+    func change(to state: State) {
+        guard state != self.state else { return }
+        self.state = state
+        onState?()
+    }
+}
