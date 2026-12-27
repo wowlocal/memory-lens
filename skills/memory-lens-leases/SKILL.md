@@ -17,6 +17,11 @@ memory-lens lease run simulator:UDID --task "Fix login" -- xcodebuild test -dest
 
 The lease ends with the command, even after a crash. The exit status is that of the command.
 
+Run this on the computer doing the work. For a build over Rex or SSH, put the lease inside the
+remote command. Where only the server is installed, use `memory-lens-agent` on that host.
+The task and the command's usage then appear on the worker, even without a local coding agent.
+Use a short, non-sensitive task name. Do not copy prompts, credentials or command lines into it.
+
 ## Hold a resource across several commands
 
 ```sh

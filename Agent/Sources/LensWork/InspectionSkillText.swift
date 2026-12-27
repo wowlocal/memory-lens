@@ -62,7 +62,11 @@ enum InspectionSkillText {
     they started, with programs that outlived a session under `state: ended` or `unknown`. `lease` lets
     agents take turns over simulators, ports and heavy builds; see the skill `memory-lens-leases`, which
     `memory-lens skill install` gives to the agents on a computer. Run that only when the user asks.
-    A null task or an empty `usedBy` means unknown, not free.
+    A null task or an empty `usedBy` means the owner or task is unknown. Watching process trees works
+    without leases. Installing a skill gives instructions and does not book resources. For a remote
+    build, check `memory-lens-agent agents --json` on the worker. Look in `leases` for commands run
+    there with `lease run`, even when `agentPid` is null. A zero is a measured idle interval. A null
+    rate is unavailable. Build folder sizes come from the latest disk scan of the project.
 
     ## Reading the numbers
 
