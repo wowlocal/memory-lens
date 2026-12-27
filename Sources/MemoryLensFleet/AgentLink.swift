@@ -198,7 +198,7 @@ final class AgentLink: @unchecked Sendable {
         defer { connection.cancel() }
         return try await withThrowingTaskGroup(of: PairingLink.self) { group in
             group.addTask {
-                try await Task.sleep(for: .seconds(8))
+                try await Task.sleep(for: .seconds(15))
                 throw LinkError.timedOut
             }
             group.addTask {

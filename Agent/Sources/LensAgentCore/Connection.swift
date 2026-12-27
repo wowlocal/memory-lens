@@ -18,6 +18,8 @@ final class Connection {
 
     /// An unproven peer gets this long to finish the handshake and send a first message.
     static let handshakeTimeout: UInt64 = 5_000
+    /// Tailscale's command line can take seconds on a busy machine.
+    static let introductionTimeout: UInt64 = 15_000
     /// A client that accepts no data for this long is gone or stuck.
     static let stallTimeout: UInt64 = 30_000
 
@@ -58,15 +60,17 @@ final class Connection {
     /// The next moment this connection needs attention without any network activity.
     var deadline: UInt64? {
         let limits = [
-            phase == .open ? nil : openedAt + Self.handshakeTimeout,
+            phase == .open ? nil : openedAt + patience,
             hasOutput ? progressAt + Self.stallTimeout : nil,
         ]
         // A client that still has unread data gets no new samples, so its topics do not wake us.
         return (limits.compactMap { $0 } + (hasOutput ? [] : Array(due.values))).min()
     }
 
+    private var patience: UInt64 { ownerCheck == nil ? Self.handshakeTimeout : Self.introductionTimeout }
+
     func hasExpired(now: UInt64) -> Bool {
-        (phase != .open && now >= openedAt + Self.handshakeTimeout) || (hasOutput && now >= progressAt + Self.stallTimeout)
+        (phase != .open && now >= openedAt + patience) || (hasOutput && now >= progressAt + Self.stallTimeout)
     }
 
     // MARK: Input

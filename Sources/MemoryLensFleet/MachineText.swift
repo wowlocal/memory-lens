@@ -7,7 +7,7 @@ extension LinkError {
     package var explanation: String {
         switch self {
         case .unreachable: "Компьютер не отвечает. Проверьте, что он включён и агент запущен."
-        case .timedOut: "Компьютер не ответил вовремя."
+        case .timedOut: "Компьютер не ответил вовремя. Если на нём есть Little Snitch или другой фильтр сети, разрешите memory-lens-agent входящие подключения."
         case .wrongAgent: "По этому адресу отвечает не тот компьютер. Возможно, вы в другой сети или соединение перехватывает VPN."
         case .closed: "Соединение прервалось."
         case .rejected(.notPaired):

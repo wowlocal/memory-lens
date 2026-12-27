@@ -7,7 +7,7 @@ import LensWire
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it blocks in `poll` without a timeout and uses no CPU at all.
 public final class AgentServer {
-    public static let version = "2.0.1"
+    public static let version = "2.0.2"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
