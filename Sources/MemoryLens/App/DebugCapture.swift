@@ -83,6 +83,9 @@ enum DebugCapture {
     static func showFleet(_ coordinator: FleetCoordinator) {
         let environment = ProcessInfo.processInfo.environment
         coordinator.showOverview()
+        if Fleet.isDemo, environment["MEMORY_LENS_TOUR"] != nil, let window = NSApp.windows.first(where: { $0.windowController is FleetWindowController }) {
+            window.setContentSize(NSSize(width: 1120, height: 690))
+        }
         Task {
             for text in (environment["MEMORY_LENS_FLEET"] ?? "").split(separator: " ") {
                 do {
