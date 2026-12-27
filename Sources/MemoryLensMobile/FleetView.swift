@@ -101,7 +101,7 @@ struct TotalsView: View {
                 Text(online == count ? "Память всех компьютеров" : "Память \(online) из \(count) компьютеров")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Text(online == 0 ? "—" : Format.bytes(totals.memory.used)).font(.largeTitle.weight(.semibold)).monospacedDigit()
-                Text("занято из \(Format.bytes(totals.memory.total)), без файлового кэша").font(.footnote).foregroundStyle(.secondary)
+                Text(online == 0 ? "Ни один компьютер не отвечает" : "занято из \(Format.bytes(totals.memory.total)), без файлового кэша").font(.footnote).foregroundStyle(.secondary)
             }
             ProgressView(value: totals.memory.fraction ?? 0).tint(Palette.meter)
             HStack(spacing: 22) {
