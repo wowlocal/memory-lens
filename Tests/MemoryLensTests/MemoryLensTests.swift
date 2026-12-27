@@ -246,3 +246,21 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(byPID[stubborn.processIdentifier]?.forced == true)
     #expect(ProcessTerminator.protectionReason(1) != nil)
 }
+
+@Test func linuxKernelThreadsShareOneGroup() throws {
+    func thread(_ pid: Int32, _ parent: Int32, _ name: String) -> ProcessRecord {
+        ProcessRecord(pid: pid, parent: parent, path: nil, name: name, footprint: nil, compressed: nil)
+    }
+    let snapshot = try ProcessSnapshot.build([
+        thread(1, 0, "systemd"), thread(2, 0, "kthreadd"), thread(3, 2, "kworker/0:0"), thread(4, 2, "ksoftirqd/0"),
+    ])
+    #expect(snapshot.groups.first { $0.id == "kernel" }?.processes.count == 3)
+    #expect(snapshot.groups.count == 2)
+    // Without `kthreadd` PID 2 is an ordinary process.
+    #expect(try ProcessSnapshot.build([thread(2, 0, "sh"), thread(3, 2, "cat")]).groups.count == 2)
+}
+
+@MainActor @Test func sizesUseTheLargestFittingUnit() {
+    #expect(Format.bytes(2_906_000_000_000) == "2,6 ТиБ")
+    #expect(Format.bytes(1_073_741_824) == "1,0 ГиБ")
+}

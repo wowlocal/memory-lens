@@ -101,6 +101,8 @@ enum Icons {
             }
         case .androidEmulator:
             image = symbol("apps.iphone")
+        case .kernel:
+            image = symbol("cpu")
         case .executable:
             image = executableIcon
         }

@@ -1,3 +1,6 @@
+#if os(macOS)
+import SystemConfiguration
+#endif
 #if canImport(Darwin)
 @_exported import Darwin
 #elseif canImport(Musl)
@@ -29,6 +32,10 @@ func string(_ buffer: [CChar]) -> String {
 
 public enum Machine {
     public static func hostName() -> String {
+        #if os(macOS)
+        // The name from System Settings. The host name can be something the router made up.
+        if let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty { return name }
+        #endif
         var buffer = [CChar](repeating: 0, count: 256)
         guard gethostname(&buffer, buffer.count - 1) == 0 else { return "unknown" }
         let name = string(buffer)

@@ -104,6 +104,7 @@ extension ProcessGroup.Kind {
         case .app: "app"
         case .simulator: "simulator"
         case .androidEmulator: "android-emulator"
+        case .kernel: "kernel"
         case .executable: "executable"
         }
     }
@@ -113,7 +114,7 @@ extension ProcessGroup.Kind {
         switch self {
         case let .app(bundlePath): bundlePath
         case let .executable(path): path
-        case .simulator, .androidEmulator: nil
+        case .simulator, .androidEmulator, .kernel: nil
         }
     }
 }

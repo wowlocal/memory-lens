@@ -46,7 +46,7 @@ package enum Format {
 
     package static func bytes(_ bytes: UInt64?) -> String {
         guard let bytes else { return "—" }
-        let units: [(UInt64, String)] = [(1_073_741_824, "ГиБ"), (1_048_576, "МиБ"), (1_024, "КиБ")]
+        let units: [(UInt64, String)] = [(1_099_511_627_776, "ТиБ"), (1_073_741_824, "ГиБ"), (1_048_576, "МиБ"), (1_024, "КиБ")]
         for (scale, unit) in units where bytes >= scale {
             let value = decimal.string(from: NSNumber(value: Double(bytes) / Double(scale))) ?? ""
             return "\(value) \(unit)"

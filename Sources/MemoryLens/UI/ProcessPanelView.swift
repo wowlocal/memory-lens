@@ -268,6 +268,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         case let .executable(path?): details.append((path as NSString).deletingLastPathComponent)
         case .simulator: details.append("Все процессы симуляторов Apple")
         case .androidEmulator: details.append("Виртуальная машина Android")
+        case .kernel: details.append("Ядро Linux, без собственной памяти")
         case .executable(nil): break
         }
         subtitle.stringValue = details.joined(separator: " · ")

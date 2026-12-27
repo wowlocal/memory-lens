@@ -45,6 +45,8 @@ package struct ProcessGroup: Identifiable, Sendable {
         case app(bundlePath: String)
         case simulator
         case androidEmulator
+        /// Threads of the Linux kernel, which the process list shows as processes without memory.
+        case kernel
         case executable(path: String?)
     }
 
@@ -219,6 +221,11 @@ package struct ProcessSnapshot: Sendable {
             return GroupIdentity(id: "android-emulator", name: "Android Emulator", kind: .androidEmulator)
         }
 
+        // On Linux PID 2 is `kthreadd`, the parent of every kernel thread.
+        if record.path == nil, record.pid == 2 || record.parent == 2, identities[2]?.name == "kthreadd" {
+            return GroupIdentity(id: "kernel", name: "Потоки ядра", kind: .kernel)
+        }
+
         var candidate: GroupIdentity?
         var current = record.pid
         var hops = 0  // guards against PID reuse creating a cycle
@@ -230,7 +237,7 @@ package struct ProcessSnapshot: Sendable {
                 case .simulator: return known
                 case .app: return candidate ?? known
                 case .executable: current = 1; continue
-                case .androidEmulator: break  // named after the process itself, not its chain
+                case .androidEmulator, .kernel: break  // named after the process itself, not its chain
                 }
             }
             switch identity.pathClass {
