@@ -43,9 +43,14 @@ public final class HostSampler {
 
     public func forgetOthers() { otherLoads = [:] }
 
+    /// An empty sparse list can mean either an idle GPU or no usable counters yet.
+    public private(set) var hasGraphicsRates = false
+
     /// Thousandths of the GPU by process. Empty until two samples exist.
     public func graphicsLoads() -> [Int32: UInt64] {
-        processGPU.update(DarwinGraphics.processTimes(), now: Clock.monotonic()).filter { $0.value > 0 }
+        let rates = processGPU.update(DarwinGraphics.processTimes(), now: Clock.monotonic())
+        hasGraphicsRates = !rates.isEmpty
+        return rates.filter { $0.value > 0 }
     }
 
     public func system() -> SystemSample? { system(forHistory: false) }

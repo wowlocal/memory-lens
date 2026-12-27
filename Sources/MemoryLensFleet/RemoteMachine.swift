@@ -165,12 +165,15 @@ package final class RemoteMachine: Identifiable {
     }
 
     /// Dividing the RAM among thousands of processes was done on the way here, off the main thread.
-    func record(_ snapshot: ProcessSnapshot) {
+    func record(_ snapshot: ProcessSnapshot, gate: StillGate = .shared) {
+        // A peak may be in a reading that never reaches the screen during a long drag.
         for group in snapshot.groups {
             if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
         }
-        self.snapshot = snapshot
-        onProcesses?()
+        gate.perform(key: "processes " + id) { [weak self] in
+            self?.snapshot = snapshot
+            self?.onProcesses?()
+        }
     }
 
     func change(to state: State) {

@@ -27,6 +27,10 @@ public struct WorkReport: Equatable, Sendable {
         /// Bytes per second of all its programs together. Nil until there are two readings.
         public var diskRead: UInt64?
         public var diskWritten: UInt64?
+        public var traffic: Traffic? {
+            guard let diskRead, let diskWritten else { return nil }
+            return Traffic(read: diskRead, written: diskWritten)
+        }
         /// The largest folders that builds left in the projects it works on, from the last scan.
         public var builds: [Build] = []
         /// All of them together.
@@ -47,6 +51,7 @@ public struct WorkReport: Equatable, Sendable {
     public struct Traffic: Equatable, Sendable {
         public var read: UInt64
         public var written: UInt64
+        public var total: UInt64 { read + min(written, UInt64.max - read) }
 
         public init(read: UInt64, written: UInt64) {
             self.read = read
@@ -90,6 +95,8 @@ public struct WorkReport: Equatable, Sendable {
     public var traffic: [UInt64: Traffic] = [:]
     /// Some agents belong to another user of the machine, so their folders and leases are hidden.
     public var isLimited: Bool
+    /// When true, an omitted GPU rate means no measured activity. Older servers leave it unknown.
+    public var hasGraphicsRates = false
 
     public init(sessions: [Session] = [], devices: [Device] = [], claims: [Claim] = [], isLimited: Bool = false) {
         self.sessions = sessions
@@ -110,7 +117,7 @@ public struct WorkReport: Equatable, Sendable {
     // MARK: Wire
 
     public func write(to writer: inout WireWriter) {
-        writer.byte(isLimited ? 1 : 0)
+        writer.byte((isLimited ? 1 : 0) | (hasGraphicsRates ? 2 : 0))
         writer.varint(sessions.count)
         for session in sessions {
             var record = WireWriter()
@@ -152,7 +159,9 @@ public struct WorkReport: Equatable, Sendable {
 
     public init(from reader: inout WireReader) throws {
         func pid(_ reader: inout WireReader) throws -> Int32 { Int32(bitPattern: try reader.integer(UInt32.self)) }
-        self.init(isLimited: try reader.byte() & 1 != 0)
+        let flags = try reader.byte()
+        self.init(isLimited: flags & 1 != 0)
+        hasGraphicsRates = flags & 2 != 0
         for _ in 0..<(try reader.count()) {
             var record = WireReader(try reader.data())
             var session = Session(kind: try record.string().singleLine(limit: 64))

@@ -39,11 +39,7 @@ enum AgentsCommand {
         // Everything but memory is the difference between two readings.
         usleep(300_000)
         let report = watch.report(), graphics = sampler.graphicsLoads()
-        #if os(macOS)
-        let unused: Double? = 0
-        #else
-        let unused: Double? = nil  // the system does not say which process uses the GPU
-        #endif
+        let unused: Double? = sampler.hasGraphicsRates ? 0 : nil
         let usage = WorkUsage(report, processes: sampler.processes(everything: true).map {
             .init(pid: $0.pid, parent: $0.parent, name: $0.name, memory: $0.footprint ?? 0, cpu: $0.cpu.map { Double($0) / 1000 },
                   gpu: graphics[$0.pid].map { Double($0) / 1000 } ?? unused)
@@ -92,6 +88,13 @@ enum AgentsCommand {
     }
 
     static func json(_ report: WorkReport, _ usage: WorkUsage) -> JSONText {
+        func lease(_ claim: Claim) -> JSONText {
+            guard claim.isCommand, let load = usage.claims[claim.id], case let .object(fields) = LeaseCommand.json(claim) else {
+                return LeaseCommand.json(claim)
+            }
+            let rate = report.traffic[claim.id]
+            return .object(fields + json(load) + traffic(rate?.read, rate?.written))
+        }
         return .object([
             ("agents", .list(report.sessions.indices.map { agent($0, report, usage) })),
             ("devices", .list(report.devices.indices.map { index in
@@ -99,7 +102,7 @@ enum AgentsCommand {
                 return .object([("resource", .text(device.resource.text)), ("name", .text(device.name)), ("pid", .number(UInt64(device.pid)))] + json(usage.devices[index])
                     + [("usedBy", .list(users(of: device.resource, in: report).map(\.json)))])
             })),
-            ("leases", .list(report.claims.filter { !$0.resources.isEmpty }.map(LeaseCommand.json))),
+            ("leases", .list(report.claims.filter { !$0.resources.isEmpty }.map(lease))),
             ("isLimited", .flag(report.isLimited)),
         ])
     }
@@ -110,8 +113,13 @@ enum AgentsCommand {
 
     static func text(_ report: WorkReport, _ usage: WorkUsage) -> String {
         var lines: [String] = []
+        func percent(_ value: Double?) -> String {
+            guard let value else { return "—" }
+            let tenths = Int((value * 1000).rounded())
+            return tenths % 10 == 0 ? "\(tenths / 10)%" : "\(tenths / 10).\(tenths % 10)%"
+        }
         func describe(_ load: WorkUsage.Load) -> String {
-            "\(Words.size(load.memory))\(load.cpu.map { ", CPU \(Int(($0 * 100).rounded()))%" } ?? "")\(load.gpu.map { $0 >= 0.005 ? ", GPU \(Int(($0 * 100).rounded()))%" : "" } ?? ""), \(load.processes) processes"
+            "\(Words.size(load.memory)), CPU \(percent(load.cpu)), GPU \(percent(load.gpu)), \(load.processes) processes"
         }
         for (index, session) in report.sessions.enumerated() {
             let title = CodingAgent.title(of: session.kind), load = usage.sessions[index]
@@ -123,14 +131,12 @@ enum AgentsCommand {
             lines.append(line)
             lines.append("    \(describe(load)): \(top(load).map { "\($0.key) \(Words.size($0.value))" }.joined(separator: ", "))")
             for mark in report.claims where mark.isMark && report.session(of: mark) == index {
-                let moved = report.traffic[mark.id].map { $0.read + $0.written } ?? 0
                 var parts = [usage.claims[mark.id].map(describe) ?? "no processes"]
-                if moved > 0 { parts.append("disk \(Words.size(moved))/s") }
+                if let moved = report.traffic[mark.id] { parts.append("disk \(Words.size(moved.total))/s") }
                 if !mark.folders.isEmpty { parts.append(mark.folders.joined(separator: ", ") + (mark.folderBytes > 0 ? " (\(Words.size(mark.folderBytes)))" : "")) }
                 lines.append("    “\(mark.task)”: \(parts.joined(separator: "; "))")
             }
-            let traffic = [("reads", session.diskRead), ("writes", session.diskWritten)].compactMap { word, rate in rate.flatMap { $0 > 0 ? "\(word) \(Words.size($0))/s" : nil } }
-            if !traffic.isEmpty { lines.append("    disk: \(traffic.joined(separator: ", "))") }
+            if let rate = session.traffic { lines.append("    disk: reads \(Words.size(rate.read))/s, writes \(Words.size(rate.written))/s") }
             if session.buildBytes > 0 { lines.append("    builds \(Words.size(session.buildBytes)): \(session.builds.prefix(3).map { "\($0.path) \(Words.size($0.allocated))" }.joined(separator: ", "))") }
             if !session.ports.isEmpty { lines.append("    listens on \(session.ports.map(String.init).joined(separator: ", "))") }
             let held = report.claims.filter { $0.state == .held && report.session(of: $0) == index && !$0.resources.isEmpty }
@@ -143,6 +149,10 @@ enum AgentsCommand {
         }
         for claim in report.claims where !claim.resources.isEmpty && (claim.state == .waiting || report.session(of: claim) == nil) {
             lines.append("\(Words.names(claim)): \(claim.state == .waiting ? "wanted" : claim.state == .held ? "held" : "lost") by \(Words.holder(claim))")
+            if claim.isCommand, let load = usage.claims[claim.id] {
+                let disk = report.traffic[claim.id].map { ", disk \(Words.size($0.total))/s" } ?? ""
+                lines.append("    " + describe(load) + disk)
+            }
         }
         if report.isLimited { lines.append("Some agents belong to another user, so their folders and leases are hidden") }
         return lines.joined(separator: "\n")

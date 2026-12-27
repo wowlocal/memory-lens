@@ -144,7 +144,7 @@ final class AgentsViewController: NSViewController {
 
         agents.show(board.agents.map(WorkRow.init), and: board.leftovers.map(WorkRow.init), titled: "Осталось без агента",
                     placeholder: "Сейчас агентов нет.")
-        resources.show(board.resources.map(WorkRow.init), placeholder: "Ничего не занято. Агент с навыком занимает симулятор, порт или сборку, пока работает с ними, а остальные ждут своей очереди.")
+        resources.show(board.resources.map(WorkRow.init), placeholder: "Нет активных аренд, симуляторов или портов агентов.\n\nЗагрузка слева считается по процессам. Прочерк означает, что замера нет. Если агент не назвал задачу, показана его папка.\n\nАренда появится, когда агент запросит её на компьютере, где работает.")
     }
 
     private func showEmpty(isKnown: Bool) {

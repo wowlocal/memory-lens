@@ -21,6 +21,7 @@ protocol MachineMonitor: AnyObject {
     var onWork: (() -> Void)? { get set }
     /// Coding agents and leases, read while their section is open.
     var work: WorkReport? { get }
+    func peak(for group: ProcessGroup.ID) -> UInt64?
     var system: SystemMemory? { get }
     var sample: SystemSample? { get }
     /// Percent by core, while the CPU section is open.
@@ -93,6 +94,8 @@ final class MemoryMonitor: MachineMonitor {
 
     var onWork: (() -> Void)?
     private(set) var work: WorkReport?
+    private var peaks: [ProcessGroup.ID: UInt64] = [:]
+    func peak(for group: ProcessGroup.ID) -> UInt64? { peaks[group] }
     let workProblem: String? = nil
 
     private(set) var system: SystemMemory?
@@ -201,7 +204,7 @@ final class MemoryMonitor: MachineMonitor {
 
     private func sampleSystem() {
         guard let sample = host.system(), let memory = SystemMemory(sample) else {
-            onSystem?(nil, swapHistory.points)
+            publishSystem(nil)
             return
         }
         self.sample = sample
@@ -210,18 +213,25 @@ final class MemoryMonitor: MachineMonitor {
         load.removeAll { $0.time < now - RemoteMachine.historyDuration || $0.time > now }
         load.append((now, sample.cpuUse, sample.gpuUse))
         swapHistory.add(memory)
-        onSystem?(memory, swapHistory.points)
+        publishSystem(memory)
+    }
+
+    private func publishSystem(_ memory: SystemMemory?) {
+        StillGate.shared.perform(key: "local system") { [weak self] in
+            guard let self else { return }
+            onSystem?(memory, swapHistory.points)
+        }
     }
 
     // MARK: Processes
 
     private func sampleProcesses(everything: Bool = true) {
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
-        let withOthers = section == .cpu || section == .overview
+        let withOthers = section == .cpu || section == .overview || withWork
         let memory = system?.physical, load = coresUsed
         samplingQueue.async { [weak self] in
-            self?.sampleWorkOnQueue(isWanted: withWork)
-            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers, memory: memory, load: load)
+            self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers,
+                                         withWork: withWork, memory: memory, load: load)
         }
     }
 
@@ -235,32 +245,41 @@ final class MemoryMonitor: MachineMonitor {
         samplePrivileged()
     }
 
-    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, memory: PhysicalMemory?, load: Double?) {
+    private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, withWork: Bool,
+                                                   memory: PhysicalMemory?, load: Double?) {
         // Dividing the RAM among thousands of processes is no work for the main thread.
         let result = Result { () throws -> ProcessSnapshot in
             let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers)
             return memory.map { raw.reconciled(with: $0, load: load) } ?? raw
         }
+        let work = sampleWorkOnQueue(isWanted: withWork)
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { StillGate.shared.perform(key: "processes") { self?.onProcesses?(result, privilegedError) } }
+            // The process callback also redraws the agents. Publish one consistent pair.
+            MainActor.assumeIsolated {
+                if let self, case let .success(snapshot) = result {
+                    for group in snapshot.groups {
+                        if let size = group.physical { self.peaks[group.id] = max(self.peaks[group.id] ?? 0, size) }
+                    }
+                }
+                StillGate.shared.perform(key: "processes") {
+                    self?.work = work
+                    self?.onProcesses?(result, privilegedError)
+                }
+            }
         }
     }
 
-    private nonisolated func sampleWorkOnQueue(isWanted: Bool) {
+    private nonisolated func sampleWorkOnQueue(isWanted: Bool) -> WorkReport? {
         guard isWanted else {
             workWatch = nil
-            return
+            return nil
         }
         let watch = workWatch ?? WorkWatch()
         workWatch = watch
-        let report = watch.report()
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                self?.work = report
-                self?.onWork?()
-            }
-        }
+        var report = watch.report()
+        report.hasGraphicsRates = sampler.hasGraphicsRates
+        return report
     }
 
     private nonisolated func samplePrivilegedOnQueue() {

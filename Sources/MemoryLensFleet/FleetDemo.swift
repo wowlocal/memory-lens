@@ -167,7 +167,7 @@ extension RemoteMachine {
                 let reading = sample(time), next = crowds.isEmpty ? machine.snapshot : crowds[Int(time / 3) % crowds.count]
                 let snapshot = await Task.detached { next?.reconciled(with: reading, cores: cores) }.value
                 StillGate.shared.perform { machine.record(reading) }
-                if let snapshot { StillGate.shared.perform(key: "processes " + machine.id) { machine.record(snapshot) } }
+                if let snapshot { machine.record(snapshot) }
                 try? await Task.sleep(for: .milliseconds(pace))
             }
         }
@@ -194,6 +194,7 @@ extension RemoteMachine {
             .init(kind: "codex", pid: 5101, startedAt: now - 2700, folder: "~/Developer/server", ports: [3000, 5432]),
             .init(kind: "claude-code", state: .ended, folder: "~/Developer/website", detached: [5301]),
         ])
+        report.hasGraphicsRates = isMac
         for (index, disk, builds) in [(0, (6 << 20, 148 << 20), [("~/Developer/ios-app/.build", 11.0), ("~/Library/Developer/Xcode/DerivedData/ios-app-bqx", 7.4)]),
                                       (1, (0, 2 << 20), [("~/Developer/server/target", 8.2)])] as [(Int, (UInt64, UInt64), [(String, Double)])] {
             (report.sessions[index].diskRead, report.sessions[index].diskWritten) = disk

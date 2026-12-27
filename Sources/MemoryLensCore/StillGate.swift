@@ -23,7 +23,15 @@ package final class StillGate {
     /// With a `key`, only the last piece of work of that name is kept.
     package func perform(key: String? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime, _ work: @escaping () -> Void) {
         let isTracking = isTracking()
-        guard isMoving || isTracking else { return work() }
+        guard isMoving || isTracking else {
+            // A reading can beat the default-mode callback when a drag ends. Never let an
+            // older queued snapshot overwrite that new one. History points stay in order.
+            if !waiting.isEmpty {
+                if let key { waiting.removeAll { $0.key == key } }
+                open()
+            }
+            return work()
+        }
         if waiting.isEmpty {
             since = now
             // Runs as soon as the loop is back in its usual mode.

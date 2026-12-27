@@ -62,6 +62,7 @@ final class RemoteMonitor: MachineMonitor {
     func loadBars(_ section: MachineSection) -> LoadBars { machine.loadBars(section) }
 
     var work: WorkReport? { machine.work }
+    func peak(for group: ProcessGroup.ID) -> UInt64? { machine.peaks[group] }
     var workProblem: String? { machine.workProblem }
 
     func history(isLong: Bool) async -> History {

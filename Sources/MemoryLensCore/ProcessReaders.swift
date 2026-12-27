@@ -62,6 +62,7 @@ package final class ProcessSampler: @unchecked Sendable {
     package private(set) var privilegedError: String?
     private var pathCache: [String: ProcessSnapshot.PathClass] = [:]
     private let host = HostSampler()
+    package var hasGraphicsRates: Bool { host.hasGraphicsRates }
 
     package func updatePrivileged(_ result: Result<[Int32: PrivilegedReader.Values], any Error>) {
         switch result {

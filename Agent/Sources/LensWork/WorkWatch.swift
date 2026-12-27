@@ -20,7 +20,14 @@ public final class WorkWatch {
         var generation = 0
     }
 
-    private enum Root: Equatable { case session(Int), device }
+    private enum Root: Equatable {
+        case session(Int), device
+
+        var sessionIndex: Int? {
+            if case let .session(index) = self { return index }
+            return nil
+        }
+    }
 
     private let book: LeaseBook
     private let home = getenv("HOME").map { String(cString: $0) } ?? ""
@@ -121,8 +128,13 @@ public final class WorkWatch {
         let time = Clock.monotonic(), date = Clock.now()
         /// Commands and marked processes, with the claims they stand for.
         var tasks: [Int32: Set<UInt64>] = [:], movedByTask: [UInt64: Processes.Transfer] = [:]
+        var commandsOutsideAgents = false
         for claim in report.claims where claim.state == .held {
-            for key in (claim.isCommand ? [claim.owner] : []) + claim.processes where entries[key.pid]?.key == key { tasks[key.pid, default: []].insert(claim.id) }
+            for key in (claim.isCommand ? [claim.owner] : []) + claim.processes where entries[key.pid]?.key == key {
+                tasks[key.pid, default: []].insert(claim.id)
+                // A job on another computer can run under Rex or SSH, without a local coding agent.
+                if owner(key.pid)?.sessionIndex == nil { commandsOutsideAgents = true }
+            }
         }
         func claims(above pid: Int32) -> Set<UInt64> {
             guard !tasks.isEmpty else { return [] }
@@ -136,8 +148,10 @@ public final class WorkWatch {
         }
         var moved = [Processes.Transfer?](repeating: nil, count: report.sessions.count), counted: [Int32: (started: UInt64, bytes: Processes.Transfer)] = [:]
         for (pid, entry) in entries where entry.user == user || user == 0 {
-            guard case let .session(index)? = owner(pid) else { continue }
-            if let folder = Processes.folder(pid) { places[index].insert(folder) }
+            let session = owner(pid)?.sessionIndex
+            guard session != nil || commandsOutsideAgents else { continue }
+            let ids = claims(above: pid)
+            guard session != nil || !ids.isEmpty else { continue }
             if let bytes = Processes.transfer(pid) {
                 counted[pid] = (entry.key.started, bytes)
                 var sum = Processes.Transfer(read: 0, written: 0)
@@ -147,9 +161,11 @@ public final class WorkWatch {
                     // Started since, so all of it is new.
                     sum = bytes
                 }
-                moved[index] = (moved[index] ?? .init(read: 0, written: 0)) + sum
-                for id in claims(above: pid) { movedByTask[id] = (movedByTask[id] ?? .init(read: 0, written: 0)) + sum }
+                if let session { moved[session] = (moved[session] ?? .init(read: 0, written: 0)) + sum }
+                for id in ids { movedByTask[id] = (movedByTask[id] ?? .init(read: 0, written: 0)) + sum }
             }
+            guard let index = session else { continue }
+            if let folder = Processes.folder(pid) { places[index].insert(folder) }
             // Higher ones are handed out by the system for a moment and tell nobody anything.
             for port in Processes.ports(pid) where port < 49152 && !report.sessions[index].ports.contains(port) { report.sessions[index].ports.append(port) }
             for name in known[pid]?.mentions ?? [] {
@@ -159,8 +175,7 @@ public final class WorkWatch {
         }
         transfers = counted
         if let last, time >= last.time + 100 {
-            // Coarse steps: a trickle is nothing to send a report for.
-            func rate(_ bytes: UInt64) -> UInt64 { (bytes * 1000 / (time - last.time) + 32_768) / 65_536 * 65_536 }
+            func rate(_ bytes: UInt64) -> UInt64 { Self.rate(bytes, milliseconds: time - last.time) }
             for index in report.sessions.indices { if let sum = moved[index] { (report.sessions[index].diskRead, report.sessions[index].diskWritten) = (rate(sum.read), rate(sum.written)) } }
             report.traffic = movedByTask.mapValues { .init(read: rate($0.read), written: rate($0.written)) }
         }
@@ -179,6 +194,14 @@ public final class WorkWatch {
             return claim
         }
         return report
+    }
+
+    /// Keep a few significant bits to suppress noise without rounding a small transfer to zero.
+    static func rate(_ bytes: UInt64, milliseconds: UInt64) -> UInt64 {
+        guard bytes > 0, milliseconds > 0 else { return 0 }
+        let value = max(1, min(bytes, (UInt64.max - 65_536) / 1000) * 1000 / milliseconds)
+        let step = UInt64(1) << min(16, max(0, UInt64.bitWidth - value.leadingZeroBitCount - 4))
+        return (value + step / 2) / step * step
     }
 
     /// Sessions of the last report that work on the project a file or folder belongs to.

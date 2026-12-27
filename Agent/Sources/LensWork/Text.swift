@@ -15,8 +15,10 @@ indirect enum JSONText {
         case let .text(text): return Self.quote(text)
         case let .number(value): return String(value)
         case let .decimal(value):
-            let hundredths = Int((value * 100).rounded())
-            return "\(hundredths / 100).\(hundredths % 100 < 10 ? "0" : "")\(hundredths % 100)"
+            // The native counters resolve tenths of a percent. Keep that digit in the CLI too.
+            let thousandths = Int((value * 1000).rounded())
+            let digits = String(1000 + thousandths % 1000).dropFirst()
+            return "\(thousandths / 1000).\(digits)"
         case let .flag(value): return value ? "true" : "false"
         case .null: return "null"
         case let .raw(text): return text

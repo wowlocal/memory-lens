@@ -76,6 +76,7 @@ package struct WorkBoard: Equatable, Sendable {
         package let memory: UInt64?
         package let cpu: Double?
         package let gpu: Double?
+        package let disk: UInt64?
         package let users: [User]
         package let waiting: [User]
     }
@@ -102,7 +103,8 @@ package struct WorkBoard: Equatable, Sendable {
 
     @MainActor package init(_ report: WorkReport, processes: [ProcessMemory]) {
         let usage = WorkUsage(report, processes: processes.map {
-            .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0, cpu: $0.cpu, gpu: $0.gpu)
+            .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0,
+                  cpu: $0.cpu, gpu: $0.gpu ?? (report.hasGraphicsRates ? 0 : nil))
         })
         let names = Dictionary(report.devices.map { ($0.resource.key, $0.name) }) { first, _ in first }
         isLimited = report.isLimited
@@ -117,14 +119,15 @@ package struct WorkBoard: Equatable, Sendable {
             switch session.state {
             case .running:
                 title = task ?? (folder.isEmpty || folder == "~" ? who : folder)
-                subtitle = [title == who ? nil : who, session.folder.isEmpty ? nil : session.folder, session.startedAt > 0 ? "с \(Self.start(session.startedAt))" : nil]
+                subtitle = [title == who ? nil : who, session.pid > 0 ? "PID \(session.pid)" : nil,
+                            session.folder.isEmpty ? nil : session.folder, session.startedAt > 0 ? "с \(Self.start(session.startedAt))" : nil]
                     .compactMap { $0 }.joined(separator: " · ")
             case .ended: (title, subtitle) = ("\(who) уже завершился", session.folder)
             case .unknown: (title, subtitle) = ("Запустил \(who)", session.folder.isEmpty ? "сессия неизвестна" : "\(session.folder) · сессия неизвестна")
             }
             return Agent(id: session.pid > 0 ? "\(session.pid)-\(session.startedAt)" : "left-\(session.detached.first ?? 0)", kind: session.kind, state: session.state,
                          title: title, subtitle: subtitle, task: task, memory: load.memory, cpu: load.cpu, gpu: load.gpu,
-                         disk: session.diskRead.map { $0 + (session.diskWritten ?? 0) }, processes: load.processes,
+                         disk: session.traffic?.total, processes: load.processes,
                          programs: load.programs.map { Program(name: $0.key, memory: $0.value) }
                              .sorted { ($1.memory, $0.name) < ($0.memory, $1.name) }.prefix(3).map { $0 },
                          ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds,
@@ -133,24 +136,35 @@ package struct WorkBoard: Equatable, Sendable {
         agents = Self.steady(all.filter { $0.state == .running })
         leftovers = Self.steady(all.filter { $0.state != .running && $0.processes > 0 })
 
-        // Running simulators, then whatever else somebody took.
-        var listed: [(resource: ResourceName, load: WorkUsage.Load?)] = report.devices.enumerated().map { ($1.resource, usage.devices[$0]) }
-        for claim in report.claims where claim.state != .revoked {
-            for name in claim.resources where !listed.contains(where: { $0.resource == name }) {
-                listed.append((name, claim.isCommand && claim.resources.count == 1 ? usage.claims[claim.id] : nil))
+        // A listening process is evidence even if it never took a lease, just like `who port:…`.
+        var observed: [ResourceName: Set<Int>] = [:], devices: [ResourceName: WorkUsage.Load] = [:]
+        for (index, device) in report.devices.enumerated() {
+            observed[device.resource, default: []].formUnion(device.users)
+            devices[device.resource] = usage.devices[index]
+        }
+        for (index, session) in report.sessions.enumerated() {
+            for port in session.ports {
+                if let name = ResourceName("port:\(port)") { observed[name, default: []].insert(index) }
             }
         }
-        resources = listed.map { resource, load in
+        var listed = Set(observed.keys)
+        for claim in report.claims where claim.state != .revoked {
+            listed.formUnion(claim.resources)
+        }
+        resources = listed.map { resource in
             let claims = report.claims.filter { $0.resources.contains(resource) }
-            var users = claims.filter { $0.state == .held }.map(Self.user)
-            for device in report.devices where device.resource == resource {
-                for index in device.users {
-                    let session = report.sessions[index]
-                    guard !claims.contains(where: { $0.state == .held && report.session(of: $0) == index }) else { continue }
-                    users.append(User(id: "session-\(index)", kind: session.kind, who: CodingAgent.title(of: session.kind), task: report.task(of: index), until: nil, claim: nil))
-                }
+            let held = claims.filter { $0.state == .held }
+            var users = held.map(Self.user)
+            for index in (observed[resource] ?? []).sorted() where report.sessions.indices.contains(index) {
+                let session = report.sessions[index]
+                guard !held.contains(where: { report.session(of: $0) == index }) else { continue }
+                users.append(User(id: "session-\(index)", kind: session.kind, who: CodingAgent.title(of: session.kind), task: report.task(of: index), until: nil, claim: nil))
             }
-            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text, isDevice: report.devices.contains { $0.resource == resource }, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu,
+            let command = held.count == 1 && held[0].isCommand && held[0].resources.count == 1 && devices[resource] == nil ? held[0].id : nil
+            let load = devices[resource] ?? command.flatMap { usage.claims[$0] }
+            let disk = command.flatMap { report.traffic[$0]?.total }
+            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text,
+                            isDevice: devices[resource] != nil, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu, disk: disk,
                             users: users, waiting: claims.filter { $0.state == .waiting }.map(Self.user))
         }
         .sorted { ($0.users.isEmpty ? 1 : 0, $0.title, $0.id) < ($1.users.isEmpty ? 1 : 0, $1.title, $1.id) }
@@ -171,7 +185,7 @@ package struct WorkBoard: Equatable, Sendable {
     /// "Поиск", "1,2 ГиБ · CPU 93 % · GPU 21 % · диск 14 МиБ/с · ~/search 12 ГиБ"
     @MainActor private static func part(_ claim: Claim, _ load: WorkUsage.Load?, _ traffic: WorkReport.Traffic?) -> Part? {
         guard load != nil || !claim.folders.isEmpty else { return nil }
-        let size = load.map { [Format.bytes($0.memory)] + Self.load($0.cpu, $0.gpu, traffic.map { $0.read + $0.written }) } ?? []
+        let size = load.map { [Format.bytes($0.memory)] + Self.load($0.cpu, $0.gpu, traffic?.total) } ?? []
         let folders = claim.folders.isEmpty ? [] : [claim.folders.joined(separator: ", ") + (claim.folderBytes > 0 ? " \(Format.bytes(claim.folderBytes))" : "")]
         return Part(id: claim.id, task: claim.task, detail: (size + folders).joined(separator: " · "))
     }
@@ -183,10 +197,11 @@ package struct WorkBoard: Equatable, Sendable {
             + [session.builds.map(\.scannedAt).min().map { "Замер \(Format.age(since: $0))" }].compactMap { $0 }).joined(separator: "\n")
     }
 
-    /// "CPU 12 % · GPU 3 % · диск 14 МиБ/с", without what is idle.
-    @MainActor fileprivate static func load(_ cpu: Double?, _ gpu: Double?, _ disk: UInt64? = nil) -> [String] {
-        func percent(_ share: Double) -> String { Format.percent((share * 100).rounded() / 100) }
-        return [cpu.map { "CPU \(percent($0))" }, gpu.flatMap { $0 >= 0.005 ? "GPU \(percent($0))" : nil }, disk.flatMap { $0 > 0 ? "диск \(Format.bytes($0))/с" : nil }].compactMap { $0 }
+    /// Keep a measured zero distinct from a missing counter or the first reading.
+    @MainActor fileprivate static func load(_ cpu: Double?, _ gpu: Double?, _ disk: UInt64?, showDisk: Bool = true) -> [String] {
+        var parts = ["CPU " + (cpu.map(Format.percent) ?? "—"), "GPU " + (gpu.map(Format.percent) ?? "—")]
+        if showDisk { parts.append("диск " + (disk.map { Format.bytes($0) + "/с" } ?? "—")) }
+        return parts
     }
 
     @MainActor private static func start(_ time: UInt64) -> String {
@@ -259,5 +274,8 @@ extension WorkBoard.Agent {
 }
 
 extension WorkBoard.Resource {
-    @MainActor package var load: String { WorkBoard.load(cpu, gpu).joined(separator: " · ") }
+    @MainActor package var load: String {
+        guard memory != nil || cpu != nil || gpu != nil || disk != nil else { return "" }
+        return WorkBoard.load(cpu, gpu, disk, showDisk: !isDevice).joined(separator: " · ")
+    }
 }

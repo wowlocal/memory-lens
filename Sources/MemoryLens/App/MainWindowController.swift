@@ -35,7 +35,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var hidSidebar = true
     private var query = ""
     private var snapshot: ProcessSnapshot?
-    private var peaks: [ProcessGroup.ID: UInt64] = [:]
     private var processError: String?
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
@@ -146,9 +145,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 // The list on the left adds up to the RAM card above.
                 let snapshot = raw.memory == nil ? monitor.system.map { raw.reconciled(with: $0.physical, load: monitor.coresUsed) } ?? raw : raw
                 self.snapshot = snapshot
-                for group in snapshot.groups {
-                    if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
-                }
                 processError = nil
             case let .failure(error):
                 processError = error.localizedDescription
@@ -250,7 +246,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, snapshot: snapshot, query: query, peak: peaks[group.id],
+            group: group, snapshot: snapshot, query: query, peak: monitor.peak(for: group.id) ?? group.physical,
             privilegedError: stale ?? privilegedError
         )
     }

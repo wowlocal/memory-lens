@@ -105,7 +105,9 @@ extension AgentServer {
                 work = watch
                 workCache = (now, watch.report())
             }
-            guard let report = workCache?.report, report != connection.workSeen else { return true }
+            guard var report = workCache?.report else { return true }
+            report.hasGraphicsRates = connection.subscription[.graphics] != nil && sampler.hasGraphicsRates
+            guard report != connection.workSeen else { return true }
             connection.workSeen = report
             connection.send(.work(report), now: now)
             return true

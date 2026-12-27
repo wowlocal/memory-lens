@@ -39,6 +39,7 @@ public final class HostSampler {
     public init() {}
 
     /// Linux drivers tell this only through the files of each process, which is too slow to poll.
+    public var hasGraphicsRates: Bool { false }
     public func graphicsLoads() -> [Int32: UInt64] { [:] }
 
     // MARK: System

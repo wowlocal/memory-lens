@@ -49,6 +49,48 @@ private let mib = UInt64(1 << 20)
         #expect(agent.memory == 450 * mib && agent.parts.map(\.task) == ["Index"] && agent.parts[0].detail.hasPrefix("350,0 МиБ") && agent.parts[0].detail.hasSuffix("~/index"))
     }
 
+    @Test func distinguishIdleFromUnknownAndShowSmallLoads() throws {
+        var report = WorkReport(sessions: [.init(kind: "codex", pid: 10, folder: "~/app")])
+        let rows: [(Int32, Int32, String, UInt64)] = [(10, 1, "codex", 10)]
+        let first = try #require(try board(report, rows).agents.first)
+        #expect(first.load == "CPU — · GPU — · диск —")
+        #expect(first.subtitle.contains("PID 10"))
+        report.hasGraphicsRates = true
+        report.sessions[0].diskRead = 0
+        report.sessions[0].diskWritten = 0
+        let idle = try #require(try board(report, rows).agents.first)
+        #expect(idle.gpu == 0 && idle.disk == 0 && idle.load.contains("GPU 0") && idle.load.contains("диск 0 Б/с"))
+
+        let snapshot = try ProcessSnapshot.build([
+            ProcessRecord(pid: 10, parent: 1, path: nil, name: "codex", footprint: mib, compressed: 0, cpu: 0.002, gpu: 0.003)
+        ])
+        let active = try #require(WorkBoard(report, processes: snapshot.groups.flatMap(\.processes)).agents.first)
+        #expect(active.load.contains("CPU 0,2") && active.load.contains("GPU 0,3"))
+    }
+
+    @Test func observedPortsShowUpAndLeasesDoNotDuplicateTheirOwners() throws {
+        let session = WorkReport.Session(kind: "codex", pid: 10, ports: [3000, 4000])
+        let held = Claim(id: 1, resources: [ResourceName("port:3000")!], task: "Serve", owner: key,
+                         agent: key, agentKind: "codex", since: 1, expiresAt: .max)
+        let report = WorkReport(sessions: [session], claims: [held])
+        let result = try board(report, [(10, 1, "codex", 1)])
+        #expect(result.resources.map(\.id) == ["port:3000", "port:4000"])
+        #expect(result.resources[0].users.map(\.claim) == [1])
+        #expect(result.resources[1].users.map(\.who) == ["Codex"])
+        #expect(result.resources[1].users.first?.claim == nil)
+    }
+
+    @Test func aRemoteCommandDoesNotNeedALocalAgent() throws {
+        let command = Claim(id: 1, resources: [ResourceName("build")!], task: "Compile", owner: key,
+                            isCommand: true, since: 1, expiresAt: .max)
+        var report = WorkReport(claims: [command])
+        report.traffic[1] = .init(read: 1024, written: 2048)
+        let result = try board(report, [(10, 1, "make", 1), (12, 10, "swiftc", 2)])
+        let job = try #require(result.resources.first)
+        #expect(result.agents.isEmpty && job.memory == 3 * mib && job.disk == 3072)
+        #expect(job.load.contains("диск 3,0 КиБ/с") && job.users.first?.task == "Compile")
+    }
+
     @Test func placesHoldStillWhileSizesChangeALittle() throws {
         let report = WorkReport(sessions: [.init(kind: "codex", pid: 10, startedAt: 1, folder: "~/a"), .init(kind: "codex", pid: 20, startedAt: 2, folder: "~/b")])
         #expect(try board(report, [(10, 1, "codex", 100), (20, 1, "codex", 120)]).agents.map(\.title) == ["a", "b"])

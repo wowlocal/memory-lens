@@ -88,7 +88,7 @@ extension RemoteMachine {
                     }
                     onEvent(self, .roster(roster))
                 case let .system(sample): StillGate.shared.perform { [weak self] in self?.record(sample) }
-                case let .snapshot(snapshot): StillGate.shared.perform(key: "processes " + id) { [weak self] in self?.record(snapshot) }
+                case let .snapshot(snapshot): record(snapshot)
                 case let .message(message):
                     switch message {
                     case let .cores(loads): StillGate.shared.perform(key: "cores " + id) { [weak self] in self?.cores = loads }
@@ -100,7 +100,7 @@ extension RemoteMachine {
                     case let .disk(request, reply):
                         guard let browsing, browsing.request == request else { break }
                         if case .scanning = reply {
-                            StillGate.shared.perform(key: "disk") { [weak self] in
+                            StillGate.shared.perform(key: "disk " + id) { [weak self] in
                                 if let browsing = self?.browsing, browsing.request == request { browsing.handler(reply) }
                             }
                         } else {

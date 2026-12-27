@@ -452,11 +452,34 @@ private let sample = WorkReport(
 
 @Test func workReportsSurviveARoundTrip() throws {
     var sample = sample
+    sample.hasGraphicsRates = true
     sample.traffic = [3: .init(read: 1 << 20, written: 0)]
     let bytes = AgentMessage.work(sample).encoded()
     guard case let .work(report) = try AgentMessage(bytes) else { Issue.record("not a report"); return }
     #expect(report == sample)
+    var legacy = bytes
+    legacy[1] &= 1
+    guard case let .work(older) = try AgentMessage(legacy) else { Issue.record("not a report"); return }
+    #expect(!older.hasGraphicsRates && older.isLimited == sample.isLimited)
     for length in 1..<bytes.count { #expect(throws: WireError.self) { try AgentMessage(Array(bytes[..<length])) } }
+}
+
+@Test func diskRatesKeepSmallTransfersAndCoalesceNoise() {
+    #expect(WorkWatch.rate(0, milliseconds: 3000) == 0)
+    #expect(WorkWatch.rate(1, milliseconds: 3000) == 1)
+    #expect(WorkWatch.rate(8192, milliseconds: 2000) == 4096)
+    #expect(WorkWatch.rate(8195, milliseconds: 2000) == 4096)
+    #expect(WorkWatch.rate(3 << 20, milliseconds: 3000) == 1 << 20)
+}
+
+@Test func commandUsageIsReportedOutsideAnAgentSession() throws {
+    let command = Claim(id: 5, resources: names("build"), task: "Compile", owner: process(10), isCommand: true, since: 1, expiresAt: .max)
+    var report = WorkReport(claims: [command])
+    report.traffic[5] = .init(read: 0, written: 1024)
+    let usage = WorkUsage(report, processes: [.init(pid: 11, parent: 10, name: "swiftc", memory: 100, cpu: 0.003, gpu: 0)])
+    let json = AgentsCommand.json(report, usage).encoded
+    #expect(json.contains(#""cpuCores":0.003"#) && json.contains(#""diskWrittenBytesPerSecond":1024"#))
+    #expect(AgentsCommand.text(report, usage).contains("CPU 0.3%, GPU 0%"))
 }
 
 /// A later version may add fields to a claim and to the end of a report.

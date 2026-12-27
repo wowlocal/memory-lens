@@ -60,15 +60,21 @@ struct AgentsSection: View {
     @ViewBuilder private func sections(_ board: WorkBoard) -> some View {
         Section { WorkSummary(board: board, total: machine.memory?.physical.total) }
         if !board.agents.isEmpty {
-            Section("Агенты") { ForEach(board.agents) { AgentRow(agent: $0) } }
+            Section {
+                ForEach(board.agents) { AgentRow(agent: $0) }
+            } header: {
+                Text("Агенты")
+            } footer: {
+                Text("Загрузка считается по процессам на этом компьютере. Прочерк означает, что замера нет. Если агент не назвал задачу, показана его папка.")
+            }
         }
         Section {
             ForEach(board.resources) { ResourceRow(resource: $0) }
-            if board.resources.isEmpty { Text("Ничего не занято").foregroundStyle(.secondary) }
+            if board.resources.isEmpty { Text("Нет активных аренд, симуляторов или портов агентов").foregroundStyle(.secondary) }
         } header: {
             Text("Общие ресурсы")
         } footer: {
-            Text("Агенты с навыком Memory Lens занимают симуляторы, порты и сборки по очереди. Навык ставится на самом компьютере.")
+            Text("Симуляторы и открытые агентами порты видны автоматически. Аренда появляется, когда агент запрашивает её на том компьютере, где работает.")
         }
         if !board.leftovers.isEmpty {
             Section("Осталось без агента") { ForEach(board.leftovers) { AgentRow(agent: $0) } }
