@@ -70,11 +70,13 @@ struct RAMBar: View {
 }
 
 struct Card<Content: View>: View {
+    /// As tall as its neighbor.
+    var fillsHeight = false
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
             .padding(16)
             .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
     }

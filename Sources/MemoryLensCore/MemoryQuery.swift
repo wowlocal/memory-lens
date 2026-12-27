@@ -2,17 +2,17 @@ import Foundation
 
 /// What a window shows about a machine.
 package enum MachineSection: Int, CaseIterable, Sendable {
-    case memory, cpu, gpu, disk, agents
+    case overview, memory, cpu, gpu, disk, agents
 
     /// Those the overview compares machines by.
     package static let resources: [MachineSection] = [.memory, .cpu, .gpu, .disk]
 
-    package var title: String { ["Память", "CPU", "GPU", "Диски", "Агенты"][rawValue] }
-    package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive", "person.2.wave.2"][rawValue] }
-    /// Programs are not listed among the disks and the agents: those have the whole window.
+    package var title: String { ["Обзор", "Память", "CPU", "GPU", "Диски", "Агенты"][rawValue] }
+    package var symbol: String { ["gauge.with.dots.needle.33percent", "memorychip", "cpu", "square.stack.3d.up", "internaldrive", "person.2.wave.2"][rawValue] }
+    /// The overview, the disks and the agents have the whole window, without the list of programs.
     package var listsPrograms: Bool { metric != nil }
     /// What programs are ranked by here.
-    package var metric: Metric? { [.physical, .cpu, .gpu, nil, nil][rawValue] }
+    package var metric: Metric? { [nil, .physical, .cpu, .gpu, nil, nil][rawValue] }
 }
 
 /// What groups are ranked by. The CLI's `--metric` takes the memory ones.
@@ -197,6 +197,13 @@ package enum MemoryQuery {
             let order = lhs.name.localizedStandardCompare(rhs.name)
             return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
         }
+    }
+
+    /// The programs that take the most, for a summary. What stands for no program is left out.
+    package static func leaders(in snapshot: ProcessSnapshot, metric: Metric, count: Int) -> [ProcessGroup] {
+        // A load is counted in thousandths of a core. Less than a hundredth is no load.
+        let least: UInt64 = metric.isMemory ? 1 : 10
+        return Array(groups(in: snapshot, metric: metric).lazy.filter { !$0.processes.isEmpty && (metric.value($0) ?? 0) >= least }.prefix(count))
     }
 
     /// Processes of a group shown for a search: all of them when the group name matches,

@@ -6,8 +6,10 @@ import MemoryLensFleet
 /// a picture: the RAM by kind, the load over ten minutes or the space taken on disks.
 final class ResourceColumnView: NSView {
     let section: MachineSection
-    /// The column of all machines together also carries the captions for the columns below it.
+    /// The column of all machines together also carries the captions for the columns below it, and
+    /// explains its colors. So does the overview of one machine, which has its own captions.
     let isTotal: Bool
+    private let hasCaption: Bool
     var form = OverviewFocus.Form.full { didSet { if form != oldValue { showTexts(); needsLayout = true } } }
 
     static let captionHeight: CGFloat = 20
@@ -26,9 +28,10 @@ final class ResourceColumnView: NSView {
     private var reading: ResourceReading?
     private var terms = MemoryTerms.mac
 
-    init(_ section: MachineSection, isTotal: Bool) {
+    init(_ section: MachineSection, isTotal: Bool, hasCaption: Bool? = nil) {
         self.section = section
         self.isTotal = isTotal
+        self.hasCaption = hasCaption ?? isTotal
         caption = .label(section.title, size: 12, weight: .medium, color: .secondaryLabelColor)
         switch section {
         case .memory: picture = RAMBarView()
@@ -36,7 +39,7 @@ final class ResourceColumnView: NSView {
             let histogram = HistogramView()
             histogram.color = (section.metric ?? .cpu).color
             picture = histogram
-        case .disk, .agents:
+        case .disk, .overview, .agents:
             let bar = ShareBarView()
             bar.radius = 6
             picture = bar
@@ -44,7 +47,7 @@ final class ResourceColumnView: NSView {
         super.init(frame: .zero)
         picture.layer?.cornerRadius = section == .memory || section == .disk ? 6 : 0
         meter.color = section == .gpu ? Metric.gpu.color : Palette.anonymous
-        caption.isHidden = !isTotal
+        caption.isHidden = !self.hasCaption
         now.alignment = .right
         legend.maximumNumberOfLines = 2
         legend.lineBreakMode = .byWordWrapping
@@ -97,7 +100,7 @@ final class ResourceColumnView: NSView {
         switch section {
         case .memory: legend.attributedStringValue = reading.memory.map(kinds) ?? NSAttributedString()
         case .cpu, .gpu: legend.show("10 минут назад")
-        case .disk, .agents: legend.show("")
+        case .disk, .overview, .agents: legend.show("")
         }
     }
 
@@ -119,7 +122,7 @@ final class ResourceColumnView: NSView {
 
     override func layout() {
         super.layout()
-        let top = isTotal ? Self.captionHeight : 0, width = bounds.width, height = bounds.height - top
+        let top = hasCaption ? Self.captionHeight : 0, width = bounds.width, height = bounds.height - top
         // Text fields keep two points on each side to themselves.
         func place(_ field: NSTextField, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) {
             field.frame = CGRect(x: x - 2, y: top + y, width: width + 4, height: height)

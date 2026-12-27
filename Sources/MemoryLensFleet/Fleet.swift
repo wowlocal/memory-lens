@@ -163,7 +163,7 @@ package final class Fleet {
 
     private func updateDemand() {
         for machine in machines {
-            machine.fillsGaps = showsOverview && overviewShowsLoad
+            machine.fillsGaps = showsOverview && overviewShowsLoad || opened[machine.id] == .overview
             if let section = opened[machine.id] {
                 machine.demand = .opened(section)
             } else {

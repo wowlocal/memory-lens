@@ -66,8 +66,10 @@ private let now: TimeInterval = 1_800_000_000
 @Test func theFocusWidensOneResource() {
     #expect(MachineSection.resources.map { OverviewFocus.cpu.form(of: $0) } == [.brief, .wide, .brief, .brief])
     #expect(MachineSection.resources.allSatisfy { OverviewFocus.all.form(of: $0) == .full })
-    #expect(OverviewFocus.allCases.filter(\.showsLoad) == [.cpu, .gpu, .all])
-    #expect(OverviewFocus(rawValue: MachineSection.disk.rawValue) == .disk)
+    #expect(OverviewFocus.allCases.filter(\.showsLoad) == [.all, .cpu, .gpu])
+    // The keys are the same in both windows.
+    #expect(MachineSection.allCases.map(OverviewFocus.init) == [.all, .memory, .cpu, .gpu, .disk, nil])
+    #expect(OverviewFocus.allCases.map(\.section) == [nil, .memory, .cpu, .gpu, .disk])
 }
 
 /// Not a check of the code but of its price: what an agent sends to fill the bars of one machine.

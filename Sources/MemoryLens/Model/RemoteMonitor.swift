@@ -50,13 +50,16 @@ final class RemoteMonitor: MachineMonitor {
         }
     }
 
-    var section = MachineSection.memory {
+    var section = MachineSection.overview {
         didSet { if section != oldValue, isActive { fleet.opened[machine.id] = section } }
     }
 
     var historyProblem: String? {
         machine.isOutdated ? "Агент на этом компьютере нужно обновить: история и диски появились в версии 2.1." : nil
     }
+
+    func reading(_ section: MachineSection) -> ResourceReading { machine.reading(section) }
+    func loadBars(_ section: MachineSection) -> LoadBars { machine.loadBars(section) }
 
     var work: WorkReport? { machine.work }
     var workProblem: String? { machine.workProblem }

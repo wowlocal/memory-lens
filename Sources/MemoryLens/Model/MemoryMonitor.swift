@@ -25,6 +25,9 @@ protocol MachineMonitor: AnyObject {
     var sample: SystemSample? { get }
     /// Percent by core, while the CPU section is open.
     var cores: [UInt8] { get }
+    /// One resource in words, and its load over the last ten minutes, for the overview.
+    func reading(_ section: MachineSection) -> ResourceReading
+    func loadBars(_ section: MachineSection) -> LoadBars
     /// Load of the whole processor in cores.
     var coresUsed: Double? { get }
     var isActive: Bool { get set }
@@ -96,6 +99,10 @@ final class MemoryMonitor: MachineMonitor {
     private(set) var sample: SystemSample?
     var cores: [UInt8] { host.cores }
     var coresUsed: Double? { sample?.cpu.map { Double($0) / 1000 * Double(ProcessInfo.processInfo.activeProcessorCount) } }
+    /// What the overview draws as bars: every reading of the last minutes, and the record of the
+    /// agent for the time before.
+    private var load: [(time: TimeInterval, cpu: Double?, gpu: Double?)] = []
+    private var recorded: [HistoryPoint] = []
     private let host = HostSampler()
     private var swapHistory = SwapHistory()
     let terms = MemoryTerms.mac
@@ -119,8 +126,24 @@ final class MemoryMonitor: MachineMonitor {
         }
     }
 
-    var section = MachineSection.memory {
-        didSet { if section != oldValue, isActive, section != .disk { sampleProcesses() } }
+    var section = MachineSection.overview {
+        didSet {
+            guard section != oldValue, isActive, section != .disk else { return }
+            sampleProcesses()
+            samplePrivilegedIfDue()
+        }
+    }
+
+    func reading(_ section: MachineSection) -> ResourceReading {
+        sample?.reading(section, cores: ProcessInfo.processInfo.activeProcessorCount) ?? .unknown
+    }
+
+    func loadBars(_ section: MachineSection) -> LoadBars {
+        let isGPU = section == .gpu, now = Date.now.timeIntervalSince1970
+        return LoadBars(
+            live: load.compactMap { point in (isGPU ? point.gpu : point.cpu).map { (point.time, $0) } }, until: now,
+            recorded: recorded.compactMap { point in (isGPU ? point.gpu : point.cpu).map { (TimeInterval(point.minute) * 60, Double($0) / 1000) } },
+            now: now)
     }
 
     func refreshNow() {
@@ -134,6 +157,7 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private func start() {
+        Task { recorded = await recentHistory().points.suffix(15) }
         var isFirst = true
         timers = [
             makeTimer(queue: .main, interval: Self.interval, leeway: .milliseconds(300)) { [weak self] in
@@ -182,6 +206,9 @@ final class MemoryMonitor: MachineMonitor {
         }
         self.sample = sample
         system = memory
+        let now = Date.now.timeIntervalSince1970
+        load.removeAll { $0.time < now - RemoteMachine.historyDuration || $0.time > now }
+        load.append((now, sample.cpuUse, sample.gpuUse))
         swapHistory.add(memory)
         onSystem?(memory, swapHistory.points)
     }

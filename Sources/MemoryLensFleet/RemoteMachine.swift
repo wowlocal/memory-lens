@@ -17,7 +17,7 @@ struct Demand: Equatable {
     /// Everything a section shows has one interval, so that it arrives in one packet.
     static func opened(_ section: MachineSection) -> Demand {
         let topics: [Topic] = switch section {
-        case .memory: [.system, .processes]
+        case .overview, .memory: [.system, .processes]
         case .cpu: [.system, .processes, .cores]
         case .gpu: [.system, .processes, .graphics]
         case .disk: []
@@ -139,11 +139,8 @@ package final class RemoteMachine: Identifiable {
     package var knowsWork: Bool? { info.map { $0.revision >= Wire.workRevision } }
     /// Load of the processor in cores.
     package var coresUsed: Double? { info.flatMap { info in cpuUse.map { $0 * Double(info.cores) } } }
-    package var cpuUse: Double? { sample?.cpu.map { Double($0) / 1000 } }
-    package var gpuUse: Double? {
-        let loads = sample?.gpus.compactMap(\.utilization) ?? []
-        return loads.isEmpty ? nil : Double(loads.reduce(0, +)) / Double(loads.count) / 100
-    }
+    package var cpuUse: Double? { sample?.cpuUse }
+    package var gpuUse: Double? { sample?.gpuUse }
 
     func subscribe() {
         guard state == .online else { return }

@@ -5,41 +5,16 @@ import MemoryLensCore
 import MemoryLensFleet
 import SwiftUI
 
-/// Everything besides RAM, one measure per row, each with its own scale from 0 to 100 %.
-struct ResourceCard: View {
+/// The RAM over the last ten minutes, and the swap.
+struct MemoryHistoryCard: View {
     let machine: RemoteMachine
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HistoryRow(title: "RAM без кэша", value: machine.memoryUse.percent, points: machine.history) { $0.memory }
-            HistoryRow(title: "CPU", value: machine.cpuUse.percent, points: machine.history) { $0.cpu }
-            ForEach(Array((machine.sample?.gpus ?? []).enumerated()), id: \.offset) { index, gpu in
-                if index == 0, gpu.utilization != nil {
-                    HistoryRow(title: gpu.name, value: machine.gpuUse.percent, points: machine.history) { $0.gpu }
-                }
-                Text(details(of: gpu, numbered: index > 0)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            }
-            HStack(alignment: .top, spacing: 26) {
-                if let sample = machine.sample {
-                    Stat(title: "Swap", value: Format.bytes(sample.swapUsed))
-                    if let free = sample.diskFree { Stat(title: "Свободно на диске", value: Format.bytes(free)) }
-                    if let load = sample.load { Stat(title: "Нагрузка, 1 мин", value: Format.rate(Double(load) / 100)) }
-                }
-            }
+            if let sample = machine.sample { Stat(title: "Swap", value: Format.bytes(sample.swapUsed)) }
         }
         .padding(.vertical, 6)
-    }
-
-    private func details(of gpu: GPUSample, numbered: Bool) -> String {
-        var parts: [String] = numbered ? [gpu.name] : []
-        if numbered, let load = gpu.utilization { parts.append("\(load) %") }
-        if let used = gpu.memoryUsed {
-            parts.append(gpu.memoryTotal.map { "видеопамять \(Format.bytes(used)) из \(Format.bytes($0))" }
-                ?? "занимает \(Format.bytes(used)) RAM")
-        }
-        if let temperature = gpu.temperature { parts.append("\(temperature) °C") }
-        if let watts = gpu.watts { parts.append("\(watts) Вт") }
-        return parts.isEmpty ? gpu.name : parts.joined(separator: " · ")
     }
 }
 

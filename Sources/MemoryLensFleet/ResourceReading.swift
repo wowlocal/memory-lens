@@ -16,6 +16,9 @@ package struct ResourceReading: Equatable, Sendable {
     /// What the RAM consists of.
     package var memory: PhysicalMemory?
 
+    /// Nothing is known.
+    @MainActor package static var unknown: ResourceReading { ResourceReading(nil) }
+
     @MainActor fileprivate init(_ fraction: Double?) {
         self.fraction = fraction
         if let fraction { value = Self.percent(fraction) }
@@ -44,12 +47,20 @@ package struct ResourceReading: Equatable, Sendable {
     }
 }
 
-extension RemoteMachine {
-    package func reading(_ section: MachineSection) -> ResourceReading {
+extension SystemSample {
+    package var cpuUse: Double? { cpu.map { Double($0) / 1000 } }
+    package var gpuUse: Double? {
+        let loads = gpus.compactMap(\.utilization)
+        return loads.isEmpty ? nil : Double(loads.reduce(0, +)) / Double(loads.count) / 100
+    }
+
+    /// One resource of the machine this was read on.
+    @MainActor package func reading(_ section: MachineSection, cores: Int?) -> ResourceReading {
         switch section {
         case .memory:
-            var reading = ResourceReading(memoryUse)
-            guard let memory else { return reading }
+            var reading = ResourceReading(nil)
+            guard let memory = SystemMemory(self) else { return reading }
+            reading = ResourceReading(Double(memory.physical.used) / Double(memory.physical.total))
             reading.memory = memory.physical
             reading.amount = ResourceReading.part(memory.physical.used, of: memory.physical.total)
             if let swap = memory.swapUsed { reading.note = "swap \(Format.bytes(swap))" }
@@ -57,13 +68,13 @@ extension RemoteMachine {
             return reading
         case .cpu:
             var reading = ResourceReading(cpuUse)
-            if let cores = info?.cores { reading.amount = Format.plural(cores, "ядро", "ядра", "ядер") }
+            if let cores { reading.amount = Format.plural(cores, "ядро", "ядра", "ядер") }
             reading.brief = reading.amount
             return reading
         case .gpu:
             var reading = ResourceReading(gpuUse)
-            guard let gpus = sample?.gpus, let gpu = gpus.first else {
-                if sample != nil { (reading.amount, reading.brief) = ("GPU не найден", "не найден") }
+            guard let gpu = gpus.first else {
+                (reading.amount, reading.brief) = ("GPU не найден", "не найден")
                 return reading
             }
             // Apple GPUs live in RAM, which is already counted there.
@@ -78,10 +89,16 @@ extension RemoteMachine {
             reading.brief = reading.note
             return reading
         case .disk:
-            guard let sample, let total = sample.diskTotal, let free = sample.diskFree, total > 0 else { return ResourceReading(nil) }
+            guard let total = diskTotal, let free = diskFree, total > 0 else { return ResourceReading(nil) }
             return .disk(used: total - min(free, total), total: total)
-        case .agents: return ResourceReading(nil)
+        case .overview, .agents: return ResourceReading(nil)
         }
+    }
+}
+
+extension RemoteMachine {
+    package func reading(_ section: MachineSection) -> ResourceReading {
+        sample?.reading(section, cores: info?.cores) ?? .unknown
     }
 }
 
@@ -122,7 +139,7 @@ extension FleetTotals {
             return reading
         case .disk:
             return disk.total > 0 ? .disk(used: disk.used, total: disk.total) : ResourceReading(nil)
-        case .agents: return ResourceReading(nil)
+        case .overview, .agents: return ResourceReading(nil)
         }
     }
 }

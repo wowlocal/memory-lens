@@ -3,28 +3,52 @@ import MemoryLensCore
 import MemoryLensFleet
 import SwiftUI
 
-/// One machine: where its RAM goes, its other resources and the largest programs.
+/// One machine: everything at a glance first, then each resource with its programs.
 struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
-    @State private var section = MachineSection.memory
+    @State private var section = MachineSection.overview
     private var metric: Metric { section.metric ?? .physical }
     @State private var search = ""
     /// Sorting hundreds of programs belongs to a new list, not to every redraw.
     @State private var ranked: [ProcessGroup] = []
 
     var body: some View {
+        Group {
+            if section == .overview, search.isEmpty {
+                MachineOverview(machine: machine, section: $section)
+            } else {
+                list
+            }
+        }
+        .onChange(of: section) { fleet.opened[machine.id] = section }
+        .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }
+        #if DEBUG
+        .task {
+            if let raw = ProcessInfo.processInfo.environment["MEMORY_LENS_SECTION"], let number = Int(raw) {
+                section = MachineSection(rawValue: number) ?? .overview
+            }
+        }
+        #endif
+        .navigationTitle(machine.name)
+        .navigationSubtitle(subtitle)
+        .searchable(text: $search, prompt: "Приложение, процесс или PID")
+        .refreshable { fleet.refresh() }
+        .navigationDestination(for: ProcessGroup.ID.self) { GroupView(machine: machine, groupID: $0) }
+    }
+
+    private var list: some View {
         List {
             if let problem = machine.problem {
                 Section { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
             }
-            Picker("Раздел", selection: $section) { ForEach(MachineSection.allCases, id: \.self) { Text($0.title) } }
-                .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            SectionPicker(section: $section).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if let memory = machine.memory {
                 switch section {
+                case .overview: EmptyView()
                 case .memory:
                     Section { MemoryCard(memory: memory.physical, terms: machine.terms) }
-                    Section { ResourceCard(machine: machine) }
+                    Section { MemoryHistoryCard(machine: machine) }
                 case .cpu, .gpu: Section { LoadCard(machine: machine, isGPU: section == .gpu).id(section) }
                 case .disk: DiskSection(machine: machine)
                 case .agents: AgentsSection(machine: machine)
@@ -32,27 +56,14 @@ struct MachineView: View {
             } else if machine.problem == nil {
                 Section { HStack { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
             }
-            if section.listsPrograms { groups }
+            // A search in the overview finds programs too.
+            if section.listsPrograms || section == .overview { groups }
         }
-        .onChange(of: section) { fleet.opened[machine.id] = section }
-        .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }
-        #if DEBUG
-        .task {
-            if let raw = ProcessInfo.processInfo.environment["MEMORY_LENS_SECTION"], let number = Int(raw) {
-                section = MachineSection(rawValue: number) ?? .memory
-            }
-        }
-        #endif
         .listSectionSpacing(14)
-        .navigationTitle(machine.name)
-        .navigationSubtitle(subtitle)
         .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) {
             ranked = (machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search) } ?? [])
                 .filter { metric.isMemory || !search.isEmpty || (metric.value($0) ?? 0) > 0 }
         }
-        .searchable(text: $search, prompt: "Приложение, процесс или PID")
-        .refreshable { fleet.refresh() }
-        .navigationDestination(for: ProcessGroup.ID.self) { GroupView(machine: machine, groupID: $0) }
     }
 
     private var subtitle: String {
@@ -78,6 +89,15 @@ struct MachineView: View {
                 Text("\(Format.processes(snapshot.processCount)). \(machine.terms.help(metric))")
             }
         }
+    }
+}
+
+struct SectionPicker: View {
+    @Binding var section: MachineSection
+
+    var body: some View {
+        Picker("Раздел", selection: $section) { ForEach(MachineSection.allCases, id: \.self) { Text($0.title) } }
+            .pickerStyle(.segmented)
     }
 }
 

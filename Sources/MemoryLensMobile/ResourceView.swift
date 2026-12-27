@@ -33,6 +33,9 @@ struct ResourceView: View {
     let form: OverviewFocus.Form
     /// In a table the caption stands in the first row only.
     var isColumn = false
+    /// Nothing around this view tells what its colors and its ends mean.
+    var standsAlone = false
+    private var explains: Bool { source.isTotal || standsAlone }
 
     private var isLoad: Bool { section == .cpu || section == .gpu }
 
@@ -152,7 +155,7 @@ struct ResourceView: View {
     /// the bars of the load, when they begin and end.
     @ViewBuilder private func legend(_ reading: ResourceReading) -> some View {
         Group {
-            if isLoad, source.isTotal {
+            if isLoad, explains {
                 HStack {
                     Text("10 минут назад")
                     Spacer()
@@ -168,7 +171,7 @@ struct ResourceView: View {
     private func kinds(_ memory: PhysicalMemory) -> Text {
         let shown = RAMCategory.all.filter { $0.id != "free" && $0.bytes(memory) > memory.total / 1000 }
         return shown.reduce(Text("")) { text, category in
-            let label = source.isTotal ? category.shortTitle : Format.bytes(category.bytes(memory)).replacingOccurrences(of: " ", with: "\u{A0}")
+            let label = explains ? category.shortTitle : Format.bytes(category.bytes(memory)).replacingOccurrences(of: " ", with: "\u{A0}")
             // Nothing breaks inside an item, only between them.
             return Text("\(text)\(Text("●\u{A0}").foregroundStyle(Palette.color(category)))\(label)   ")
         }

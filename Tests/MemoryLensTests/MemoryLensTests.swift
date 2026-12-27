@@ -123,6 +123,14 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     ])
 }
 
+@Test func theOverviewNamesOnlyProgramsThatMatter() throws {
+    let snapshot = try sampleSnapshot()
+    #expect(MemoryQuery.leaders(in: snapshot, metric: .footprint, count: 2).map(\.name) == ["Safari", "Safari Technology Preview"])
+    // Unknown is not a place in the ranking, and nobody loads the processor here.
+    #expect(MemoryQuery.leaders(in: snapshot, metric: .compressed, count: 9).count == 2)
+    #expect(MemoryQuery.leaders(in: snapshot, metric: .cpu, count: 9).isEmpty)
+}
+
 @Test func ranksAndFiltersGroupsLikeTheApp() throws {
     let snapshot = try sampleSnapshot()
     #expect(MemoryQuery.groups(in: snapshot, metric: .compressed).map(\.name)

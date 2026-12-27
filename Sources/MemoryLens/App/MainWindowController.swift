@@ -20,17 +20,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let splitController = NSSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
+    private let overview: OverviewViewController
     private let disks: DiskViewController
     private let agents: AgentsViewController
     private let sidebarItem: NSSplitViewItem
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-    private var section = MachineSection.memory
+    private var section = MachineSection.overview
     private let pressureView = PressureView()
     private var searchItem: NSSearchToolbarItem?
 
     private var metric: Metric = .physical
     private var historyLoadedAt = Date.distantPast
-    private var hidSidebar = false
+    /// The sections with the whole window hid it, so the others bring it back.
+    private var hidSidebar = true
     private var reconciledWith: PhysicalMemory?
     private var query = ""
     private var snapshot: ProcessSnapshot?
@@ -50,6 +52,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } else {
             monitor = MemoryMonitor()
         }
+        overview = OverviewViewController(monitor: monitor)
         disks = DiskViewController(monitor: monitor)
         agents = AgentsViewController(monitor: monitor)
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
@@ -66,10 +69,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.canCollapse = true
         let content = NSViewController()
         content.view = NSView()
-        for child in [detail, disks, agents] as [NSViewController] {
+        for child in [overview, detail, disks, agents] as [NSViewController] {
             content.addChild(child)
             content.view.pinned(child.view)
         }
+        detail.view.isHidden = true
         disks.view.isHidden = true
         agents.view.isHidden = true
         let contentItem = NSSplitViewItem(viewController: content)
@@ -94,8 +98,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             splitController.splitView.setPosition(310, ofDividerAt: 0)
         }
         window.setFrameAutosaveName(frameName)
-        // The app may have been closed among the disks, where the sidebar is hidden.
-        sidebarItem.isCollapsed = false
+        sidebarItem.isCollapsed = true
 
         let toolbar = NSToolbar(identifier: "MemoryLensToolbar")
         toolbar.delegate = self
@@ -108,6 +111,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sections.action = #selector(chooseSection(_:))
         sections.setAccessibilityLabel("Раздел")
         for section in MachineSection.allCases { sections.setToolTip("\(section.title) (⌘\(section.rawValue + 1))", forSegment: section.rawValue) }
+        overview.onOpen = { [weak self] in self?.show($0, selecting: $1) }
         detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
         sidebar.isLocal = monitor.isLocal
         detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
@@ -131,6 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             // and then in the same packet.
             if !monitor.isLocal { DispatchQueue.main.async { self.reconcileRAM() } }
             if sample != nil { detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot) }
+            if section == .overview { overview.updateReadings() }
             refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
         }
@@ -151,7 +156,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 processError = error.localizedDescription
             }
             self.privilegedError = privilegedError
-            section == .agents ? showWork() : rebuildGroups()
+            switch section {
+            case .overview: showPrograms()
+            case .agents: showWork()
+            default: rebuildGroups()
+            }
         }
     }
 
@@ -161,7 +170,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         updateActivity()
-        sidebar.focus()
+        if section.listsPrograms { sidebar.focus() }
     }
 
     // MARK: State
@@ -268,19 +277,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Sections
 
-    func show(_ section: MachineSection) {
+    /// `group` is the program to begin with.
+    func show(_ section: MachineSection, selecting group: ProcessGroup.ID? = nil) {
         guard section != self.section else { return }
         let wasListing = self.section.listsPrograms
         self.section = section
         sections.selectedSegment = section.rawValue
         monitor.section = section
+        overview.view.isHidden = section != .overview
         disks.view.isHidden = section != .disk
         agents.view.isHidden = section != .agents
         detail.view.isHidden = !section.listsPrograms
-        // Disks and agents take the whole window. Come back to what the user had before.
+        // Some sections take the whole window. Come back to what the user had before.
         if !section.listsPrograms, wasListing { hidSidebar = !sidebarItem.isCollapsed }
         if hidSidebar { sidebarItem.animator().isCollapsed = !section.listsPrograms }
-        searchItem?.searchField.isEnabled = section.listsPrograms
+        searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
+        if section == .overview {
+            overview.updateReadings()
+            return showPrograms()
+        }
         if section == .disk { return disks.activate() }
         if section == .agents {
             agents.activate()
@@ -288,8 +303,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         detail.show(section)
         if let metric = section.metric { self.metric = metric }
-        selectedGroupID = nil
+        selectedGroupID = group
         rebuildGroups()
+        if !wasListing, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
+    }
+
+    private func showPrograms() {
+        guard section == .overview else { return }
+        overview.updatePrograms(snapshot, status: processError.map { "Нет данных о процессах. \($0)" } ?? "Читаем показатели процессов…")
+        updateSubtitle()
     }
 
     private func showWork() {
@@ -317,8 +339,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
     #endif
 
-    @objc private func chooseSection(_ sender: NSSegmentedControl) { MachineSection(rawValue: sender.selectedSegment).map(show) }
-    @objc func showSection(_ sender: NSMenuItem) { MachineSection(rawValue: sender.tag).map(show) }
+    @objc private func chooseSection(_ sender: NSSegmentedControl) { MachineSection(rawValue: sender.selectedSegment).map { show($0) } }
+    @objc func showSection(_ sender: NSMenuItem) { MachineSection(rawValue: sender.tag).map { show($0) } }
 
     private func loadHistory(_ period: LoadCardView.Period) {
         historyLoadedAt = .now
@@ -352,6 +374,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             show(.memory)
             detail.processPanel.sort(by: metric == .compressed ? monitor.terms.secondary.sortKey : .physical)
         }
+        if !section.listsPrograms, request.search ?? request.group != nil { show(.memory) }
         if let search = request.search {
             query = search
         } else if request.group != nil {
@@ -468,6 +491,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc private func searchChanged(_ sender: NSSearchField) {
         guard sender.stringValue != query else { return }
         query = sender.stringValue
+        // There is no list to search in the overview.
+        if section == .overview, !MemoryQuery.normalized(query).isEmpty { return show(.memory) }
         rebuildGroups()
     }
 

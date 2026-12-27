@@ -59,7 +59,7 @@ struct FleetView: View {
         }
         .onChange(of: showsLoad, initial: true) { fleet.overviewShowsLoad = showsLoad }
         .onChange(of: chosen?.id, initial: true) {
-            fleet.opened = chosen.map { [$0.id: .memory] } ?? [:]
+            fleet.opened = chosen.map { [$0.id: .overview] } ?? [:]
         }
         // The window of an iPad can become as narrow as a phone and back.
         .onChange(of: isCompact, initial: true) {

@@ -96,9 +96,9 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         empty.spacing = 14
 
         let focusLabel = NSTextField.label("Подробно:", size: 13, color: .secondaryLabelColor)
-        focusControl.selected = focus.rawValue
+        focusControl.selected = focus.place
         focusControl.setAccessibilityLabel("Что показать подробно")
-        focusControl.onChange = { [weak self] in OverviewFocus(rawValue: $0).map { self?.setFocus($0) } }
+        focusControl.onChange = { [weak self] in self?.setFocus(OverviewFocus.allCases[$0]) }
         totals.focus = focus
         fleet.overviewShowsLoad = focus.showsLoad
 
@@ -193,15 +193,17 @@ extension FleetWindowController {
 
     // MARK: Focus
 
-    /// ⌘1–⌘4 as in the window of a machine, ⌘5 for everything.
-    @objc func showSection(_ sender: NSMenuItem) { OverviewFocus(rawValue: sender.tag).map(setFocus) }
+    /// ⌘1–⌘5 as in the window of a machine.
+    @objc func showSection(_ sender: NSMenuItem) { MachineSection(rawValue: sender.tag).flatMap(OverviewFocus.init).map(setFocus) }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(showSection(_:)):
-            menuItem.state = menuItem.tag == focus.rawValue ? .on : .off
-            // ⌘5 is the agents of one machine, and everything about all of them.
-            if let focus = OverviewFocus(rawValue: menuItem.tag) { menuItem.title = focus == .all ? "Все ресурсы" : focus.title }
+            guard let section = MachineSection(rawValue: menuItem.tag) else { return false }
+            let focus = OverviewFocus(section)
+            menuItem.state = focus == self.focus ? .on : .off
+            menuItem.title = focus == .all ? "Все ресурсы" : section.title
+            return focus != nil
         default: break
         }
         return true
@@ -211,7 +213,7 @@ extension FleetWindowController {
         guard focus != self.focus else { return }
         self.focus = focus
         UserDefaults.standard.set(focus.rawValue, forKey: OverviewFocus.key)
-        focusControl.selected = focus.rawValue
+        focusControl.selected = focus.place
         totals.focus = focus
         fleet.overviewShowsLoad = focus.showsLoad
         // Fills the new pictures before they widen, and follows what they are made of.

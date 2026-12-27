@@ -104,24 +104,12 @@ final class DiskPlacesView: NSStackView {
     }
 }
 
-private final class DiskPlaceButton: NSButton {
-    var onClick: (() -> Void)?
-    private var isHovered = false { didSet { needsDisplay = true } }
-
-    private let radius: CGFloat
-
+private final class DiskPlaceButton: HoverButton {
     init(_ place: DiskPlacesView.Place, isCompact: Bool = false) {
-        radius = isCompact ? 10 : 14
-        super.init(frame: .zero)
-        title = ""
-        isBordered = false
-        focusRingType = .exterior
-        target = self
-        action = #selector(clicked)
+        super.init(radius: isCompact ? 10 : 14)
         setAccessibilityLabel("\(place.title). \(place.detail)")
         toolTip = place.hint ?? place.path
 
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         guard !isCompact else {
             arrangeCompact(place)
             return
@@ -180,20 +168,6 @@ private final class DiskPlaceButton: NSButton {
             size.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
         ])
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    /// The size comes from the texts inside, not from the empty title.
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func mouseEntered(with event: NSEvent) { isHovered = true }
-    override func mouseExited(with event: NSEvent) { isHovered = false }
-    @objc private func clicked() { onClick?() }
-
-    private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius) }
-    override var focusRingMaskBounds: NSRect { bounds }
-    override func drawFocusRingMask() { shape.fill() }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.18 : isHovered ? 0.13 : 0.07).setFill()

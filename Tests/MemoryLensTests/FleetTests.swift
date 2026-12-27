@@ -73,7 +73,8 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         #expect(!machine.fillsGaps)
         fleet.showsOverview = true
 
-        fleet.opened = [machine.id: .memory]
+        fleet.opened = [machine.id: .overview]
+        #expect(machine.fillsGaps)  // its bars need the last minutes too
         try await eventually("processes") { machine.snapshot != nil }
         #expect(machine.snapshot?.groupID(containing: getpid()) != nil)
         fleet.opened = [machine.id: .cpu]
