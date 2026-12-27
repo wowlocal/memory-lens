@@ -39,6 +39,8 @@ final class Connection {
     var lastSent: UInt64 = 0
     var rosterSeen: Roster?
     var ownerCheck: OwnerCheck?
+    /// Sent last, so that only changes travel.
+    var workSeen: WorkReport?
     /// The disk request being worked on. A new one takes its place.
     var disk: (request: UInt64, worker: Helper, buffer: [UInt8])?
 
@@ -122,6 +124,7 @@ final class Connection {
         system.reset()
         processes.reset()
         needsEverything = true
+        workSeen = nil
     }
 
     func send(_ message: AgentMessage, now: UInt64) {

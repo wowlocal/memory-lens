@@ -243,6 +243,22 @@ extension Client {
         #expect(try client.first { if case .graphics = $0 { true } else { nil } } == true)
     }
 
+    @Test func workIsSentOnlyWhenAskedAndWhenItChanges() throws {
+        let agent = try RunningAgent()
+        defer { agent.stop() }
+        let client = try Client.paired(with: agent)
+        try client.send(.subscribe(Subscription([.system: 500, .processes: 500])))
+        for _ in 0..<4 { if case .work? = try client.next() { Issue.record("sent unasked") } }
+        try client.send(.subscribe(Subscription([.system: 500, .work: 500])))
+        var reports: [WorkReport] = [], samples = 0
+        while samples < 5, let message = try client.next() {
+            if case let .work(report) = message { reports.append(report) }
+            if case .system = message { samples += 1 }
+        }
+        #expect(!reports.isEmpty)
+        #expect(zip(reports, reports.dropFirst()).allSatisfy { $0 != $1 })
+    }
+
     @Test func onlyTheTailnetIsIntroduced() throws {
         let agent = try RunningAgent()
         defer { agent.stop() }

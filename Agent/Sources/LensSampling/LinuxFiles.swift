@@ -1,10 +1,12 @@
 #if os(Linux)
 /// Reads small kernel files into one reused buffer.
-final class FileReader {
+package final class FileReader {
     private var buffer = [UInt8](repeating: 0, count: 64 * 1024)
 
+    package init() {}
+
     /// The whole file, up to `limit` bytes, or nil when it cannot be opened or read.
-    func read(_ path: String, limit: Int = 4 * 1024 * 1024) -> ArraySlice<UInt8>? {
+    package func read(_ path: String, limit: Int = 4 * 1024 * 1024) -> ArraySlice<UInt8>? {
         let descriptor = open(path, O_RDONLY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
@@ -29,7 +31,7 @@ final class FileReader {
 
     func number(_ path: String) -> UInt64? { read(path).flatMap(ProcText.number) }
 
-    func text(_ path: String) -> String? {
+    package func text(_ path: String) -> String? {
         guard let bytes = read(path) else { return nil }
         return String(decoding: bytes.prefix { $0 != 10 && $0 != 0 }, as: UTF8.self)
     }
@@ -40,7 +42,7 @@ private func systemRead(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, 
     read(descriptor, buffer, count)
 }
 
-func directory(_ path: String) -> [String] {
+package func directory(_ path: String) -> [String] {
     guard let handle = opendir(path) else { return [] }
     defer { closedir(handle) }
     var names: [String] = []

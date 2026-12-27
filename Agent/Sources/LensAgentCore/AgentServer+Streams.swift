@@ -1,5 +1,6 @@
 import LensSampling
 import LensWire
+import LensWork
 
 extension AgentServer {
     static let nvidiaInterval: UInt64 = 4_000
@@ -43,6 +44,7 @@ extension AgentServer {
         func isDue(_ connection: Connection) -> Bool {
             connection.phase == .open && !connection.hasOutput && connection.due.values.contains { $0 <= horizon }
         }
+        if work != nil, !connections.contains(where: { $0.due[.work] != nil }) { (work, workCache) = (nil, nil) }
         guard connections.contains(where: isDue) else { return }
         refreshLists(now: now)
         startHelpers(now: now)
@@ -96,6 +98,16 @@ extension AgentServer {
             connection.needsEverything = false
             if let frame = connection.processes.encode(cache.list) { connection.send(.processes(frame), now: now) }
             return hadBaseline
+        case .work:
+            if workCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {
+                let watch = work ?? WorkWatch()
+                work = watch
+                workCache = (now, watch.report())
+            }
+            guard let report = workCache?.report, report != connection.workSeen else { return true }
+            connection.workSeen = report
+            connection.send(.work(report), now: now)
+            return true
         }
     }
 
