@@ -264,3 +264,37 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(Format.bytes(2_906_000_000_000) == "2,6 ТиБ")
     #expect(Format.bytes(1_073_741_824) == "1,0 ГиБ")
 }
+
+@Test func groupsAddUpToTheMemoryInUse() throws {
+    let gib: UInt64 = 1 << 30
+    let memory = try #require(PhysicalMemory(total: 16 * gib, anonymous: 6 * gib, compressed: 2 * gib, wired: 2 * gib, files: 4 * gib, free: gib))
+    func sum(_ snapshot: ProcessSnapshot) -> UInt64 { snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } }
+    let snapshot = try ProcessSnapshot.build([
+        // 6 GiB compressed before compression take 2 GiB in the compressor.
+        record(10, 1, "/bin/a", footprint: 7 * gib, compressed: 4 * gib), record(11, 1, "/bin/b", footprint: 3 * gib, compressed: 2 * gib),
+        record(12, 1, "/bin/unknown", footprint: nil, compressed: nil),
+    ]).reconciled(with: memory)
+    #expect(sum(snapshot) == memory.total - memory.free)
+    let a = try #require(snapshot.groups.first { $0.name == "a" }?.physical)
+    #expect(abs(Int64(a) - Int64(3 * gib + 4 * gib / 3)) < 4096)
+    #expect(snapshot.groups.first { $0.id == "ram.files" }?.physical == 4 * gib)
+    // Even when the processes claim more than there is.
+    let greedy = try ProcessSnapshot.build([record(10, 1, "/bin/a", footprint: 50 * gib, compressed: 0)]).reconciled(with: memory)
+    #expect(sum(greedy) <= memory.total - memory.free && sum(greedy) + 4096 > memory.total - memory.free)
+}
+
+@Test func thisMacAddsUp() throws {
+    let memory = try #require(SystemMemory.read()).physical
+    let snapshot = try ProcessSampler().sample().reconciled(with: memory)
+    #expect(snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } == memory.total - memory.free)
+}
+
+@Test func diskKindsFollowTheNearestHint() {
+    #expect(DiskKind.of("/Users/x/Developer/app/node_modules", isFolder: true) == .code)
+    #expect(DiskKind.of("/Users/x/Library/Caches/com.x", isFolder: true) == .caches)
+    #expect(DiskKind.of("/Applications/Xcode.app/Contents", isFolder: true) == .apps)
+    #expect(DiskKind.of("/Users/x/Movies/a.mov", isFolder: false) == .media)
+    #expect(DiskKind.of("/Users/x/Downloads/big.dmg", isFolder: false) == .archives)
+    #expect(DiskKind.of("/usr/share/misc", isFolder: true) == .system)
+    #expect(DiskKind.of("/Users/x/stuff", isFolder: true) == .other)
+}

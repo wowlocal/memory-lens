@@ -8,7 +8,7 @@ import SwiftUI
 struct GroupView: View {
     let machine: RemoteMachine
     let groupID: ProcessGroup.ID
-    @State private var sort = ProcessSortKey.footprint
+    @State private var sort = ProcessSortKey.physical
     @State private var inspected: ProcessMemory?
 
     var body: some View {
@@ -21,9 +21,9 @@ struct GroupView: View {
                             Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         HStack(alignment: .top, spacing: 24) {
-                            Stat(title: "Сейчас", value: Format.bytes(group.footprint))
-                            Stat(title: "Пик", value: Format.bytes(machine.footprintPeaks[group.id]))
-                            Stat(title: machine.terms.beforeCompression, value: Format.bytes(group.compressed))
+                            Stat(title: "В RAM", value: Format.bytes(group.physical))
+                            Stat(title: "Пик", value: Format.bytes(machine.peaks[group.id]))
+                            Stat(title: machine.terms.compressedColumn, value: Format.bytes(machine.terms.secondary.value(group)))
                             Stat(title: "CPU", value: group.cpu.percent)
                         }
                     }
@@ -46,8 +46,8 @@ struct GroupView: View {
         .toolbar {
             Menu("Сортировка", systemImage: "arrow.up.arrow.down") {
                 Picker("Сортировка", selection: $sort) {
-                    Text("След в памяти").tag(ProcessSortKey.footprint)
-                    Text(machine.terms.compressedColumn).tag(ProcessSortKey.compressed)
+                    Text("В RAM").tag(ProcessSortKey.physical)
+                    Text(machine.terms.compressedColumn).tag(machine.terms.secondary.sortKey)
                     Text("CPU").tag(ProcessSortKey.cpu)
                     Text("Имя").tag(ProcessSortKey.name)
                     Text("PID").tag(ProcessSortKey.pid)
@@ -71,9 +71,9 @@ struct ProcessRow: View {
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(Format.bytes(process.footprint)).fontWeight(.medium)
-                if let compressed = process.compressed, compressed > 0 {
-                    Text("\(terms.beforeCompression.lowercased()) \(Format.bytes(compressed))").font(.caption).foregroundStyle(.secondary)
+                Text(Format.bytes(process.physical)).fontWeight(.medium)
+                if let second = terms.secondary.value(process), second > 0 {
+                    Text("\(terms.compressedColumn.lowercased()) \(Format.bytes(second))").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -97,8 +97,9 @@ struct ProcessInspectorView: View {
                     if let chain = machine.snapshot?.processChain(for: process.id), chain.count > 1 {
                         row("Цепочка запуска", chain.map { $0.name ?? "PID \($0.pid)" }.joined(separator: " → "))
                     }
-                    row("След в памяти", Format.bytes(process.footprint))
-                    row(machine.terms.compressedColumn, Format.bytes(process.compressed))
+                    row("В RAM", Format.bytes(process.physical))
+                    row(machine.terms.compressedColumn, Format.bytes(machine.terms.secondary.value(process)))
+                    row(machine.terms.isLinux ? "Вместе со swap" : "След, как в «Мониторинге системы»", Format.bytes(process.footprint))
                 }
                 Section {
                     if let details {

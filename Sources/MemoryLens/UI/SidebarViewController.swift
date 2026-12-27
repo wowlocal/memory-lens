@@ -87,8 +87,8 @@ final class GroupCellView: NSTableCellView {
         if name.stringValue != group.name { name.stringValue = group.name }
         icon.image = Icons.icon(for: group)
         value.stringValue = metric.format(amount)
-        detail.stringValue = !metric.isMemory ? Format.bytes(group.footprint)
-            : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count)
+        detail.stringValue = !metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
+            : group.processes.isEmpty ? "не программы" : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count)
         bar.color = metric.color
         bar.setFraction(fraction, animated: animated)
         toolTip = "\(group.name) · \(Format.processes(group.processes.count))"

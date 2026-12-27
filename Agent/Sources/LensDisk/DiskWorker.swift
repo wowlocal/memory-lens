@@ -18,13 +18,13 @@ public enum DiskWorker {
             exit(0)
         }
         let cache = DiskCache()
-        if arguments[2] != "1", let tree = cache?.load(covering: path), let report = DiskReport(tree, path: path, limit: limit) {
+        if arguments[2] != "1", let tree = cache?.load(covering: path), let report = DiskReport(tree, path: path, limit: limit, previews: true) {
             send(.folder(report.message))
             exit(0)
         }
         guard let scanner = DiskScanner(path) else { finish(.failed) }
         startReporting(scanner)
-        guard let tree = scanner.run(), let report = DiskReport(tree, path: tree.root, limit: limit) else { finish(.failed) }
+        guard let tree = scanner.run(), let report = DiskReport(tree, path: tree.root, limit: limit, previews: true) else { finish(.failed) }
         cache?.save(tree)
         finish(.folder(report.message))
     }
@@ -79,12 +79,18 @@ public enum DiskWorker {
     }
 }
 
+extension DiskReport.Item {
+    var message: DiskReply.Item {
+        DiskReply.Item(name: name, isFolder: isFolder, allocated: allocated, files: UInt64(files), inside: items.map(\.message))
+    }
+}
+
 extension DiskReport {
     var message: DiskReply.Folder {
         DiskReply.Folder(
             path: path, scannedAt: scannedAt, allocated: allocated, files: UInt64(files), unreadable: UInt64(unreadable),
             isPartial: isPartial,
-            items: items.map { DiskReply.Item(name: $0.name, isFolder: $0.isFolder, allocated: $0.allocated, files: UInt64($0.files)) },
+            items: items.map(\.message),
             omitted: UInt64(omitted), omittedBytes: omittedBytes)
     }
 }

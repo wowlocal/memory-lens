@@ -89,7 +89,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 
 @Test func workerRepliesSurviveAnyPieces() throws {
     let folder = DiskReply.Folder(path: "/a", scannedAt: 5, allocated: 1 << 40, files: 9, unreadable: 1, isPartial: true,
-                                  items: [.init(name: "б", isFolder: true, allocated: 8192, files: 3), .init(name: "f", isFolder: false, allocated: 4096, files: 0)],
+                                  items: [.init(name: "б", isFolder: true, allocated: 8192, files: 3, inside: [.init(name: "in", isFolder: false, allocated: 4096, files: 0)]), .init(name: "f", isFolder: false, allocated: 4096, files: 0)],
                                   omitted: 2, omittedBytes: 77)
     let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .folder(folder),
                                 .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x"), .failed]

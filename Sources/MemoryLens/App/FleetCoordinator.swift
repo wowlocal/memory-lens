@@ -80,7 +80,12 @@ final class FleetCoordinator {
 
 /// Installs the agent bundled with the app on this Mac.
 enum LocalAgent {
-    static var program: URL { Bundle.main.bundleURL.appending(path: "Contents/Helpers/memory-lens-agent") }
+    static var program: URL {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["MEMORY_LENS_AGENT"] { return URL(fileURLWithPath: path) }
+        #endif
+        return Bundle.main.bundleURL.appending(path: "Contents/Helpers/memory-lens-agent")
+    }
 
     /// Returns the link the agent printed.
     static func install() async throws -> PairingLink {

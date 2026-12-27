@@ -8,21 +8,30 @@ package struct MemoryTerms: Equatable, Sendable {
 
     package static let mac = MemoryTerms(isLinux: false)
 
-    package var compressedColumn: String { isLinux ? "В swap" : "Сжатые страницы" }
-    package var compressedNote: String { isLinux ? "" : " (исходный размер)" }
-    package var beforeCompression: String { isLinux ? "В swap" : "До сжатия" }
+    /// The second number about a program's memory: what it has compressed in RAM, or on Linux
+    /// what it has in swap.
+    package var secondary: Metric { isLinux ? .compressed : .packed }
+    package var compressedColumn: String { isLinux ? "В swap" : "Из них сжатые" }
     package var systemName: String { isLinux ? "Linux" : "macOS" }
     package var filesNote: String {
         "Файлы в RAM включают кэш. Часть этой памяти \(systemName) может освободить."
     }
 
-    package func title(_ metric: Metric) -> String { metric == .compressed ? compressedColumn : metric.title }
+    /// What the rows without processes are.
+    package func about(_ kind: ProcessGroup.Kind, _ size: String) -> String {
+        if case .files = kind {
+            return "Файловый кэш — \(size)\n\nФайлы, которые \(systemName) держит в RAM, чтобы не читать их с диска снова. Большую часть этой памяти система сразу отдаст программам, когда она понадобится."
+        }
+        return "Ядро и система — \(size)\n\nЗанятая RAM, которая не принадлежит ни одному процессу: ядро, драйверы, буферы видеокарты и общая память. Это остаток: занятая RAM без программ и файлового кэша."
+    }
+
+    package func title(_ metric: Metric) -> String { metric == secondary ? compressedColumn : metric.title }
 
     package func help(_ metric: Metric) -> String {
-        guard isLinux else { return metric.help }
+        guard isLinux, metric == .compressed || metric == .footprint else { return metric.help }
         return metric == .compressed
             ? "Страницы процесса, вытесненные в swap."
-            : "Собственная и общая память процесса в RAM плюс его страницы в swap. Файловые страницы не входят."
+            : "Собственная память процесса в RAM плюс его страницы в swap. Общая память и файловые страницы не входят."
     }
 
     package func title(_ category: RAMCategory) -> String {

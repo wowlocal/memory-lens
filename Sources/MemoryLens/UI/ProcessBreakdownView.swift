@@ -32,7 +32,7 @@ final class ProcessBreakdownView: NSView {
     }
     private var group: ProcessGroup?
     private var snapshot: ProcessSnapshot?
-    private var metric: Metric = .compressed
+    private var metric: Metric = .physical
     var terms = MemoryTerms.mac { didSet { if terms != oldValue { update() } } }
 
     override init(frame: NSRect) {
@@ -116,7 +116,7 @@ final class ProcessBreakdownView: NSView {
         let count = breakdown.missingCount == 0
             ? Format.processes(breakdown.processCount)
             : "Данные по \(Format.count(breakdown.measuredCount)) из \(Format.count(breakdown.processCount))"
-        let label = metric == .compressed ? terms.beforeCompression : metric.title
+        let label = terms.title(metric)
         summary.stringValue = "\(label) · \(total) · \(count)"
         summary.toolTip = terms.help(metric)
         for (band, value) in zip(ProcessBreakdown.Band.allCases, values) {

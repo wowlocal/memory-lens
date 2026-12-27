@@ -24,8 +24,8 @@ enum Palette {
 extension Metric {
     var color: NSColor {
         switch self {
-        case .compressed: Palette.compressed
-        case .footprint, .cpu: Palette.anonymous
+        case .compressed, .packed: Palette.compressed
+        case .footprint, .cpu, .physical: Palette.anonymous
         case .gpu: Palette.files
         }
     }
@@ -107,8 +107,10 @@ enum Icons {
             }
         case .androidEmulator:
             image = symbol("apps.iphone")
-        case .kernel:
-            image = symbol("cpu")
+        case .kernel, .system:
+            image = symbol("gearshape.2")
+        case .files:
+            image = symbol("doc.on.doc")
         case .executable:
             image = executableIcon
         }

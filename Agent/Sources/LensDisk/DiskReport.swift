@@ -25,7 +25,8 @@ public struct DiskReport: Sendable {
     public var omittedBytes: UInt64
 
     /// Folders come from the scan. Files are read from the disk now, for this folder alone.
-    public init?(_ tree: DiskTree, path: String, limit: Int, depth: Int = 1) {
+    /// With `previews`, the folders that take the most also tell the largest things inside.
+    public init?(_ tree: DiskTree, path: String, limit: Int, depth: Int = 1, previews: Bool = false) {
         guard let index = tree.index(of: path) else { return nil }
         self.path = path
         scannedAt = tree.scannedAt
@@ -39,6 +40,13 @@ public struct DiskReport: Sendable {
         let level = Self.level(tree, index, path: path, limit: limit, depth: depth, children: depth > 1 ? children : nil)
         items = level.items
         omitted = level.omitted
+        if previews {
+            for place in items.indices.prefix(12) where items[place].isFolder && items[place].allocated * 40 >= allocated {
+                let inside = (path == "/" ? "" : path) + "/" + items[place].name
+                guard let child = tree.index(of: inside) else { continue }
+                items[place].items = Self.level(tree, child, path: inside, limit: 16, depth: 1, children: nil).items
+            }
+        }
         omittedBytes = allocated - min(allocated, items.reduce(0) { $0 + $1.allocated })
     }
 

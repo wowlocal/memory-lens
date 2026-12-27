@@ -6,12 +6,36 @@ public enum DiskReply: Equatable, Sendable {
         /// Bytes on the disk.
         public var allocated: UInt64
         public var files: UInt64
+        /// The largest things inside, for the few folders big enough to show them.
+        public var inside: [Item]
 
-        public init(name: String, isFolder: Bool, allocated: UInt64, files: UInt64) {
+        public init(name: String, isFolder: Bool, allocated: UInt64, files: UInt64, inside: [Item] = []) {
             self.name = name
             self.isFolder = isFolder
             self.allocated = allocated
             self.files = files
+            self.inside = inside
+        }
+
+        func write(to writer: inout WireWriter) {
+            writer.string(name)
+            writer.byte(isFolder ? 1 : 0)
+            writer.varint(allocated >> 12)
+            guard isFolder else { return }
+            writer.varint(files)
+            writer.varint(inside.count)
+            inside.forEach { $0.write(to: &writer) }
+        }
+
+        init(from reader: inout WireReader, depth: Int = 0) throws {
+            name = try reader.string(limit: 16_384)
+            isFolder = try reader.byte() != 0
+            let pages = try reader.varint()
+            guard pages < 1 << 48, depth < 3 else { throw WireError.malformed }
+            allocated = pages << 12
+            files = isFolder ? try reader.varint() : 0
+            inside = []
+            if isFolder { for _ in 0..<(try reader.count(minimumSize: 3)) { inside.append(try Item(from: &reader, depth: depth + 1)) } }
         }
     }
 
@@ -79,12 +103,7 @@ public enum DiskReply: Equatable, Sendable {
             }
             writer.byte(folder.isPartial ? 1 : 0)
             writer.varint(folder.items.count)
-            for item in folder.items {
-                writer.string(item.name)
-                writer.byte(item.isFolder ? 1 : 0)
-                writer.varint(item.allocated >> 12)
-                if item.isFolder { writer.varint(item.files) }
-            }
+            folder.items.forEach { $0.write(to: &writer) }
         case let .volumes(volumes, home):
             writer.byte(2)
             writer.string(home)
@@ -113,8 +132,7 @@ public enum DiskReply: Equatable, Sendable {
             let isPartial = try reader.byte() != 0
             var items: [Item] = []
             for _ in 0..<(try reader.count(minimumSize: 3)) {
-                let name = try reader.string(limit: 16_384), isFolder = try reader.byte() != 0
-                items.append(Item(name: name, isFolder: isFolder, allocated: try pages(&reader), files: isFolder ? try reader.varint() : 0))
+                items.append(try Item(from: &reader))
             }
             self = .folder(Folder(path: path, scannedAt: values[0], allocated: values[1], files: values[2], unreadable: values[3],
                                   isPartial: isPartial, items: items, omitted: values[4], omittedBytes: values[5]))

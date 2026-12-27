@@ -27,11 +27,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let pressureView = PressureView()
     private var searchItem: NSSearchToolbarItem?
 
-    private var metric: Metric = .footprint
+    private var metric: Metric = .physical
     private var historyLoadedAt = Date.distantPast
+    private var hidSidebar = false
+    private var reconciledWith: PhysicalMemory?
     private var query = ""
     private var snapshot: ProcessSnapshot?
-    private var footprintPeaks: [ProcessGroup.ID: UInt64] = [:]
+    private var peaks: [ProcessGroup.ID: UInt64] = [:]
     private var processError: String?
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
@@ -74,7 +76,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         splitController.addSplitViewItem(contentItem)
         splitController.splitView.autosaveName = "MemoryLensSplit"
 
-        window.title = machine?.name ?? "Память Mac"
+        window.title = machine?.name ?? "Этот Mac"
         window.subtitle = "Состояние RAM и вклад приложений"
         window.contentViewController = splitController
         window.titlebarAppearsTransparent = true
@@ -89,6 +91,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             splitController.splitView.setPosition(310, ofDividerAt: 0)
         }
         window.setFrameAutosaveName(frameName)
+        // The app may have been closed among the disks, where the sidebar is hidden.
+        sidebarItem.isCollapsed = false
 
         let toolbar = NSToolbar(identifier: "MemoryLensToolbar")
         toolbar.delegate = self
@@ -120,6 +124,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             applyTerms()
             detail.update(system: sample, latest: monitor.system, history: history)
+            reconcileRAM()
             if sample != nil { detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot) }
             refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
@@ -127,12 +132,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         monitor.onProcesses = { [weak self] result, privilegedError in
             guard let self else { return }
             switch result {
-            case let .success(snapshot):
+            case let .success(raw):
+                // The list on the left adds up to the RAM card above.
+                reconciledWith = monitor.system?.physical
+                let snapshot = reconciledWith.map(raw.reconciled) ?? raw
                 self.snapshot = snapshot
                 for group in snapshot.groups {
-                    if let footprint = group.footprint {
-                        footprintPeaks[group.id] = max(footprintPeaks[group.id] ?? 0, footprint)
-                    }
+                    if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
                 }
                 processError = nil
             case let .failure(error):
@@ -184,12 +190,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
 
         if selectedGroupID == nil || !visibleGroups.contains(where: { $0.id == selectedGroupID }) {
-            selectedGroupID = visibleGroups.first?.id
+            // The file cache is often the largest, but there is little to look at.
+            selectedGroupID = (visibleGroups.first { !$0.processes.isEmpty } ?? visibleGroups.first)?.id
         }
 
         let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
-        let total = metric.isMemory ? snapshot.footprintTotal : snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) }
-        let header = metric.isMemory || total > 0 ? "всего \(metric.format(total))" : ""
+        let total = metric.isMemory ? snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } : snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) }
+        let header = metric.isMemory || total > 0 ? "\(metric.isMemory ? "занято" : "всего") \(metric.format(total))" : ""
         sidebar.update(
             groups: visibleGroups, metric: metric, scale: scale, header: header,
             metricTotal: total,
@@ -233,7 +240,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, snapshot: snapshot, query: query, footprintPeak: footprintPeaks[group.id],
+            group: group, snapshot: snapshot, query: query, peak: peaks[group.id],
             privilegedError: stale ?? privilegedError
         )
     }
@@ -242,6 +249,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if !query.isEmpty { return "Ничего не найдено по запросу «\(query)»" }
         guard metric == .gpu else { return "Сейчас никто не нагружает процессор" }
         return monitor.terms.isLinux ? "Linux не сообщает нагрузку GPU по программам" : "Сейчас никто не использует GPU"
+    }
+
+    /// The card and the list are read at different moments. Divide the newest reading anew, so
+    /// that the two always show the same sum.
+    private func reconcileRAM() {
+        guard section == .memory, let memory = monitor.system?.physical, let snapshot, memory != reconciledWith else { return }
+        reconciledWith = memory
+        self.snapshot = snapshot.reconciled(with: memory)
+        rebuildGroups()
     }
 
     // MARK: Sections
@@ -254,8 +270,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let isDisk = section == .disk
         disks.view.isHidden = !isDisk
         detail.view.isHidden = isDisk
-        // Programs have no place among the folders.
-        sidebarItem.animator().isCollapsed = isDisk
+        // Programs have no place among the folders. Come back to what the user had before.
+        if isDisk { hidSidebar = !sidebarItem.isCollapsed }
+        if hidSidebar { sidebarItem.animator().isCollapsed = isDisk }
         searchItem?.searchField.isEnabled = !isDisk
         if isDisk { return disks.activate() }
         detail.show(section)
@@ -263,6 +280,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         selectedGroupID = nil
         rebuildGroups()
     }
+
+    #if DEBUG
+    func openFolder(_ path: String) { disks.openFolder(path) }
+
+    /// The views that ask for more width than the window should ever need.
+    func widest() -> String {
+        var found: [(CGFloat, String)] = []
+        func visit(_ view: NSView, _ path: String) {
+            let name = path + "/" + String(describing: type(of: view)), width = view.fittingSize.width
+            let own = view.intrinsicContentSize.width
+            if own > 900 { found.append((own, name + " " + ((view as? NSTextField)?.stringValue.prefix(40) ?? ""))) }
+            if width > 1400, view.subviews.allSatisfy({ $0.fittingSize.width <= 1400 }) { found.append((width, name)) }
+            view.subviews.forEach { visit($0, name) }
+        }
+        if let view = window?.contentView { visit(view, "") }
+        return found.sorted { $0.0 > $1.0 }.prefix(6).map { "\($0.0) \($0.1.suffix(150))" }.joined(separator: "\n")
+    }
+    #endif
 
     @objc private func chooseSection(_ sender: NSSegmentedControl) { MachineSection(rawValue: sender.selectedSegment).map(show) }
     @objc func showSection(_ sender: NSMenuItem) { MachineSection(rawValue: sender.tag).map(show) }
@@ -297,7 +332,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func apply(_ request: AppCommand.Request) {
         if let metric = request.metric, metric.isMemory {
             show(.memory)
-            detail.processPanel.sort(by: metric.sortKey)
+            detail.processPanel.sort(by: metric == .compressed ? monitor.terms.secondary.sortKey : .physical)
         }
         if let search = request.search {
             query = search

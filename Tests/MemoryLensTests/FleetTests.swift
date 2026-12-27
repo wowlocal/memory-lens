@@ -73,7 +73,10 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         try await eventually("cores") { machine.cores.count == machine.info?.cores }
         var replies: [DiskReply] = []
         machine.browse("") { replies.append($0) }
-        try await eventually("volumes") { if case .volumes? = replies.last { true } else { false } }
+        // The agent runs inside this test, which is not a program that can list disks.
+        try await eventually("an answer about disks") { !replies.isEmpty }
+        await machine.updateHistory(isLong: false)
+        #expect(machine.day.minutesPerPoint == 1)
         let details = await machine.inspect(getpid())
         #expect(details?.pid == getpid())
     }

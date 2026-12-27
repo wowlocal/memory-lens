@@ -18,10 +18,36 @@ enum DebugCapture {
         default: break
         }
         guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }
+        if environment["MEMORY_LENS_TOUR"] != nil {
+            Task {
+                if environment["MEMORY_LENS_FLEET"] == nil, let controller = window.windowController as? MainWindowController {
+                    await tour(controller, prefix: prefix)
+                    NSApp.terminate(nil)
+                }
+            }
+            return
+        }
         for (index, delay) in [8.0, 18.0].enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 capture(window, to: "\(prefix)-\(index).png")
                 if index == 1 { NSApp.terminate(nil) }
+            }
+        }
+    }
+
+    /// `MEMORY_LENS_TOUR=1` captures every section of a window. The disk section starts a scan of
+    /// `MEMORY_LENS_FOLDER`.
+    static func tour(_ controller: MainWindowController, prefix: String) async {
+        for section in MachineSection.allCases {
+            controller.show(section)
+            try? await Task.sleep(for: .seconds(section == .disk ? 2 : 5))
+            if section == .disk, let folder = ProcessInfo.processInfo.environment["MEMORY_LENS_FOLDER"] {
+                controller.openFolder(folder)
+                try? await Task.sleep(for: .seconds(8))
+            }
+            if let window = controller.window {
+                NSLog("section \(section.rawValue): window \(window.frame.size), wants \(controller.widest())")
+                capture(window, to: "\(prefix)-\(section.rawValue).png")
             }
         }
     }
@@ -43,6 +69,11 @@ enum DebugCapture {
             }
             guard let machine = coordinator.fleet.machines.first(where: { $0.name == environment["MEMORY_LENS_SELECT"] }) else { return }
             coordinator.open(machine)
+            if environment["MEMORY_LENS_TOUR"] != nil,
+               let controller = NSApp.windows.lazy.compactMap({ $0.windowController as? MainWindowController }).first(where: { $0.machine === machine }) {
+                await tour(controller, prefix: "\(prefix)-remote")
+                return NSApp.terminate(nil)
+            }
             try? await Task.sleep(for: .seconds(5))
             if let window = NSApp.windows.first(where: { ($0.windowController as? MainWindowController)?.machine === machine }) {
                 capture(window, to: "\(prefix)-machine.png")

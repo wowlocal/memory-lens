@@ -75,6 +75,7 @@ final class LoadCardView: NSView {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         details.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         bars.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([

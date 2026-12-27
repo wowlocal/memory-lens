@@ -7,7 +7,7 @@ import SwiftUI
 struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
-    @State private var metric = Metric.footprint
+    @State private var metric = Metric.physical
     @State private var search = ""
     /// Sorting hundreds of programs belongs to a new list, not to every redraw.
     @State private var ranked: [ProcessGroup] = []
@@ -45,12 +45,6 @@ struct MachineView: View {
         if let snapshot = machine.snapshot {
             let largest = ranked.first.flatMap(metric.value) ?? 0
             Section {
-                Picker("Показатель", selection: $metric) {
-                    Text("След в памяти").tag(Metric.footprint)
-                    Text(machine.terms.compressedColumn).tag(Metric.compressed)
-                }
-                .pickerStyle(.segmented)
-                .listRowSeparator(.hidden)
                 ForEach(ranked.prefix(search.isEmpty ? 100 : 300)) { group in
                     NavigationLink(value: group.id) { GroupRow(group: group, metric: metric, largest: largest) }
                 }
@@ -110,7 +104,7 @@ struct GroupRow: View {
                 Text(Format.bytes(metric.value(group))).monospacedDigit().fontWeight(.medium)
             }
             ShareBar(fraction: largest > 0 ? Double(metric.value(group) ?? 0) / Double(largest) : 0,
-                     color: metric == .compressed ? Palette.compressed : Palette.anonymous)
+                     color: Palette.anonymous)
             Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
         .accessibilityElement(children: .combine)

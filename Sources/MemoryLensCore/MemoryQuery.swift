@@ -7,7 +7,7 @@ package enum MachineSection: Int, CaseIterable, Sendable {
     package var title: String { ["Память", "CPU", "GPU", "Диски"][rawValue] }
     package var symbol: String { ["memorychip", "cpu", "square.stack.3d.up", "internaldrive"][rawValue] }
     /// What programs are ranked by here. Disks are ranked by folder instead.
-    package var metric: Metric? { [.footprint, .cpu, .gpu, nil][rawValue] }
+    package var metric: Metric? { [.physical, .cpu, .gpu, nil][rawValue] }
 }
 
 /// What groups are ranked by. The CLI's `--metric` takes the memory ones.
@@ -16,16 +16,22 @@ package enum Metric: Int, CaseIterable, Sendable {
     case footprint
     case cpu
     case gpu
+    /// Physical RAM. Together with the file cache and the system it adds up to the RAM in use.
+    case physical
+    /// The part of it that is compressed, after compression.
+    case packed
 
-    package var id: String { ["compressed", "footprint", "cpu", "gpu"][rawValue] }
-    package var isMemory: Bool { self == .compressed || self == .footprint }
+    package var id: String { ["compressed", "footprint", "cpu", "gpu", "ram", "ram-compressed"][rawValue] }
+    package var isMemory: Bool { self != .cpu && self != .gpu }
+    /// What one reading of the CLI can tell.
+    package var isForCLI: Bool { self == .compressed || self == .footprint }
 
     package init?(id: String) {
         guard let metric = Self.allCases.first(where: { $0.id == id.lowercased() }) else { return nil }
         self = metric
     }
 
-    package var title: String { ["Сжатые страницы", "След в памяти", "Загрузка CPU", "Загрузка GPU"][rawValue] }
+    package var title: String { ["Сжатые страницы", "След в памяти", "Загрузка CPU", "Загрузка GPU", "Физическая RAM", "Сжатые данные в RAM"][rawValue] }
     package var englishTitle: String { self == .compressed ? "Compressed (uncompressed size)" : "Footprint" }
 
     package var help: String {
@@ -36,6 +42,9 @@ package enum Metric: Int, CaseIterable, Sendable {
             "Показатель macOS для процессов. Уже учитывает сжатые страницы. Сумма по группам может отличаться от физической RAM."
         case .cpu: "Доля одного ядра. У программы, которая занимает несколько ядер, больше 100 %."
         case .gpu: "Доля времени GPU, которое заняла программа, по данным драйвера."
+        case .physical:
+            "Сколько RAM занимает программа: несжатые данные и её доля в компрессоре. Вместе со строками «Файловый кэш» и «Ядро и система» сумма равна занятой RAM."
+        case .packed: "Сколько RAM занимают сжатые данные программы, уже после сжатия. Это часть того, что она занимает в RAM."
         }
     }
 
@@ -49,15 +58,20 @@ package enum Metric: Int, CaseIterable, Sendable {
     }
 
     /// Bytes, or thousandths of a core or GPU.
-    package func value(_ group: ProcessGroup) -> UInt64? { value(group.footprint, group.compressed, group.cpu, group.gpu) }
-    package func value(_ process: ProcessMemory) -> UInt64? { value(process.footprint, process.compressed, process.cpu, process.gpu) }
+    package func value(_ group: ProcessGroup) -> UInt64? { value(group.footprint, group.compressed, group.cpu, group.gpu, group.physical, group.packed) }
+    package func value(_ process: ProcessMemory) -> UInt64? {
+        value(process.footprint, process.compressed, process.cpu, process.gpu, process.physical, process.packed)
+    }
 
-    private func value(_ footprint: UInt64?, _ compressed: UInt64?, _ cpu: Double?, _ gpu: Double?) -> UInt64? {
+    private func value(_ footprint: UInt64?, _ compressed: UInt64?, _ cpu: Double?, _ gpu: Double?,
+                       _ physical: UInt64?, _ packed: UInt64?) -> UInt64? {
         switch self {
         case .compressed: compressed
         case .footprint: footprint
         case .cpu: cpu.map { UInt64(($0 * 1000).rounded()) }
         case .gpu: gpu.map { UInt64(($0 * 1000).rounded()) }
+        case .physical: physical
+        case .packed: packed
         }
     }
 
@@ -65,12 +79,12 @@ package enum Metric: Int, CaseIterable, Sendable {
         isMemory ? Format.bytes(value) : value.map { Format.percent(Double($0) / 1000) } ?? "—"
     }
 
-    package var sortKey: ProcessSortKey { [.compressed, .footprint, .cpu, .gpu][rawValue] }
+    package var sortKey: ProcessSortKey { [.compressed, .footprint, .cpu, .gpu, .physical, .packed][rawValue] }
 }
 
 /// Process table columns, usable as sort keys.
 package enum ProcessSortKey: String, CaseIterable, Sendable {
-    case name, pid, parent, footprint, compressed, cpu, gpu
+    case name, pid, parent, footprint, compressed, cpu, gpu, physical, packed
 
     /// Numeric columns sort largest first by default; text and PID ascending.
     package var defaultAscending: Bool { self == .name || self == .pid || self == .parent }
@@ -130,6 +144,8 @@ extension ProcessGroup.Kind {
         case .simulator: "simulator"
         case .androidEmulator: "android-emulator"
         case .kernel: "kernel"
+        case .system: "system"
+        case .files: "files"
         case .executable: "executable"
         }
     }
@@ -139,7 +155,7 @@ extension ProcessGroup.Kind {
         switch self {
         case let .app(bundlePath): bundlePath
         case let .executable(path): path
-        case .simulator, .androidEmulator, .kernel: nil
+        case .simulator, .androidEmulator, .kernel, .system, .files: nil
         }
     }
 }
@@ -202,9 +218,9 @@ package enum MemoryQuery {
                 if order != .orderedSame { return ascending ? order == .orderedAscending : order == .orderedDescending }
                 let a = lhs.parentPID ?? 0, b = rhs.parentPID ?? 0
                 if a != b { return ascending ? a < b : a > b }
-            case .footprint, .compressed:
-                let a = (key == .footprint ? lhs.footprint : lhs.compressed) ?? 0
-                let b = (key == .footprint ? rhs.footprint : rhs.compressed) ?? 0
+            case .footprint, .compressed, .physical, .packed:
+                let metric: Metric = key == .footprint ? .footprint : key == .compressed ? .compressed : key == .packed ? .packed : .physical
+                let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
                 if a != b { return ascending ? a < b : a > b }
             case .cpu:
                 let a = lhs.cpu ?? -1, b = rhs.cpu ?? -1

@@ -8,7 +8,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let monitor: any MachineMonitor
     private let places = NSPopUpButton()
     private let trail = NSStackView()
-    private let summary = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
+    private let summary = NSTextField.label(size: 13, color: .secondaryLabelColor, monospacedDigits: true)
     private let refreshButton = NSButton()
     private let map = TreemapView()
     private let table = NSTableView()
@@ -16,12 +16,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let spinner = NSProgressIndicator()
     private let action = NSButton()
     private let overlay = NSStackView()
-    private let warning = NSTextField.label(size: 11, color: .secondaryLabelColor)
+    private let warning = NSTextField.label(size: 12, color: .secondaryLabelColor)
 
     private var volumes: [DiskReply.Volume] = []
     private var home = "/"
     private var root = ""
     private var folder: DiskReply.Folder?
+    private var kinds: [DiskKind] = []
+    private let legend = NSStackView()
     /// Folders already seen, so that going back is instant.
     private var seen: [String: DiskReply.Folder] = [:]
     private var pending: String?
@@ -49,7 +51,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         let bar = NSStackView(views: [places, trail, NSView(), summary, refreshButton])
         bar.spacing = 10
 
-        for (id, title, width) in [("name", "Имя", 210.0), ("size", "Размер", 84), ("share", "Доля", 62), ("files", "Файлов", 78)] {
+        for (id, title, width) in [("name", "Имя", 200.0), ("size", "Размер", 92), ("share", "Доля", 68), ("files", "Файлов", 84)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             column.title = title
             column.width = width
@@ -58,7 +60,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             table.addTableColumn(column)
         }
         table.style = .inset
-        table.rowHeight = 25
+        table.rowHeight = 30
         table.backgroundColor = .clear
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.dataSource = self
@@ -78,6 +80,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         spinner.style = .spinning
         spinner.controlSize = .small
         status.alignment = .center
+        status.preferredMaxLayoutWidth = 440
         status.textColor = .secondaryLabelColor
         status.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
         action.target = self
@@ -86,7 +89,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         overlay.orientation = .vertical
         overlay.spacing = 12
 
-        map.onOpen = { [weak self] in self?.open(item: $0) }
+        legend.spacing = 16
+        map.onOpen = { [weak self] in self?.load($0) }
         map.onHover = { [weak self] index in
             guard let self, let index else { return }
             table.selectRowIndexes([index], byExtendingSelection: false)
@@ -107,10 +111,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             scroll.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.42),
             overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
         ])
-        let content = NSStackView(views: [bar, body, warning])
+        let content = NSStackView(views: [bar, legend, body, warning])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
+        warning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for view in [bar, body] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
@@ -165,6 +170,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         action.title = title ?? ""
         action.action = selector
     }
+
+    #if DEBUG
+    func openFolder(_ path: String) {
+        root = path
+        load(path)
+    }
+    #endif
 
     @objc private func start() { load(root) }
     @objc private func choosePlace() { offer() }
@@ -232,7 +244,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private func show() {
         overlay.isHidden = folder != nil
         spinner.stopAnimation(nil)
-        map.show(folder)
+        kinds = folder.map(TreemapView.kinds) ?? []
+        map.show(folder, kinds: kinds)
+        showLegend()
         table.reloadData()
         table.scrollRowToVisible(0)
         trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -253,10 +267,10 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         // Above the scanned folder a click would start another scan, so begin at the root.
         let visible = steps.filter { root == "/" || $0.1 == root || $0.1.hasPrefix(root + "/") }.suffix(5)
         for (title, path) in visible {
-            if !trail.arrangedSubviews.isEmpty { trail.addArrangedSubview(NSTextField.label("›", size: 12, color: .tertiaryLabelColor)) }
+            if !trail.arrangedSubviews.isEmpty { trail.addArrangedSubview(NSTextField.label("›", size: 14, color: .tertiaryLabelColor)) }
             let button = NSButton(title: title, target: self, action: #selector(openStep(_:)))
             button.isBordered = false
-            button.font = .systemFont(ofSize: 13, weight: path == folder.path ? .semibold : .regular)
+            button.font = .systemFont(ofSize: 15, weight: path == folder.path ? .semibold : .regular)
             button.identifier = NSUserInterfaceItemIdentifier(path)
             button.lineBreakMode = .byTruncatingMiddle
             trail.addArrangedSubview(button)
@@ -266,9 +280,24 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             warning.stringValue = "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Чтобы учесть их, дайте \(monitor.isLocal ? "Memory Lens" : "memory-lens-agent на том Mac") полный доступ к диску в Системных настройках."
         } else if folder.unreadable > 0 {
             warning.isHidden = false
-            warning.stringValue = "\(Format.plural(Int(folder.unreadable), "папка недоступна", "папки недоступны", "папок недоступны")) агенту, их размер не учтён."
+            warning.stringValue = "\(Format.plural(Int(folder.unreadable), "папка недоступна", "папки недоступны", "папок недоступны")) агенту, размер не учтён."
         }
         warning.toolTip = warning.stringValue
+    }
+
+    /// The kinds present here with what each takes, so color is never the only sign.
+    private func showLegend() {
+        legend.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let folder else { return }
+        var sums: [DiskKind: UInt64] = [:]
+        for (item, kind) in zip(folder.items, kinds) { sums[kind, default: 0] += item.allocated }
+        if folder.omittedBytes > 0 { sums[.other, default: 0] += folder.omittedBytes }
+        for (kind, bytes) in sums.sorted(by: { $0.value > $1.value }) where bytes > 0 {
+            let entry = NSStackView(views: [SwatchView(color: kind.color, size: 11, radius: 3), NSTextField.label(kind.title, size: 13),
+                                            NSTextField.label(Format.bytes(bytes), size: 13, color: .secondaryLabelColor, monospacedDigits: true)])
+            entry.spacing = 6
+            legend.addArrangedSubview(entry)
+        }
     }
 
     @objc private func openStep(_ sender: NSButton) { if let path = sender.identifier?.rawValue { load(path) } }
@@ -292,11 +321,15 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let folder, let id = tableColumn?.identifier else { return nil }
-        let isName = id.rawValue == "name", item = folder.items[row]
+        let item = folder.items[row]
+        if id.rawValue == "name" {
+            let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DiskNameCell ?? DiskNameCell(identifier: id)
+            cell.show(item, kind: kinds.indices.contains(row) ? kinds[row] : .other)
+            return cell
+        }
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? TextCellView
-            ?? TextCellView(identifier: id, alignment: isName ? .left : .right, monospaced: !isName, secondary: id.rawValue == "files")
+            ?? TextCellView(identifier: id, alignment: .right, monospaced: true, secondary: id.rawValue == "files", size: 13)
         switch id.rawValue {
-        case "name": cell.text = (item.isFolder ? "📁 " : "") + item.name
         case "size": cell.text = Format.bytes(item.allocated)
         case "share": cell.text = folder.allocated > 0 ? Format.percent(Double(item.allocated) / Double(folder.allocated)) : "—"
         default: cell.text = item.isFolder ? Format.count(Int(item.files)) : ""
@@ -326,5 +359,36 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         guard let path = sender.representedObject as? String else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(path, forType: .string)
+    }
+}
+
+/// A name with the symbol of a folder or file in the color of its kind.
+private final class DiskNameCell: NSTableCellView {
+    private let icon = NSImageView()
+    private let label = NSTextField.label(size: 13)
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        label.lineBreakMode = .byTruncatingMiddle
+        addSubview(icon)
+        addSubview(label)
+        textField = label
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ item: DiskReply.Item, kind: DiskKind) {
+        icon.image = Icons.symbol(item.isFolder ? "folder.fill" : "doc.fill", size: item.isFolder ? 15 : 13)
+        icon.contentTintColor = kind.color
+        label.stringValue = item.name
+        toolTip = "\(item.name)\n\(kind.title)"
+    }
+
+    override func layout() {
+        super.layout()
+        icon.frame = CGRect(x: 0, y: (bounds.height - 20) / 2, width: 22, height: 20)
+        label.frame = CGRect(x: 28, y: ((bounds.height - 18) / 2).rounded(), width: max(0, bounds.width - 30), height: 18)
     }
 }

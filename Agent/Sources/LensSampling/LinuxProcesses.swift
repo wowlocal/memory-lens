@@ -2,8 +2,9 @@
 import LensWire
 
 extension HostSampler {
-    /// Every process: the footprint is anonymous and shared memory in RAM plus swap, the closest
-    /// match to the macOS footprint. `compressed` carries the swapped part.
+    /// Every process: the footprint is its anonymous memory in RAM plus swap, the closest match to
+    /// the macOS footprint. Shared memory is left out, because it would count again for every
+    /// process that maps it. `compressed` carries the swapped part.
     /// With `everything`, sleeping processes are read again too.
     public func processes(everything: Bool) -> [WireProcess] {
         let now = Clock.monotonic()
@@ -24,10 +25,9 @@ extension HostSampler {
             let status = pid == 2 || stat.parent == 2 ? ProcText.Status() : idle.reading(for: pid, started: stat.started, cpu: stat.cpu) {
                 files.read("/proc/\(entry)/status").map { ProcText.status($0) } ?? ProcText.Status()
             }
-            let resident = status.anonymous.map { $0 + (status.shared ?? 0) }
             result.append(WireProcess(
                 pid: pid, parent: stat.parent, identity: identity!,
-                footprint: resident.map { $0 + (status.swap ?? 0) }, compressed: status.swap
+                footprint: status.anonymous.map { $0 + (status.swap ?? 0) }, compressed: status.swap
             ))
         }
         idle.end()

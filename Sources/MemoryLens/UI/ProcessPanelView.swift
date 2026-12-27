@@ -5,8 +5,9 @@ import MemoryLensCore
 final class TextCellView: NSTableCellView {
     private let label: NSTextField
 
-    init(identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment, monospaced: Bool, secondary: Bool) {
-        label = NSTextField.label(size: 12, color: secondary ? .secondaryLabelColor : .labelColor,
+    init(identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment, monospaced: Bool, secondary: Bool,
+         size: CGFloat = 12) {
+        label = NSTextField.label(size: size, color: secondary ? .secondaryLabelColor : .labelColor,
                                   monospacedDigits: monospaced)
         label.alignment = alignment
         label.lineBreakMode = alignment == .left ? .byTruncatingMiddle : .byClipping
@@ -26,7 +27,7 @@ final class TextCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        label.frame = CGRect(x: 2, y: ((bounds.height - 16) / 2).rounded(), width: bounds.width - 4, height: 16)
+        label.frame = CGRect(x: 2, y: ((bounds.height - 17) / 2).rounded(), width: bounds.width - 4, height: 17)
     }
 }
 
@@ -34,7 +35,7 @@ final class TextCellView: NSTableCellView {
 @MainActor
 final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum Column: String, CaseIterable {
-        case name, pid, parent, cpu, footprint, compressed
+        case name, pid, parent, cpu, physical, compressed
 
         var title: String {
             switch self {
@@ -42,8 +43,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             case .pid: "PID"
             case .parent: "Родитель"
             case .cpu: "CPU"
-            case .footprint: "След в памяти"
-            case .compressed: "Сжатые страницы"
+            case .physical: "В RAM"
+            case .compressed: MemoryTerms.mac.compressedColumn
             }
         }
 
@@ -76,7 +77,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var group: ProcessGroup?
     private var snapshot: ProcessSnapshot?
     private var rows: [ProcessMemory] = []
-    private var metric: Metric = .footprint
+    private var metric: Metric = .physical
     private var replacingRows = false
     private lazy var breakdownHeight = breakdown.heightAnchor.constraint(equalToConstant: 0)
     private var isLocal = true
@@ -86,8 +87,13 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         spinner.style = .spinning
         spinner.controlSize = .small
         status.alignment = .center
-        status.maximumNumberOfLines = 3
+        // Without a width of its own a long text would stretch the whole window.
+        status.maximumNumberOfLines = 0
+        status.usesSingleLineMode = false
+        status.cell?.wraps = true
         status.lineBreakMode = .byWordWrapping
+        status.preferredMaxLayoutWidth = 460
+        status.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
         statusStack = NSStackView(views: [spinner, status])
         statusStack.orientation = .vertical
         statusStack.spacing = 10
@@ -113,9 +119,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         memoryRow.alignment = .firstBaseline
         compressedStat.lineBreakMode = .byTruncatingTail
         compressedStat.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        footprintStat.toolTip = Metric.footprint.help
-        compressedStat.toolTip = Metric.compressed.help
-        peakStat.toolTip = "Наибольший след в памяти по замерам с момента открытия Memory Lens."
+        footprintStat.toolTip = Metric.physical.help
+        compressedStat.toolTip = Metric.packed.help
+        peakStat.toolTip = "Больше всего RAM по замерам с момента открытия Memory Lens."
         header = NSStackView(views: [titleRow, memoryRow])
         header.orientation = .vertical
         header.alignment = .leading
@@ -185,10 +191,17 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     func setTerms(_ terms: MemoryTerms) {
         guard terms != self.terms else { return }
         self.terms = terms
-        tableView.tableColumn(withIdentifier: Column.compressed.identifier)?.title = terms.compressedColumn
-        footprintStat.toolTip = terms.help(.footprint)
-        compressedStat.toolTip = terms.help(.compressed)
+        if let column = tableView.tableColumn(withIdentifier: Column.compressed.identifier) {
+            column.title = terms.compressedColumn
+            column.sortDescriptorPrototype = NSSortDescriptor(key: terms.secondary.sortKey.rawValue, ascending: false)
+        }
+        compressedStat.toolTip = terms.help(terms.secondary)
         breakdown.terms = terms
+    }
+
+    /// The last column holds different things on macOS and Linux.
+    private func sortKey(of column: Column) -> ProcessSortKey {
+        column == .compressed ? terms.secondary.sortKey : ProcessSortKey(rawValue: column.rawValue)!
     }
 
     private func configureTable() {
@@ -197,14 +210,15 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             tableColumn.title = column.title
             let numeric = column != .name && column != .parent
             tableColumn.headerCell.alignment = numeric ? .right : .left
-            let key = ProcessSortKey(rawValue: column.rawValue)!
+            let key = sortKey(of: column)
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
-            case .name: tableColumn.minWidth = 140; tableColumn.width = 216; tableColumn.resizingMask = .autoresizingMask
+            case .name: tableColumn.minWidth = 140; tableColumn.width = 230; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
-            case .parent: tableColumn.width = 160; tableColumn.minWidth = 110; tableColumn.maxWidth = 260
+            case .parent: tableColumn.width = 160; tableColumn.minWidth = 100; tableColumn.maxWidth = 260
             case .cpu: tableColumn.width = 66; tableColumn.minWidth = 56; tableColumn.maxWidth = 90
-            case .footprint, .compressed: tableColumn.width = 120; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
+            case .physical: tableColumn.width = 100; tableColumn.minWidth = 84; tableColumn.maxWidth = 150
+            case .compressed: tableColumn.width = 118; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
             }
             tableView.addTableColumn(tableColumn)
         }
@@ -218,7 +232,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
-        tableView.sortDescriptors = [NSSortDescriptor(key: Column.footprint.rawValue, ascending: false)]
+        tableView.sortDescriptors = [NSSortDescriptor(key: Column.physical.rawValue, ascending: false)]
         tableView.setAccessibilityLabel("Процессы группы")
         let menu = NSMenu()
         menu.delegate = self
@@ -253,8 +267,12 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.sortDescriptors = [NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)]
     }
 
-    func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, footprintPeak: UInt64?,
+    func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, peak: UInt64?,
               privilegedError: String?) {
+        if group.processes.isEmpty {
+            showStatus(terms.about(group.kind, Format.bytes(group.physical)), loading: false)
+            return
+        }
         let groupChanged = group.id != self.group?.id
         if groupChanged { inspector.close() }
         self.group = group
@@ -277,22 +295,23 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .simulator: details.append("Все процессы симуляторов Apple")
         case .androidEmulator: details.append("Виртуальная машина Android")
         case .kernel: details.append("Ядро Linux, без собственной памяти")
+        case .system, .files: break
         case .executable(nil): break
         }
         subtitle.stringValue = details.joined(separator: " · ")
-        let currentFootprint = Format.bytes(group.footprint)
-        let peakFootprint = Format.bytes(footprintPeak)
+        let current = Format.bytes(group.physical ?? group.footprint)
+        let peakText = Format.bytes(peak)
         if metric.isMemory {
-            footprintStat.stringValue = "Сейчас \(currentFootprint)"
-            footprintStat.toolTip = terms.help(.footprint)
+            footprintStat.stringValue = "В RAM \(current)"
+            footprintStat.toolTip = Metric.physical.help
         } else {
-            footprintStat.stringValue = "\(metric == .gpu ? "GPU" : "CPU") \(metric.format(metric.value(group)))  ·  память \(currentFootprint)"
+            footprintStat.stringValue = "\(metric == .gpu ? "GPU" : "CPU") \(metric.format(metric.value(group)))  ·  память \(current)"
             footprintStat.toolTip = metric.help
         }
         compressedStat.isHidden = !metric.isMemory
-        compressedStat.stringValue = "·  \(terms.compressedColumn) \(Format.bytes(group.compressed))\(terms.compressedNote)"
-        peakStat.stringValue = "·  Пик \(peakFootprint)"
-        peakStat.isHidden = !metric.isMemory || footprintPeak == nil || peakFootprint == currentFootprint
+        compressedStat.stringValue = "·  \(terms.compressedColumn.lowercased()) \(Format.bytes(terms.secondary.value(group)))"
+        peakStat.stringValue = "·  Пик \(peakText)"
+        peakStat.isHidden = !metric.isMemory || peak == nil || peakText == current
         breakdown.show(group: group, snapshot: snapshot, metric: metric)
 
         let (key, ascending) = sortKey
@@ -301,7 +320,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
         let totals = ProcessTotals(filtered)
         let counts = "\(Format.count(filtered.count)) из \(Format.count(group.processes.count))"
-        footnote.stringValue = "Итого по строкам (\(counts)) · След \(Format.bytes(totals.footprint)) · \(terms.beforeCompression) \(Format.bytes(totals.compressed))"
+        let inRAM = filtered.compactMap(\.physical), second = filtered.compactMap { terms.secondary.value($0) }
+        footnote.stringValue = "Итого по строкам (\(counts)) · В RAM \(Format.bytes(inRAM.isEmpty ? totals.footprint : inRAM.reduce(0, +))) · \(terms.compressedColumn) \(Format.bytes(second.isEmpty ? nil : second.reduce(0, +)))"
         var notes = [footnote.stringValue, terms.help(metric)]
         if snapshot.missingCompressedCount > 0 {
             notes.append("Без данных о сжатии: \(Format.processes(snapshot.missingCompressedCount))")
@@ -418,8 +438,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
                 cell.toolTip = "\(cell.text)\nТекущий родитель по данным \(terms.systemName)."
             }
         case .cpu: cell.text = (metric == .gpu ? Metric.gpu : .cpu).format((metric == .gpu ? Metric.gpu : .cpu).value(process))
-        case .footprint: cell.text = Format.bytes(process.footprint)
-        case .compressed: cell.text = Format.bytes(process.compressed)
+        case .physical:
+            cell.text = Format.bytes(process.physical)
+            cell.toolTip = "\(terms.isLinux ? "Вместе с тем, что в swap" : "След, как в «Мониторинге системы», со сжатыми данными до сжатия"): \(Format.bytes(process.footprint))"
+        case .compressed: cell.text = Format.bytes(terms.secondary.value(process))
         }
         return cell
     }
@@ -469,7 +491,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     @objc func copy(_ sender: Any?) {
         let lines = selectedProcesses.map {
-            "\($0.name)\t\($0.id)\t\(Format.bytes($0.footprint))\t\(Format.bytes($0.compressed))"
+            "\($0.name)\t\($0.id)\t\(Format.bytes($0.physical))\t\(Format.bytes(terms.secondary.value($0)))"
         }
         write(lines.joined(separator: "\n"))
     }
