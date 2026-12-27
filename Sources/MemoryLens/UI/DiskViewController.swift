@@ -6,7 +6,11 @@ import MemoryLensCore
 @MainActor
 final class DiskViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private let monitor: any MachineMonitor
-    private let places = NSPopUpButton()
+    private let placesButton = NSButton()
+    private let places = DiskPlacesView()
+    private let progress = DiskProgressView()
+    /// The path, the legend, the map and the list. Out of sight until there is a folder to show.
+    private var parts: [NSView] = []
     private let trail = NSStackView()
     private let summary = NSTextField.label(size: 13, color: .secondaryLabelColor, monospacedDigits: true)
     private let refreshButton = NSButton()
@@ -21,6 +25,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var volumes: [DiskReply.Volume] = []
     private var home = "/"
     private var root = ""
+    private var rootName = ""
+    /// Bytes in use on the chosen disk, for the progress bar.
+    private var expected: UInt64?
     private var folder: DiskReply.Folder?
     private var kinds: [DiskKind] = []
     private let legend = NSStackView()
@@ -37,9 +44,15 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        places.target = self
-        places.action = #selector(choosePlace)
-        places.bezelStyle = .glass
+        placesButton.title = "Диски"
+        placesButton.image = Icons.symbol("chevron.left", size: 12, weight: .semibold)
+        placesButton.imagePosition = .imageLeading
+        placesButton.bezelStyle = .glass
+        placesButton.toolTip = "Выбрать другую папку или диск"
+        placesButton.target = self
+        placesButton.action = #selector(choosePlace)
+        places.onChoose = { [weak self] in self?.choose($0) }
+        progress.onCancel = { [weak self] in self?.cancelScan() }
         trail.spacing = 2
         trail.setHuggingPriority(.defaultLow, for: .horizontal)
         refreshButton.image = Icons.symbol("arrow.clockwise", size: 12)
@@ -48,7 +61,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         refreshButton.target = self
         refreshButton.action = #selector(rescan)
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [places, trail, NSView(), summary, refreshButton])
+        let bar = NSStackView(views: [placesButton, trail, NSView(), summary, refreshButton])
         bar.spacing = 10
 
         for (id, title, width) in [("name", "Имя", 200.0), ("size", "Размер", 92), ("share", "Доля", 68), ("files", "Файлов", 84)] {
@@ -97,8 +110,12 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             table.scrollRowToVisible(index)
         }
 
+        func preferred(_ constraint: NSLayoutConstraint) -> NSLayoutConstraint {
+            constraint.priority = .defaultHigh
+            return constraint
+        }
         let body = NSView()
-        for view in [map, scroll, overlay] as [NSView] {
+        for view in [map, scroll, overlay, places, progress] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(view)
         }
@@ -109,6 +126,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: body.topAnchor), scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             scroll.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.42),
+            places.centerXAnchor.constraint(equalTo: body.centerXAnchor), places.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+            preferred(places.widthAnchor.constraint(equalToConstant: 560)), places.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor),
+            progress.centerXAnchor.constraint(equalTo: body.centerXAnchor), progress.centerYAnchor.constraint(equalTo: body.centerYAnchor),
             overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
         ])
         let content = NSStackView(views: [bar, legend, body, warning])
@@ -130,6 +150,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             glass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18), glass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
         ])
         view = backdrop
+        parts = [bar, legend, map, scroll]
+        display(nil)
         warning.isHidden = true
     }
 
@@ -144,25 +166,38 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             guard case let .volumes(volumes, home) = reply else { return fail() }
             self.volumes = volumes
             self.home = home
-            places.removeAllItems()
-            places.addItem(withTitle: "Домашняя папка")
-            for volume in volumes {
-                places.addItem(withTitle: "\(volume.name.isEmpty ? "Весь диск" : volume.name) — свободно \(Format.bytes(volume.free)) из \(Format.bytes(volume.total))")
-            }
             offer()
         }
     }
 
-    private var chosenRoot: String { places.indexOfSelectedItem <= 0 ? home : volumes[places.indexOfSelectedItem - 1].path }
+    /// Puts one of the states on screen: the places, a scan, a message, or with nil the folder.
+    private func display(_ state: NSView?) {
+        for view in [places, progress, overlay] as [NSView] { view.isHidden = view !== state }
+        parts.forEach { $0.isHidden = state != nil }
+        // A folder that cannot be read must leave a way back to the other places.
+        if state === overlay, !volumes.isEmpty { parts.first?.isHidden = false }
+        if state != nil { warning.isHidden = true }
+    }
 
     private func offer() {
-        root = chosenRoot
+        pending = nil
         folder = nil
         show()
-        overlay.isHidden = false
-        spinner.isHidden = true
-        status.stringValue = "Компьютер обойдёт папки с низким приоритетом. На большом диске это занимает до пары минут, дальше переходы мгновенные. По сети передаётся только открытая папка."
-        set(action: "Показать, что занимает место", #selector(start))
+        places.show([.init(title: "Домашняя папка", detail: home, symbol: "house.fill", path: home, used: nil)] + volumes.map { volume in
+            let used = volume.total - min(volume.free, volume.total)
+            return .init(title: volume.name.isEmpty ? "Весь диск" : volume.name,
+                         detail: "Занято \(Format.bytes(used)) из \(Format.bytes(volume.total)) · свободно \(Format.bytes(volume.free))",
+                         symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill", path: volume.path,
+                         used: volume.total > 0 ? Double(used) / Double(volume.total) : 0)
+        })
+        display(places)
+    }
+
+    private func choose(_ place: DiskPlacesView.Place) {
+        root = place.path
+        rootName = place.title
+        expected = volumes.first { $0.path == place.path }.map { $0.total - min($0.free, $0.total) }
+        load(root)
     }
 
     private func set(action title: String?, _ selector: Selector?) {
@@ -174,7 +209,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     #if DEBUG
     func openFolder(_ path: String) {
         root = path
-        load(path)
+        rootName = path
+        load(path, refresh: true)
     }
     #endif
 
@@ -182,13 +218,17 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     @objc private func choosePlace() { offer() }
 
     @objc func rescan() {
-        guard let folder else { return volumes.isEmpty ? activate() : load(root) }
+        guard let folder else {
+            guard progress.isHidden else { return }
+            volumes = []
+            return activate()
+        }
         seen = [:]
         load(folder.path, refresh: true)
     }
 
     private func wait(_ text: String) {
-        overlay.isHidden = false
+        display(overlay)
         spinner.isHidden = false
         spinner.startAnimation(nil)
         status.stringValue = text
@@ -196,7 +236,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func fail() {
-        overlay.isHidden = false
+        display(overlay)
         spinner.isHidden = true
         status.stringValue = monitor.historyProblem.flatMap { monitor.isLocal ? nil : $0 } ?? "Не удалось прочитать папку. Компьютер не ответил, или она недоступна."
         set(action: "Повторить", volumes.isEmpty ? #selector(retryVolumes) : #selector(start))
@@ -204,7 +244,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func retryVolumes() { activate() }
 
-    @objc private func cancelScan() {
+    private func cancelScan() {
         pending = nil
         monitor.browse("", refresh: false) { _ in }  // a new request ends the scan
         folder == nil ? offer() : show()
@@ -219,14 +259,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         // A folder of a finished scan comes at once. Do not flash a spinner for it.
         Task {
             try? await Task.sleep(for: .milliseconds(250))
-            if pending == path, status.stringValue.isEmpty || overlay.isHidden || spinner.isHidden { wait("Читаем \(path)…") }
+            if pending == path, progress.isHidden { report(path, files: 0, allocated: 0) }
         }
         monitor.browse(path, refresh: refresh) { [weak self] reply in
             guard let self, pending == path else { return }
             switch reply {
             case let .scanning(files, allocated):
-                wait("Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))")
-                set(action: "Отменить", #selector(cancelScan))
+                report(path, files: files, allocated: allocated)
             case let .folder(folder):
                 pending = nil
                 seen[path] = folder
@@ -239,11 +278,17 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    private func report(_ path: String, files: UInt64, allocated: UInt64) {
+        let name = path == root ? rootName : String(path.split(separator: "/").last ?? "/")
+        progress.show(name, files: files, allocated: allocated, expected: path == root ? expected : nil)
+        display(progress)
+    }
+
     // MARK: Showing
 
     private func show() {
-        overlay.isHidden = folder != nil
         spinner.stopAnimation(nil)
+        if folder != nil { display(nil) }
         kinds = folder.map(TreemapView.kinds) ?? []
         map.show(folder, kinds: kinds)
         showLegend()
@@ -313,7 +358,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// ⌘↑, as in Finder.
     @objc func goUp(_ sender: Any?) {
-        guard let folder, folder.path != root, let slash = folder.path.lastIndex(of: "/") else { return }
+        guard let folder else { return }
+        guard folder.path != root, let slash = folder.path.lastIndex(of: "/") else { return offer() }
         load(slash == folder.path.startIndex ? "/" : String(folder.path[..<slash]))
     }
 

@@ -43,8 +43,11 @@ enum DebugCapture {
             controller.show(section)
             try? await Task.sleep(for: .seconds(section == .disk ? 2 : 5))
             if section == .disk, let folder = ProcessInfo.processInfo.environment["MEMORY_LENS_FOLDER"] {
+                if let window = controller.window { capture(window, to: "\(prefix)-start.png") }
                 controller.openFolder(folder)
-                try? await Task.sleep(for: .seconds(8))
+                try? await Task.sleep(for: .seconds(2))
+                if let window = controller.window { capture(window, to: "\(prefix)-scan.png") }
+                try? await Task.sleep(for: .seconds(10))
             }
             if let window = controller.window {
                 NSLog("section \(section.rawValue): window \(window.frame.size), wants \(controller.widest())")
