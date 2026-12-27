@@ -161,6 +161,13 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
 }
 
+@MainActor @Test func aNewMacJoinsTheExistingList() {
+    #expect(Fleet.preferredHome("a", [("a", 0), ("b", 5), ("c", 4)]) == "b")
+    #expect(Fleet.preferredHome("a", [("a", 0), ("b", 0)]) == "a")
+    #expect(Fleet.preferredHome("a", [("a", 3), ("b", 3)]) == "a")
+    #expect(Fleet.preferredHome(nil, []) == nil)
+}
+
 @Test func discoveryLooksOnlyAtOwnComputers() {
     let status = """
     {"Self":{"HostName":"mini","OS":"macOS","UserID":7,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"]},

@@ -73,7 +73,8 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         scroll.automaticallyAdjustsContentInsets = false
 
         let text = NSTextField(wrappingLabelWithString: """
-        Установите агент на компьютер, за которым хотите следить, и вставьте сюда ссылку, которую он напечатает. \
+        Компьютеры с агентом из вашей сети Tailscale или Headscale появятся здесь сами. Для остальных вставьте \
+        ссылку, которую печатает memory-lens-agent. \
         Чтобы видеть этот Mac с iPhone и iPad, добавьте и его.
         """)
         text.alignment = .center

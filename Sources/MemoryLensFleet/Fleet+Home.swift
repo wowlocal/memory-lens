@@ -120,7 +120,7 @@ extension Fleet {
 
     func synchronize(_ machine: RemoteMachine, _ roster: Roster) {
         applyRevocations(to: machine)
-        if machine.id == home { follow(roster) }
+        if machine.id == home, !isChoosingHome { follow(roster) }
         machines.filter(\.isOnline).forEach(letDevicesIn)
     }
 
@@ -142,7 +142,7 @@ extension Fleet {
 
     /// Sends the home what it does not have yet.
     func shareWithHome() {
-        guard let home, let target = machine(home), target.isOnline, target.roster != nil else { return }
+        guard !isChoosingHome, let home, let target = machine(home), target.isOnline, target.roster != nil else { return }
         for id in archive.removals {
             guard let key = Hex.decode(id) else { continue }
             Task {

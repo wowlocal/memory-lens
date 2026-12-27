@@ -50,7 +50,10 @@ extension Fleet {
                 for await (index, link) in group { links[index] = link }
                 return links
             }
-            // One after another, this Mac first: the first machine paired becomes the home.
+            // On a new Mac some machine may already keep the list of the other devices. Decide
+            // only after meeting them all, and share nothing until then.
+            isChoosingHome = home == nil
+            defer { isChoosingHome = false }
             for (index, device) in candidates.enumerated() {
                 guard isActive, !Task.isCancelled else { return }
                 guard let link = links[index] else {
@@ -60,7 +63,26 @@ extension Fleet {
                 let id = Hex.encode(link.host.key)
                 if machine(id) == nil, archive.ignored?.contains(id) != true { _ = try? await pair(link) }
             }
+            if isChoosingHome {
+                try? await Task.sleep(for: .seconds(3))  // the machines say hello
+                guard isActive, !Task.isCancelled else { return }
+                isChoosingHome = false
+                settleHome()
+            }
         }
+    }
+
+    private func settleHome() {
+        let lists = machines.compactMap { machine in machine.roster.map { (machine.id, $0.hosts.count) } }
+        if let best = Self.preferredHome(home, lists), best != home { setHome(best) }
+        if let home, let machine = machine(home), let roster = machine.roster { synchronize(machine, roster) }
+    }
+
+    /// The machine with the longest list, or the current home when none is longer.
+    static func preferredHome(_ home: MachineID?, _ lists: [(id: MachineID, hosts: Int)]) -> MachineID? {
+        let current = lists.first { $0.id == home }?.hosts ?? 0
+        guard let best = lists.max(by: { $0.hosts < $1.hosts }), best.hosts > current else { return home }
+        return best.id
     }
     #endif
 }

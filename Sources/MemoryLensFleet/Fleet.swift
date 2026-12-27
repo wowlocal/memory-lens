@@ -24,6 +24,7 @@ package final class Fleet {
     /// Machines known to be in the home's list, and those on their way there.
     @ObservationIgnored var sharing: Set<MachineID> = []
     @ObservationIgnored var sending: Set<MachineID> = []
+    @ObservationIgnored var isChoosingHome = false
     @ObservationIgnored var discovery: Task<Void, Never>?
     /// Addresses and machines that did not let us in, and when to try them again.
     @ObservationIgnored var unanswered: [String: Date] = [:]
