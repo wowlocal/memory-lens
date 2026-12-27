@@ -25,6 +25,8 @@ package final class Fleet {
     @ObservationIgnored var sharing: Set<MachineID> = []
     @ObservationIgnored var sending: Set<MachineID> = []
     @ObservationIgnored var isChoosingHome = false
+    /// What the person's other iPhones and iPads said.
+    @ObservationIgnored lazy var readShared: () -> SharedFleet? = { [storage] in storage.published() }
     @ObservationIgnored var discovery: Task<Void, Never>?
     /// Addresses and machines that did not let us in, and when to try them again.
     @ObservationIgnored var unanswered: [String: Date] = [:]
@@ -85,7 +87,7 @@ package final class Fleet {
                 if self.knowsPath {
                     self.reconnect()
                     // Tailscale may have just been turned on.
-                    if self.home == nil { self.discover(retryingAll: true) }
+                    if !self.isSettled { self.discover(retryingAll: true) }
                 }
                 self.knowsPath = true
             }
@@ -98,8 +100,8 @@ package final class Fleet {
                 #if os(macOS)
                 try? await Task.sleep(for: .seconds(300))
                 #else
-                // Reads the keychain on this device, and only until there is a home.
-                guard self?.home == nil else { return }
+                // Reads the keychain on this device, and only until the home is found.
+                guard self?.isSettled == false else { return }
                 try? await Task.sleep(for: .seconds(5))
                 #endif
             }
@@ -198,16 +200,14 @@ package final class Fleet {
         do {
             try storage.save(archive)
             storageError = nil
-            #if os(iOS)
-            if home != nil {
-                storage.publish(archive.hosts.map { host in
-                    // Only what is the same on every device, so that they do not overwrite each other.
-                    FleetArchive.Host(key: host.key, name: host.name, port: host.port, addresses: host.addresses.filter(Introduction.isTailnet))
-                }.filter { !$0.addresses.isEmpty }.sorted { $0.key < $1.key })
-            }
-            #endif
+            if let home, (readShared()?.home ?? home) == home { publish(home) }
         } catch {
             storageError = "Не удалось сохранить список компьютеров: \(error.localizedDescription)"
         }
+    }
+
+    /// Tells the person's other devices about this list.
+    func publish(_ home: MachineID) {
+        storage.publish(SharedFleet(home: home, hosts: archive.hosts).adding(readShared(), except: archive.ignored ?? []))
     }
 }

@@ -43,15 +43,36 @@ extension Fleet {
         }
     }
 
+    /// The machine that keeps the list, as the person's other devices say.
+    var expectedHome: MachineID? { readShared().map(\.home).flatMap { archive.ignored?.contains($0) == true ? nil : $0 } }
+
+    /// Whether this device follows the same list as the others.
+    var isSettled: Bool { home != nil && (expectedHome ?? home) == home }
+
+    /// Moves to the list the person's other devices follow, once its machine is known here.
+    func followSharedHome() {
+        if let expectedHome, expectedHome != home, machine(expectedHome) != nil { setHome(expectedHome) }
+    }
+
+    /// Seconds before an address that did not answer is tried again. A Mac tries every computer
+    /// of the account, and most have no agent. Other devices name only machines that have one.
+    private var patience: TimeInterval {
+        #if os(macOS)
+        600
+        #else
+        15
+        #endif
+    }
+
     private func candidates() async -> [Candidate] {
         #if os(macOS)
         let known = Set(machines.flatMap(\.host.addresses))
         return await TailnetDirectory.devices().filter { known.isDisjoint(with: $0.addresses) }
             .map { Candidate(address: $0.addresses[0], port: Wire.defaultPort) }
         #else
-        // With a home its list says everything.
-        guard home == nil else { return [] }
-        return Self.candidates(storage.published(), known: Set(machines.map(\.id)), ignored: archive.ignored ?? [])
+        // The list of the home says everything.
+        guard !isSettled, let shared = readShared() else { return [] }
+        return Self.candidates(shared.hosts, known: Set(machines.map(\.id)), ignored: archive.ignored ?? [])
         #endif
     }
 
@@ -61,6 +82,7 @@ extension Fleet {
     package func discover(retryingAll: Bool = false) {
         guard isActive, discoversMachines, discovery == nil else { return }
         if retryingAll { unanswered = [:] }
+        followSharedHome()
         discovery = Task {
             defer { discovery = nil }
             let candidates = await candidates().filter { unanswered[$0.address, default: .distantPast] < .now }
@@ -69,6 +91,7 @@ extension Fleet {
             // only after meeting them all, and share nothing until then.
             isChoosingHome = home == nil
             defer { isChoosingHome = false }
+            var hasMet = false
             await withTaskGroup(of: (String, PairingLink?).self) { group in
                 for candidate in candidates {
                     group.addTask { (candidate.address, try? await Introducer.introduce(to: candidate.address, port: candidate.port)) }
@@ -77,14 +100,15 @@ extension Fleet {
                 for await (address, link) in group {
                     guard isActive, !Task.isCancelled else { return group.cancelAll() }
                     guard let link else {
-                        unanswered[address] = .now + 600
+                        unanswered[address] = .now + patience
                         continue
                     }
                     let id = Hex.encode(link.host.key)
-                    if machine(id) == nil, archive.ignored?.contains(id) != true { _ = try? await pair(link) }
+                    if machine(id) == nil, archive.ignored?.contains(id) != true, (try? await pair(link)) != nil { hasMet = true }
                 }
             }
-            if isChoosingHome {
+            // The machine that keeps the list may have been off the first time.
+            if isChoosingHome || hasMet {
                 try? await Task.sleep(for: .seconds(3))  // the machines say hello
                 guard isActive, !Task.isCancelled else { return }
                 isChoosingHome = false
@@ -94,6 +118,7 @@ extension Fleet {
     }
 
     private func settleHome() {
+        guard expectedHome == nil else { return followSharedHome() }
         let lists = machines.filter { $0.ssh == nil }.compactMap { machine in machine.roster.map { (machine.id, $0.hosts.count) } }
         if let best = Self.preferredHome(home, lists), best != home { setHome(best) }
         if let home, let machine = machine(home), let roster = machine.roster { synchronize(machine, roster) }

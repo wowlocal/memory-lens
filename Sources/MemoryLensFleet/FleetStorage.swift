@@ -4,6 +4,27 @@ import LensWire
 import Security
 #endif
 
+/// What the iPhones and iPads of one person tell each other: which machine keeps the list, and
+/// where the machines are.
+struct SharedFleet: Codable, Equatable {
+    var home: MachineID
+    var hosts: [FleetArchive.Host]
+
+    /// Only what is the same on every device, so that they do not overwrite each other.
+    init(home: MachineID, hosts: [FleetArchive.Host]) {
+        self.home = home
+        self.hosts = hosts.map { host in
+            FleetArchive.Host(key: host.key, name: host.name, port: host.port, addresses: host.addresses.filter(Introduction.isTailnet))
+        }.filter { !$0.addresses.isEmpty }.sorted { $0.key < $1.key }
+    }
+
+    /// Keeps machines this device has not met yet, unless somebody removed them.
+    func adding(_ previous: SharedFleet?, except ignored: Set<MachineID>) -> SharedFleet {
+        let known = Set(hosts.map(\.key)).union(ignored)
+        return SharedFleet(home: home, hosts: hosts + (previous?.hosts ?? []).filter { !known.contains($0.key) })
+    }
+}
+
 /// What a device remembers between launches.
 struct FleetArchive: Codable, Equatable {
     struct Host: Codable, Equatable {
@@ -116,22 +137,26 @@ package struct FleetStorage: Sendable {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: "memory-lens", kSecAttrAccount: "machines", kSecAttrSynchronizable: true]
     }
 
-    func publish(_ hosts: [FleetArchive.Host]) {
-        guard usesKeychain, !hosts.isEmpty, hosts != published() else { return }
+    func publish(_ fleet: SharedFleet) {
+        guard usesKeychain, !fleet.hosts.isEmpty, fleet != published() else { return }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        guard let data = try? encoder.encode(hosts) else { return }
+        guard let data = try? encoder.encode(fleet) else { return }
         let status = SecItemUpdate(Self.shared as CFDictionary, [kSecValueData: data] as CFDictionary)
         guard status == errSecItemNotFound else { return }
         SecItemAdd(Self.shared.merging([kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock]) { $1 } as CFDictionary, nil)
     }
 
-    func published() -> [FleetArchive.Host] {
-        guard usesKeychain else { return [] }
+    func published() -> SharedFleet? {
+        guard usesKeychain else { return nil }
         var result: CFTypeRef?
         let query = Self.shared.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return [] }
-        return (try? JSONDecoder().decode([FleetArchive.Host].self, from: data)) ?? []
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(SharedFleet.self, from: data)
     }
+    #else
+    // The Mac app has no signing team and so no iCloud Keychain. It asks Tailscale instead.
+    func publish(_ fleet: SharedFleet) {}
+    func published() -> SharedFleet? { nil }
     #endif
 }

@@ -107,6 +107,30 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         try await eventually("the phone is turned away") { phone.machines.first?.state == .offline(.rejected(.notPaired)) }
     }
 
+    @Test func aNewDeviceWaitsForTheHomeOfTheOthers() async throws {
+        let home = try TestAgent("home"), other = try TestAgent("other")
+        defer { home.stop(); other.stop() }
+        let phone = try makeFleet("iPhone"), tablet = try makeFleet("iPad")
+        defer { phone.isActive = false; tablet.isActive = false }
+        let id = try await phone.pair(try home.link()).id
+        #expect(phone.home == id && phone.isSettled)
+
+        tablet.readShared = { SharedFleet(home: id, hosts: []) }
+        let first = try await tablet.pair(try other.link()).id
+        #expect(tablet.home == nil && !tablet.isSettled)
+        try await tablet.pair(try home.link())
+        #expect(tablet.home == id && tablet.isSettled)
+
+        // A device that already started a list of its own comes back.
+        tablet.readShared = { nil }
+        tablet.setHome(first)
+        tablet.readShared = { SharedFleet(home: id, hosts: []) }
+        #expect(!tablet.isSettled)
+        tablet.followSharedHome()
+        #expect(tablet.home == id)
+        try await eventually("the home knows both machines") { Set(phone.machines.map(\.id)) == [id, first] }
+    }
+
     @Test func reconnectsAfterAnAgentRestarts() async throws {
         let directory = temporaryDirectory()
         let first = try TestAgent("mini", directory: directory.path)
@@ -227,6 +251,17 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     let hosts = [host("a", ["192.168.0.5", "fd7a:115c:a1e0::1", "100.64.0.1"]), host("b", ["100.64.0.2"]), host("c", ["100.64.0.3"]), host("d", ["192.168.0.9"])]
     // Known and removed machines are left out, and so is one that is not on the tailnet.
     #expect(Fleet.candidates(hosts, known: ["b"], ignored: ["c"]) == [.init(address: "100.64.0.1", port: 7717)])
+}
+
+/// The computer that keeps the list was slow to answer a new iPad, which then started a second list.
+@Test func devicesShareOneListWithoutLosingMachines() {
+    func host(_ key: String, _ address: String) -> FleetArchive.Host { .init(key: key, name: key, port: 7717, addresses: ["192.168.0.5", address], lastAddress: "x", isShared: true) }
+    let phone = SharedFleet(home: "a", hosts: [host("c", "100.64.0.3"), host("a", "100.64.0.1"), host("b", "192.168.0.7")])
+    // Sorted, without what differs between devices or cannot be reached over the tailnet.
+    #expect(phone.hosts.map(\.key) == ["a", "c"] && phone.hosts.allSatisfy { $0.lastAddress == nil && !$0.isShared && $0.addresses.count == 1 })
+    let tablet = SharedFleet(home: "a", hosts: [host("d", "100.64.0.4")])
+    #expect(tablet.adding(phone, except: ["c"]).hosts.map(\.key) == ["a", "d"])
+    #expect(phone.adding(phone, except: []) == phone)
 }
 
 @Test func sshAddressesAreReadAndCannotSmuggleOptions() {

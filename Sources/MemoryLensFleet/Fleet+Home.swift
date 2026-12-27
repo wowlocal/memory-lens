@@ -24,7 +24,9 @@ extension Fleet {
                 host.name = info.name
                 archive.removals.remove(Hex.encode(host.key))
                 archive.ignored?.remove(Hex.encode(host.key))
-                if home == nil, ssh == nil { home = Hex.encode(host.key) }
+                // Another device may have said who keeps the list. Then wait for that machine, or
+                // the person would end up with two lists.
+                if home == nil, ssh == nil, (expectedHome ?? Hex.encode(host.key)) == Hex.encode(host.key) { home = Hex.encode(host.key) }
                 add(host, address: connection.address, isShared: false, ssh: ssh)
                 // A home that is already connected can learn about the new machine right away.
                 shareWithHome()
@@ -63,6 +65,7 @@ extension Fleet {
         sharing = []
         archive.removals = []
         save()
+        publish(id)
         shareWithHome()
     }
 
