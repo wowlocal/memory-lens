@@ -14,6 +14,8 @@ struct FleetArchive: Codable, Equatable {
         var lastAddress: String?
         /// Seen in the home's list. If it later disappears from there, another device removed it.
         var isShared = false
+        /// `ssh://…`, when the machine is reached that way.
+        var ssh: String?
 
         var record: HostRecord? {
             guard let key = Hex.decode(key), key.count == IdentityKey.length else { return nil }

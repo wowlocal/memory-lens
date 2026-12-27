@@ -57,7 +57,7 @@ package final class Fleet {
         }
         home = archive.home
         sharing = Set(archive.hosts.filter(\.isShared).map(\.key))
-        machines = archive.hosts.compactMap { saved in saved.record.map { RemoteMachine(host: $0, address: saved.lastAddress) } }
+        machines = archive.hosts.compactMap { saved in saved.record.map { RemoteMachine(host: $0, address: saved.lastAddress, ssh: saved.ssh.flatMap(SSHAddress.init)) } }
         sort()
         #if DEBUG
         // A test machine must never reach the person's real list.
@@ -156,13 +156,15 @@ package final class Fleet {
 
     // MARK: List
 
-    func add(_ host: HostRecord, address: String? = nil, isShared: Bool) {
+    func add(_ host: HostRecord, address: String? = nil, isShared: Bool, ssh: SSHAddress? = nil) {
         let id = Hex.encode(host.key)
         if let known = machine(id) {
             known.host = host
             known.address = address ?? known.address
+            // A person chose the way when pairing. The shared list does not change it.
+            if !isShared { known.ssh = ssh }
         } else {
-            let machine = RemoteMachine(host: host, address: address)
+            let machine = RemoteMachine(host: host, address: address, ssh: ssh)
             machines.append(machine)
             start(machine)
         }
@@ -191,7 +193,7 @@ package final class Fleet {
         archive.home = home
         archive.hosts = machines.map {
             FleetArchive.Host(key: $0.id, name: $0.host.name, port: $0.host.port, addresses: $0.host.addresses,
-                              lastAddress: $0.address, isShared: sharing.contains($0.id))
+                              lastAddress: $0.address, isShared: sharing.contains($0.id), ssh: $0.ssh?.text)
         }
         do {
             try storage.save(archive)

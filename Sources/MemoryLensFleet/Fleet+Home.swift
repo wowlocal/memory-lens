@@ -8,9 +8,9 @@ extension Fleet {
 
     /// Uses a pairing link. The first machine paired becomes the home.
     @discardableResult
-    package func pair(_ link: PairingLink) async throws -> RemoteMachine {
+    package func pair(_ link: PairingLink, over ssh: SSHAddress? = nil) async throws -> RemoteMachine {
         let hello = ClientMessage.hello(revision: Wire.revision, name: deviceName, token: link.token, known: [])
-        let connection = try await AgentLink.open(link.host, preferring: nil, identity: identity, hello: hello)
+        let connection = try await AgentLink.open(link.host, over: ssh, preferring: nil, identity: identity, hello: hello)
         defer { connection.close() }
         let timeout = Task {
             try await Task.sleep(for: .seconds(10))
@@ -24,8 +24,8 @@ extension Fleet {
                 host.name = info.name
                 archive.removals.remove(Hex.encode(host.key))
                 archive.ignored?.remove(Hex.encode(host.key))
-                if home == nil { home = Hex.encode(host.key) }
-                add(host, address: connection.address, isShared: false)
+                if home == nil, ssh == nil { home = Hex.encode(host.key) }
+                add(host, address: connection.address, isShared: false, ssh: ssh)
                 // A home that is already connected can learn about the new machine right away.
                 shareWithHome()
                 return machine(Hex.encode(host.key))!
@@ -35,6 +35,18 @@ extension Fleet {
         }
         throw LinkError.closed
     }
+
+    #if os(macOS)
+    /// Pairs with a machine this Mac can log in to. The login is the proof, so nobody has to
+    /// carry a link over.
+    @discardableResult
+    package func pair(over ssh: SSHAddress) async throws -> RemoteMachine {
+        let text = try await SSHTransport.output(of: "pair", at: ssh)
+        guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix("memorylens://") }), let link = PairingLink(String(line))
+        else { throw LinkError.protocolViolation }
+        return try await pair(link, over: ssh)
+    }
+    #endif
 
     /// A link that lets one more device follow this device's home.
     package func invitation() async throws -> PairingLink {
@@ -46,7 +58,7 @@ extension Fleet {
 
     /// Chooses another home. It receives the whole list the next time it answers.
     package func setHome(_ id: MachineID) {
-        guard id != home, machine(id) != nil else { return }
+        guard id != home, let machine = machine(id), machine.ssh == nil else { return }
         home = id
         sharing = []
         archive.removals = []
@@ -151,7 +163,7 @@ extension Fleet {
                 save()
             }
         }
-        for machine in machines where !sharing.contains(machine.id) && !sending.contains(machine.id) {
+        for machine in machines where machine.ssh == nil && !sharing.contains(machine.id) && !sending.contains(machine.id) {
             let host = machine.host
             sending.insert(machine.id)
             Task {
@@ -169,7 +181,7 @@ extension Fleet {
     /// Lets every device of the home into this machine. A phone paired only with the home gets
     /// access to the rest this way, from any device that already has it.
     private func letDevicesIn(_ machine: RemoteMachine) {
-        guard machine.id != home, var roster = machine.roster else { return }
+        guard machine.id != home, machine.ssh == nil, var roster = machine.roster else { return }
         let known = Set(roster.devices.map(\.key))
         for device in devices where !known.contains(device.key) && archive.revocations[Hex.encode(device.key)] == nil {
             roster.devices.append(device)  // do not ask twice before the machine confirms

@@ -35,16 +35,27 @@ enum Sockets {
 
     /// Whether something on this machine accepts connections at this address and port.
     static func isListening(address: String = "127.0.0.1", port: UInt16) -> Bool {
+        guard let descriptor = connect(address: address, port: port) else { return false }
+        close(descriptor)
+        return true
+    }
+
+    /// A blocking connection to a numeric address.
+    static func connect(address: String = "127.0.0.1", port: UInt16) -> Int32? {
         var hints = addrinfo()
         hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
         hints.ai_socktype = streamType
         var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(address, String(port), &hints, &result) == 0, let info = result?.pointee else { return false }
+        guard getaddrinfo(address, String(port), &hints, &result) == 0, let info = result?.pointee else { return nil }
         defer { freeaddrinfo(result) }
         let descriptor = socket(info.ai_family, info.ai_socktype, info.ai_protocol)
-        guard descriptor >= 0 else { return false }
-        defer { close(descriptor) }
-        return connect(descriptor, info.ai_addr, info.ai_addrlen) == 0
+        guard descriptor >= 0 else { return nil }
+        guard systemConnect(descriptor, info.ai_addr, info.ai_addrlen) == 0 else {
+            close(descriptor)
+            return nil
+        }
+        set(descriptor, Int32(IPPROTO_TCP), TCP_NODELAY, 1)
+        return descriptor
     }
 
     static func port(of descriptor: Int32) -> UInt16 {
@@ -118,4 +129,5 @@ enum Sockets {
     }
 }
 
+private func systemConnect(_ descriptor: Int32, _ address: UnsafeMutablePointer<sockaddr>?, _ length: socklen_t) -> Int32 { connect(descriptor, address, length) }
 private func systemListen(_ descriptor: Int32, _ backlog: Int32) -> Int32 { listen(descriptor, backlog) }

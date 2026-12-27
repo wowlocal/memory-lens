@@ -14,7 +14,7 @@ extension Fleet {
     /// The shared list can name a machine that has not met this device yet. On a tailnet the
     /// device introduces itself, without waiting for another one to let it in.
     func requestAccess(to machine: RemoteMachine) {
-        guard discoversMachines, unanswered[machine.id, default: .distantPast] < .now else { return }
+        guard discoversMachines, machine.ssh == nil, unanswered[machine.id, default: .distantPast] < .now else { return }
         let addresses = machine.host.addresses.filter(Introduction.isTailnet)
         guard !addresses.isEmpty else { return }
         unanswered[machine.id] = .now + 600
@@ -94,7 +94,7 @@ extension Fleet {
     }
 
     private func settleHome() {
-        let lists = machines.compactMap { machine in machine.roster.map { (machine.id, $0.hosts.count) } }
+        let lists = machines.filter { $0.ssh == nil }.compactMap { machine in machine.roster.map { (machine.id, $0.hosts.count) } }
         if let best = Self.preferredHome(home, lists), best != home { setHome(best) }
         if let home, let machine = machine(home), let roster = machine.roster { synchronize(machine, roster) }
     }

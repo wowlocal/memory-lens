@@ -10,6 +10,8 @@ package enum LinkError: Error, Equatable {
     case closed
     case rejected(AgentMessage.Rejection)
     case protocolViolation
+    /// What `ssh` said before it gave up.
+    case ssh(String)
 }
 
 /// One encrypted connection to an agent. All state lives on `queue`.
@@ -18,7 +20,7 @@ final class AgentLink: @unchecked Sendable {
     let messages: AsyncThrowingStream<AgentMessage, any Error>
 
     private let queue = DispatchQueue(label: "memory-lens.link", qos: .userInitiated)
-    private let connection: NWConnection
+    private let transport: any Transport
     private let output: AsyncThrowingStream<AgentMessage, any Error>.Continuation
     private var initiator: NoiseInitiator
     /// Sent inside the handshake, so that the answer already is the agent's greeting.
@@ -28,12 +30,12 @@ final class AgentLink: @unchecked Sendable {
     private var ready: CheckedContinuation<Void, any Error>?
     private var isClosed = false
 
-    private init(address: String, port: UInt16, agent: [UInt8], identity: IdentityKey, hello: ClientMessage) {
+    private init(address: String, transport: any Transport, agent: [UInt8], identity: IdentityKey, hello: ClientMessage) {
         self.address = address
         self.hello = hello.encoded()
         initiator = NoiseInitiator(identity: identity, remote: agent)
         (messages, output) = AsyncThrowingStream.makeStream()
-        connection = Self.connection(to: address, port: port)
+        self.transport = transport
     }
 
     static func connection(to address: String, port: UInt16) -> NWConnection {
@@ -53,7 +55,14 @@ final class AgentLink: @unchecked Sendable {
     /// Tries every address of a machine, a moment apart, and keeps the first that completes the
     /// handshake. On another network the same private address may belong to a different computer,
     /// so a mere TCP connection does not count.
-    static func open(_ host: HostRecord, preferring last: String?, identity: IdentityKey, hello: ClientMessage) async throws -> AgentLink {
+    static func open(_ host: HostRecord, over ssh: SSHAddress? = nil, preferring last: String?, identity: IdentityKey, hello: ClientMessage) async throws -> AgentLink {
+        #if os(macOS)
+        if let ssh {
+            let link = AgentLink(address: ssh.text, transport: SSHTransport(ssh), agent: host.key, identity: identity, hello: hello)
+            try await link.start()
+            return link
+        }
+        #endif
         var addresses = host.addresses
         if let last, let index = addresses.firstIndex(of: last) { addresses.insert(addresses.remove(at: index), at: 0) }
         guard !addresses.isEmpty else { throw LinkError.unreachable("") }
@@ -61,7 +70,7 @@ final class AgentLink: @unchecked Sendable {
             for (index, address) in addresses.enumerated() {
                 group.addTask {
                     try await Task.sleep(for: .milliseconds(300 * index))
-                    let link = AgentLink(address: address, port: host.port, agent: host.key, identity: identity, hello: hello)
+                    let link = AgentLink(address: address, transport: TCPTransport(address: address, port: host.port), agent: host.key, identity: identity, hello: hello)
                     try await link.start()
                     return link
                 }
@@ -94,8 +103,7 @@ final class AgentLink: @unchecked Sendable {
                 queue.async { [self] in
                     guard !isClosed else { return continuation.resume(throwing: CancellationError()) }
                     ready = continuation
-                    connection.stateUpdateHandler = { [weak self] in self?.update($0) }
-                    connection.start(queue: queue)
+                    transport.start(on: queue) { [weak self] in self?.handle($0) }
                 }
             }
         } onCancel: { close(CancellationError()) }
@@ -106,43 +114,29 @@ final class AgentLink: @unchecked Sendable {
     func send(_ message: ClientMessage) {
         queue.async { [self] in
             guard !isClosed, channel != nil, let bytes = try? channel!.seal(Envelope.seal([message.encoded()])) else { return }
-            connection.send(content: bytes, completion: .contentProcessed { _ in })
+            transport.send(bytes)
         }
     }
 
     func close(_ error: any Error = LinkError.closed) { queue.async { [self] in finish(error) } }
 
-    private func update(_ state: NWConnection.State) {
-        switch state {
+    private func handle(_ event: TransportEvent) {
+        guard !isClosed else { return }
+        switch event {
         case .ready:
             do {
                 let greeting = try initiator.start(payload: hello)
-                connection.send(content: [UInt8(greeting.count >> 8), UInt8(greeting.count & 0xFF)] + greeting,
-                                completion: .contentProcessed { _ in })
-                receive()
+                transport.send([UInt8(greeting.count >> 8), UInt8(greeting.count & 0xFF)] + greeting)
             } catch {
                 finish(LinkError.wrongAgent)
             }
-        // `waiting` means there is no route now. The caller retries on its own schedule and when
-        // the network changes, so do not hold a dead connection open.
-        case let .waiting(error), let .failed(error): finish(LinkError.unreachable(error.localizedDescription))
-        case .cancelled: finish(LinkError.closed)
-        default: break
-        }
-    }
-
-    private func receive() {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 128 * 1024) { [weak self] data, _, isComplete, error in
-            guard let self, !isClosed else { return }
-            do {
-                if let data, !data.isEmpty { try handle([UInt8](data)) }
-            } catch {
-                return finish(error)
-            }
-            if let error { return finish(LinkError.unreachable(error.localizedDescription)) }
-            // An agent hangs up in the middle of a handshake when the key is not its own.
-            if isComplete { return finish(channel == nil ? LinkError.wrongAgent : LinkError.closed) }
-            receive()
+        case let .data(bytes):
+            do { try handle(bytes) } catch { finish(error) }
+        // An agent hangs up in the middle of a handshake when the key is not its own.
+        case .ended: finish(channel == nil ? LinkError.wrongAgent : LinkError.closed)
+        // Once connected, what ssh printed was a warning and not the reason.
+        case .failed(.ssh) where channel != nil: finish(LinkError.closed)
+        case let .failed(error): finish(error)
         }
     }
 
@@ -181,8 +175,7 @@ final class AgentLink: @unchecked Sendable {
     private func finish(_ error: any Error) {
         guard !isClosed else { return }
         isClosed = true
-        connection.stateUpdateHandler = nil
-        connection.cancel()
+        transport.cancel()
         ready?.resume(throwing: error)
         ready = nil
         output.finish(throwing: error)

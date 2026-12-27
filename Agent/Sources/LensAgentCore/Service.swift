@@ -18,6 +18,10 @@ enum Service {
             throw AgentError("The agent is installed but does not answer on port \(port). \(logHint)")
         }
         print("Memory Lens agent is installed and running.\n")
+        if options.bind == ["127.0.0.1"] {
+            let user = (try? User.current().name) ?? "user"
+            return print("It accepts connections from this machine only. In Memory Lens on a Mac add\n\n  ssh://\(user)@\(Machine.hostName())\n")
+        }
         try AgentCommand.printLink(store: store, options)
     }
 

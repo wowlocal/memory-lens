@@ -228,3 +228,11 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     // Known and removed machines are left out, and so is one that is not on the tailnet.
     #expect(Fleet.candidates(hosts, known: ["b"], ignored: ["c"]) == [.init(address: "100.64.0.1", port: 7717)])
 }
+
+@Test func sshAddressesAreReadAndCannotSmuggleOptions() {
+    #expect(SSHAddress("ssh://alice@build:2222")?.arguments(running: "connect").dropLast().suffix(6) == ["-p", "2222", "-l", "alice", "--", "build"])
+    for text in ["ssh://build", "ssh://alice@build", "ssh://alice@[fd7a::1]:22", "ssh://build:2222"] { #expect(SSHAddress(text)?.text == text) }
+    for text in ["build", "ssh://", "ssh://-oProxyCommand=x", "ssh://-x@build", "ssh://a b", "ssh://build:0", "ssh://build:x", "ssh://a;b@c", "ssh://build/$(x)"] {
+        #expect(SSHAddress(text) == nil, "\(text)")
+    }
+}

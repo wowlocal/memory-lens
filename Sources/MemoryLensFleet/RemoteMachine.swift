@@ -98,7 +98,12 @@ package final class RemoteMachine: Identifiable {
     /// The folder being looked at. Replies to earlier requests are dropped.
     @ObservationIgnored var browsing: (request: UInt64, handler: @MainActor (DiskReply) -> Void)?
 
-    init(host: HostRecord, address: String? = nil) {
+    /// Set when this Mac reaches the machine through ssh. Such a machine stays in the list of
+    /// this Mac only: other devices have neither its keys nor its configuration.
+    package internal(set) var ssh: SSHAddress?
+
+    init(host: HostRecord, address: String? = nil, ssh: SSHAddress? = nil) {
+        self.ssh = ssh
         id = Hex.encode(host.key)
         self.host = host
         self.address = address

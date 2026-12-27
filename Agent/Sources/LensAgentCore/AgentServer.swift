@@ -10,7 +10,7 @@ nonisolated(unsafe) private var isStopping: sig_atomic_t = 0
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it wakes once a minute for the history, or never when that is turned off.
 public final class AgentServer {
-    public static let version = "2.1.1"
+    public static let version = "2.2.0"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
@@ -40,7 +40,7 @@ public final class AgentServer {
     private var acceptAgainAt: UInt64?
     private var handshakes = TokenBucket(capacity: 40, perSecond: 20)
 
-    public init(store: StateStore, port: UInt16, addresses: [String] = [], name: String? = nil, trustsTailnet: Bool = true, keepsHistory: Bool = true) throws {
+    public init(store: StateStore, port: UInt16, addresses: [String] = [], name: String? = nil, trustsTailnet: Bool = true, keepsHistory: Bool = true, isTemporary: Bool = false) throws {
         self.store = store
         self.name = name ?? Machine.hostName()
         tailscale = trustsTailnet ? TailnetOwner.tool() : nil
@@ -50,7 +50,8 @@ public final class AgentServer {
         roster = try store.roster()
         listeners = try Sockets.listen(on: addresses, port: port)
         self.port = port == 0 ? Sockets.port(of: listeners[0]) : port
-        store.port = self.port
+        // `pair` and `connect` look for the installed agent there.
+        if !isTemporary { store.port = self.port }
         #if os(Linux)
         let tools = ["/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"]
         nvidia = tools.first { access($0, X_OK) == 0 }.map { Helper(path: $0, arguments: HelperReadings.nvidiaArguments) }

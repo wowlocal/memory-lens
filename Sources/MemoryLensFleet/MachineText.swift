@@ -13,6 +13,14 @@ extension LinkError {
         case .rejected(.notPaired):
             "Нет доступа. Откройте Memory Lens на устройстве, у которого он есть, или привяжите компьютер заново."
         case .rejected(.badToken): "Ссылка уже использована или устарела. Создайте новую."
+        case let .ssh(text) where text.contains("Host key verification failed"):
+            "SSH ещё не знает этот компьютер. Подключитесь к нему один раз в Терминале и подтвердите его ключ."
+        case let .ssh(text) where text.contains("Permission denied"):
+            "SSH не пустил на компьютер. Проверьте имя пользователя и ключ: вход должен работать без пароля."
+        case let .ssh(text) where text.contains("memory-lens-agent") && text.contains("not found"):
+            "На компьютере нет memory-lens-agent. Скачайте его там со страницы релиза в ~/.local/bin, устанавливать службу не нужно."
+        case let .ssh(text) where text.contains("Unknown command"): "Агент на компьютере нужно обновить до версии 2.2."
+        case let .ssh(text): "SSH: \(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300))"
         case .protocolViolation: "Агент ответил непонятным образом. Возможно, его нужно обновить."
         }
     }

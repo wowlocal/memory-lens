@@ -55,7 +55,7 @@ extension RemoteMachine {
     private func session(identity: IdentityKey, deviceName: String,
                          onEvent: @escaping @MainActor (RemoteMachine, Event) -> Void) async throws {
         let hello = ClientMessage.hello(revision: Wire.revision, name: deviceName, token: nil, known: greeting?.digest ?? [])
-        let link = try await AgentLink.open(host, preferring: address, identity: identity, hello: hello)
+        let link = try await AgentLink.open(host, over: ssh, preferring: address, identity: identity, hello: hello)
         guard !Task.isCancelled else {
             link.close()
             throw CancellationError()

@@ -217,23 +217,29 @@ extension FleetWindowController {
     @objc private func addMachine(_ sender: Any?) {
         guard let window else { return }
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 66))
-        field.placeholderString = "memorylens://pair/…"
+        field.placeholderString = "memorylens://pair/…, ssh://user@host или имя в Tailscale"
         field.cell?.wraps = true
         field.cell?.isScrollable = false
         if let copied = NSPasteboard.general.string(forType: .string), PairingLink(copied) != nil { field.stringValue = copied }
         let alert = NSAlert()
         alert.messageText = "Новый компьютер"
-        alert.informativeText = "Выполните на нём memory-lens-agent install и вставьте ссылку, которую напечатает агент. Если агент уже работает, новую ссылку даст memory-lens-agent pair."
+        alert.informativeText = "Вставьте ссылку, которую напечатает memory-lens-agent install или pair.\n\nЕсли вы заходите на компьютер по SSH, введите ssh://user@host: открытый порт и постоянно работающий агент не нужны. В Tailscale и Headscale достаточно имени."
         alert.accessoryView = field
         alert.addButton(withTitle: "Подключить")
         alert.addButton(withTitle: "Отменить")
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
-            guard let link = PairingLink(field.stringValue) else {
-                return show("Ссылка не распознана", "Скопируйте её целиком, от memorylens:// до конца.")
+            let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let link = PairingLink(text) {
+                pair(link)
+            } else if let address = SSHAddress(text) {
+                connect(text) { try await $0.pair(over: address) }
+            } else if HostRecord.isAddress(text) {
+                connect(text) { try await $0.introduce(to: text) }
+            } else {
+                show("Адрес не распознан", "Нужна ссылка memorylens:// целиком, адрес ssh://user@host или имя компьютера в Tailscale.")
             }
-            pair(link)
         }
     }
 
@@ -250,9 +256,11 @@ extension FleetWindowController {
         }
     }
 
-    private func pair(_ link: PairingLink) {
+    private func pair(_ link: PairingLink) { connect(link.host.name) { try await $0.pair(link) } }
+
+    private func connect(_ name: String, _ body: @escaping (Fleet) async throws -> RemoteMachine) {
         Task {
-            do { try await fleet.pair(link) } catch { show("Не удалось подключить «\(link.host.name)»", error.fleetDescription) }
+            do { _ = try await body(fleet) } catch { show("Не удалось подключить «\(name)»", error.fleetDescription) }
         }
     }
 
@@ -295,8 +303,9 @@ extension FleetWindowController {
             item.representedObject = machine.id
         }
         add("Открыть", #selector(openMachine(_:)))
-        add("Адреса…", #selector(editAddresses(_:)))
-        if machine.id != fleet.home { add("Сделать домом", #selector(makeHome(_:))) }
+        // A machine reached through ssh is known to this Mac only.
+        if machine.ssh == nil { add("Адреса…", #selector(editAddresses(_:))) }
+        if machine.id != fleet.home, machine.ssh == nil { add("Сделать домом", #selector(makeHome(_:))) }
         menu.addItem(.separator())
         add("Удалить…", #selector(removeMachine(_:)))
     }

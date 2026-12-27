@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import LensWire
+import MemoryLensFleet
 import MemoryLensCore
 
 /// Debug builds only: `MEMORY_LENS_CAPTURE=/path/prefix` writes PNGs of the app's own window,
@@ -59,8 +60,10 @@ enum DebugCapture {
         coordinator.showOverview()
         Task {
             for text in (environment["MEMORY_LENS_FLEET"] ?? "").split(separator: " ") {
-                guard let link = PairingLink(String(text)) else { continue }
-                do { try await coordinator.fleet.pair(link) } catch { NSLog("pairing failed: \(error)") }
+                do {
+                    if let address = SSHAddress(String(text)) { try await coordinator.fleet.pair(over: address) }
+                    if let link = PairingLink(String(text)) { try await coordinator.fleet.pair(link) }
+                } catch { NSLog("pairing failed: \(error)") }
             }
             try? await Task.sleep(for: .seconds(4))
             guard let prefix = environment["MEMORY_LENS_CAPTURE"] else { return }

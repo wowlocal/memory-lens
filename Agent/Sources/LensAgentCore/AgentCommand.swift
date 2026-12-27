@@ -19,6 +19,7 @@ public enum AgentCommand {
       status      Print one reading and check whether the agent is running
       disk PATH   Show what takes space in a folder; see disk --help
       run         Run in the foreground
+      connect     Join standard input and output with the agent. Memory Lens runs this over ssh
 
     Options:
       --port N          Port to listen on (default \(Wire.defaultPort))
@@ -26,6 +27,8 @@ public enum AgentCommand {
       --name NAME       Name shown on your devices (default: the host name)
       --address HOST    Extra address to put into the pairing link; repeatable
       --state DIR       Folder for keys and lists
+      --local           Accept connections from this machine only, so that devices come in over
+                        ssh: in Memory Lens on a Mac add ssh://user@host
       --no-tailnet      Do not let in devices of the same Tailscale or Headscale account
                         without a pairing link
       --no-history      Do not record CPU, GPU and memory use once a minute
@@ -62,6 +65,9 @@ public enum AgentCommand {
                     guard HostRecord.isAddress(address) else { throw AgentError("\(address) is not a host name or an IP address") }
                     addresses.append(address)
                 case "--state": state = try value(argument)
+                case "--local":
+                    bind = ["127.0.0.1"]
+                    trustsTailnet = false
                 case "--no-tailnet": trustsTailnet = false
                 case "--no-history": keepsHistory = false
                 case "--help", "-h": command = "help"
@@ -82,6 +88,7 @@ public enum AgentCommand {
             let options = try Options(Array(CommandLine.arguments.dropFirst()))
             switch options.command {
             case "run": try run(options)
+            case "connect": try connect(options)
             case "pair": try pair(options)
             case "clients": try clients(options)
             case "revoke": try revoke(options)

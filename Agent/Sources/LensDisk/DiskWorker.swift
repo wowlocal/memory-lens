@@ -96,11 +96,11 @@ extension DiskReport {
 }
 
 /// Runs a closure on a new thread. Dispatch would bring its own pool of them.
-enum Threads {
+package enum Threads {
     private final class Box { let body: () -> Void; init(_ body: @escaping () -> Void) { self.body = body } }
 
     @discardableResult
-    static func start(_ body: @escaping () -> Void) -> pthread_t? {
+    package static func start(_ body: @escaping () -> Void) -> pthread_t? {
         let context = Unmanaged.passRetained(Box(body)).toOpaque()
         #if canImport(Darwin)
         var thread: pthread_t?
