@@ -4,11 +4,16 @@ import Testing
 private let key = (0..<32).map { UInt8($0) }
 let gibibyte: UInt64 = 1 << 30
 
+/// The testing macros cannot wrap a mutating call, so these take its result.
+private func present<T>(_ value: T?) throws -> T { try #require(value) }
+private func isPresent<T>(_ value: T?) -> Bool { value != nil }
+
 @Test func clientMessagesSurviveARoundTrip() throws {
     let host = HostRecord(key: key, name: "mini", port: 7717, addresses: ["192.168.1.5", "mini.tail.ts.net"])
     let messages: [ClientMessage] = [
-        .hello(revision: 1, name: "Мой iPhone", token: nil), .hello(revision: 1, name: "a", token: Array(key[..<16])),
-        .subscribe(Subscription([.system: 5000, .processes: 3000])), .subscribe(Subscription()),
+        .hello(revision: 1, name: "Мой iPhone", token: nil, known: [1, 2]),
+        .hello(revision: 1, name: "a", token: Array(key[..<16]), known: []),
+        .subscribe(Subscription([.system: 5000, .processes: 3000], isCoarse: true)), .subscribe(Subscription()),
         .inspect(request: 9, pid: 4123), .invite(request: 300),
         .authorize(request: 1, DeviceRecord(key: key, name: "iPad", pairedAt: 1_800_000_000)),
         .revoke(request: 2, key: key), .putHost(request: 3, host), .removeHost(request: 4, key: key), .unknown(200),
@@ -16,21 +21,72 @@ let gibibyte: UInt64 = 1 << 30
     for message in messages { #expect(try ClientMessage(message.encoded()) == message) }
 }
 
-@Test func systemSampleFitsOnePacket() throws {
-    let gpu = GPUSample(name: "NVIDIA GeForce RTX 4090", utilization: 97, memoryUsed: 20 * gibibyte, memoryTotal: 24 * gibibyte,
-                        temperature: 71, watts: 412)
-    let sample = SystemSample(
-        uptimeMilliseconds: 9_000_000_000, total: 256 * gibibyte, anonymous: 90 * gibibyte, compressed: 3 * gibibyte,
+private func sample(_ time: UInt64, anonymous: UInt64 = 90, cpu: UInt64? = 473, gpuNames: [String] = ["RTX 4090", "RTX 4090"]) -> SystemSample {
+    SystemSample(
+        uptimeMilliseconds: time, total: 256 * gibibyte, anonymous: anonymous * gibibyte, compressed: 3 * gibibyte,
         wired: 8 * gibibyte, files: 100 * gibibyte, free: 55 * gibibyte, pressure: 2, swapUsed: 0, swapTotal: 8 * gibibyte,
-        swapIns: 1 << 40, swapOuts: 1 << 40, cpu: 473, cores: [UInt8](repeating: 50, count: 64), load: 1234,
-        diskTotal: 8192 * gibibyte, diskFree: 100 * gibibyte, gpus: [gpu, gpu])
-    let bytes = AgentMessage.system(sample).encoded()
-    #expect(bytes.count < 300)
-    guard case let .system(decoded) = try AgentMessage(bytes) else { Issue.record("wrong type"); return }
-    #expect(decoded == sample)
-    // A field added by a newer agent does not disturb an older client.
-    guard case let .system(extended) = try AgentMessage(bytes + [1, 2, 3]) else { Issue.record("wrong type"); return }
-    #expect(extended == sample)
+        swapIns: 1 << 40, swapOuts: 1 << 40, cpu: cpu, load: 1234, diskTotal: 8192 * gibibyte, diskFree: 100 * gibibyte,
+        gpus: gpuNames.map { GPUSample(name: $0, utilization: 97, memoryUsed: 20 * gibibyte, memoryTotal: 24 * gibibyte,
+                                       temperature: 71, watts: 412) })
+}
+
+@Test func systemSamplesTravelAsDifferences() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    let steps = [sample(9_000_000_000), sample(9_000_003_000), sample(9_000_006_000, anonymous: 70, cpu: nil),
+                 sample(9_000_009_000, gpuNames: []), sample(9_000_012_000)]
+    var sizes: [Int] = []
+    for step in steps {
+        let frame = try present(encoder.encode(step, isCoarse: false, always: true))
+        sizes.append(frame.bytes.count)
+        #expect(try decoder.apply(frame) == step)
+    }
+    #expect(sizes[0] < 120)
+    #expect(sizes[1] < 8)
+}
+
+@Test func anOverviewHearsOnlyVisibleChanges() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    _ = try decoder.apply(present(encoder.encode(sample(1000), isCoarse: true, always: false)))
+    var next = sample(2000)
+    next.anonymous += 64 << 20
+    next.cpu = 476
+    next.swapIns += 500
+    #expect(isPresent(encoder.encode(next, isCoarse: true, always: false)) == false)
+    #expect(isPresent(encoder.encode(next, isCoarse: true, always: true)) == true)
+    next.anonymous += 2 * gibibyte
+    next.free -= 2 * gibibyte
+    let seen = try decoder.apply(SystemFrame(bytes: [0, 0, 0]))
+    #expect(seen.cpu == 473)
+    #expect(isPresent(encoder.encode(next, isCoarse: true, always: false)) == true)
+}
+
+@Test func driftNeverExceedsTheInstalledMemory() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    var parts: [UInt64] = [40, 10, 20, 20, 10].map { $0 << 20 }
+    for time in 1...3000 {
+        // Move a little from one category to another, just below the step.
+        let from = Int.random(in: 0..<5), to = Int.random(in: 0..<5), size = min(parts[from], UInt64.random(in: 0...70_000))
+        parts[from] -= size
+        parts[to] += size
+        let sample = SystemSample(uptimeMilliseconds: UInt64(time), total: 100 << 20, anonymous: parts[0], compressed: parts[1],
+                                  wired: parts[2], files: parts[3], free: parts[4])
+        guard let frame = encoder.encode(sample, isCoarse: true, always: false) else { continue }
+        let seen = try decoder.apply(frame)
+        #expect(seen.anonymous + seen.compressed + seen.wired + seen.files + seen.free <= seen.total)
+        #expect(max(seen.anonymous, parts[0]) - min(seen.anonymous, parts[0]) <= 104 << 10)
+    }
+}
+
+@Test func compressionIsBoundedAndReversible() throws {
+    let text = (0..<900).flatMap { Array("/System/Library/PrivateFrameworks/Example\($0).framework/Versions/A/helper".utf8) }
+    let packed = Compression.pack(text)
+    #expect(packed.count * 6 < text.count)
+    #expect(try Compression.unpack(packed, limit: text.count) == text)
+    #expect(throws: WireError.tooLarge) { try Compression.unpack(packed, limit: text.count - 1) }
+    #expect(try Compression.unpack(Compression.pack([1, 2, 3]), limit: 3) == [1, 2, 3])
+    #expect(throws: (any Error).self) { try Compression.unpack(Array(packed.dropLast(5)), limit: 1 << 20) }
+    let messages: [[UInt8]] = [[1], [], text, [2, 3]]
+    #expect(try Envelope.open(Envelope.seal(messages), limit: 1 << 20) == messages)
 }
 
 @Test func damagedMessagesThrowInsteadOfCrashing() {
@@ -41,40 +97,81 @@ let gibibyte: UInt64 = 1 << 30
     for _ in 0..<20_000 {
         var bytes = (0..<Int.random(in: 0...80)).map { _ in UInt8.random(in: 0...255, using: &generator) }
         if !bytes.isEmpty { bytes[0] = UInt8.random(in: 0...9) }
+        _ = try? Envelope.open(bytes, limit: 1 << 16)
+        _ = try? Introduction.link(from: bytes)
         _ = try? AgentMessage(bytes)
         _ = try? ClientMessage(bytes)
         var decoder = ProcessFrameDecoder()
         try? decoder.apply(ProcessFrame(bytes: bytes))
+        var system = SystemFrameDecoder()
+        for _ in 0..<2 { _ = try? system.apply(SystemFrame(bytes: bytes)) }
     }
 }
 
-@Test func processStreamRebuildsEveryStep() throws {
+/// Valid frames with one byte changed reach much deeper than noise.
+@Test func damagedFramesNeverCrash() throws {
+    var generator = SystemRandomNumberGenerator()
+    let list = (1...60).map { WireProcess(pid: $0 * 3, parent: 1, identity: "/bin/p\($0 % 9)", footprint: UInt64($0) << 20, compressed: 0, cpu: 50) }
+    var changed = list
+    for index in stride(from: 0, to: 60, by: 4) { changed[index].footprint = 9 << 24 }
+    changed.removeSubrange(10..<14)
+    var encoder = ProcessFrameEncoder()
+    let first = try present(encoder.encode(list)), second = try present(encoder.encode(changed))
+    for _ in 0..<20_000 {
+        var frames = [first.bytes, second.bytes]
+        let which = Int.random(in: 0...1, using: &generator)
+        frames[which][Int.random(in: 0..<frames[which].count, using: &generator)] = UInt8.random(in: 0...255, using: &generator)
+        var decoder = ProcessFrameDecoder()
+        for frame in frames { guard (try? decoder.apply(ProcessFrame(bytes: frame))) != nil else { break } }
+        _ = decoder.processes
+    }
+}
+
+@Test func processStreamStaysCloseToTheTruth() throws {
     var encoder = ProcessFrameEncoder(), decoder = ProcessFrameDecoder()
     var processes: [Int32: WireProcess] = [:]
-    for step in 0..<300 {
+    func close(_ a: UInt64?, _ b: UInt64?, _ limit: UInt64) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return max(a, b) - min(a, b) <= limit
+    }
+    for step in 0..<400 {
         for _ in 0..<Int.random(in: 0...12) {
-            let pid = Int32.random(in: 1...400)
+            let pid = Int32.random(in: 0...400)
+            if var old = processes[pid], Bool.random() {
+                old.footprint = old.footprint.map { $0 + UInt64.random(in: 0...200_000) }
+                processes[pid] = old
+                continue
+            }
             processes[pid] = Bool.random() ? nil : WireProcess(
                 pid: pid, parent: Int32.random(in: 0...400), identity: ["/usr/bin/a", "/usr/bin/ab", "kworker", "/opt/é/\(pid)"].randomElement()!,
                 footprint: Bool.random() ? nil : UInt64.random(in: 0...(1 << 40)), compressed: Bool.random() ? 0 : nil,
                 cpu: Bool.random() ? nil : UInt64.random(in: 0...64_000))
         }
-        try decoder.apply(encoder.encode(Array(processes.values).shuffled(), uptimeMilliseconds: UInt64(step)))
-        #expect(decoder.processes == processes)
-        #expect(decoder.uptimeMilliseconds == UInt64(step))
-        if step == 150 { encoder.reset() }
+        if let frame = encoder.encode(Array(processes.values).shuffled()) { try decoder.apply(frame) }
+        let seen = decoder.processes
+        #expect(seen.map(\.pid) == processes.keys.sorted())
+        for process in seen {
+            let truth = processes[process.pid]!
+            #expect(process.identity == truth.identity && process.parent == truth.parent)
+            #expect(close(process.footprint, truth.footprint, 66_000) && close(process.compressed, truth.compressed, 66_000))
+            #expect(close(process.cpu, truth.cpu, max(3, (truth.cpu ?? 0) / 18)))
+        }
+        if step == 200 { encoder.reset() }
     }
 }
 
-@Test func unchangedProcessesCostNothing() {
+@Test func unchangedProcessesCostNothing() throws {
     var encoder = ProcessFrameEncoder()
-    let list = (1...1500).map {
+    var list = (1...1500).map {
         WireProcess(pid: $0, parent: 1, identity: "/System/Library/Frameworks/Example.framework/helper\($0 % 700)",
                     footprint: UInt64($0) << 20, compressed: 0, cpu: 0)
     }
-    let first = encoder.encode(list, uptimeMilliseconds: 1).bytes.count
-    #expect(first < 32_000)
-    #expect(encoder.encode(list, uptimeMilliseconds: 2).bytes.count < 10)
+    let first = try present(encoder.encode(list))
+    #expect(Envelope.seal([AgentMessage.processes(first).encoded()]).count < 8_000)
+    #expect(isPresent(encoder.encode(list)) == false)
+    for index in 0..<50 { list[index * 30].footprint! += 1 << 20 }
+    let update = try present(encoder.encode(list))
+    #expect(update.bytes.count < 220)
 }
 
 @Test func pairingLinkSurvivesATerminalCopy() throws {

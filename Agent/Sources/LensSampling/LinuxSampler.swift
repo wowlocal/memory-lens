@@ -8,6 +8,7 @@ public final class HostSampler {
     let files = FileReader()
     var cpu = CPURates()
     var processCPU = ProcessCPURates()
+    var idle = IdleTracker<ProcText.Status>()
     var identities: [Int32: (started: UInt64, name: String, identity: String)] = [:]
     let ticksPerSecond = UInt64(max(1, sysconf(Int32(_SC_CLK_TCK))))
     private lazy var compressedSwaps = directory("/sys/block").filter { $0.hasPrefix("zram") }
@@ -50,7 +51,7 @@ public final class HostSampler {
             uptimeMilliseconds: now, total: memory.total, anonymous: anonymous, compressed: zipped, wired: wired,
             files: cached, free: free, pressure: pressure(memory),
             swapUsed: memory.swapTotal - min(memory.swapTotal, memory.swapFree), swapTotal: memory.swapTotal,
-            swapIns: paging.read, swapOuts: paging.written, cpu: rates?.total, cores: rates?.cores ?? [], load: loadAverage(),
+            swapIns: paging.read, swapOuts: paging.written, cpu: rates?.total, load: loadAverage(),
             diskTotal: disk?.total, diskFree: disk?.free, gpus: graphics()
         )
     }

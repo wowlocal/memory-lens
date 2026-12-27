@@ -24,6 +24,8 @@ public enum AgentCommand {
       --name NAME       Name shown on your devices (default: the host name)
       --address HOST    Extra address to put into the pairing link; repeatable
       --state DIR       Folder for keys and lists
+      --no-tailnet      Do not let in devices of the same Tailscale or Headscale account
+                        without a pairing link
     """
 
     struct Options {
@@ -34,6 +36,7 @@ public enum AgentCommand {
         var name: String?
         var addresses: [String] = []
         var state: String?
+        var trustsTailnet = true
 
         init(_ arguments: [String]) throws {
             var rest = arguments[...]
@@ -55,6 +58,7 @@ public enum AgentCommand {
                     guard HostRecord.isAddress(address) else { throw AgentError("\(address) is not a host name or an IP address") }
                     addresses.append(address)
                 case "--state": state = try value(argument)
+                case "--no-tailnet": trustsTailnet = false
                 case "--help", "-h": command = "help"
                 case "--version": command = "version"
                 default:
@@ -74,6 +78,7 @@ public enum AgentCommand {
             case "clients": try clients(options)
             case "revoke": try revoke(options)
             case "status": try status(options)
+            case "benchmark": benchmark()
             case "install": try Service.install(options)
             case "uninstall": try Service.uninstall(options)
             case "version": print(AgentServer.version)

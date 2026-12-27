@@ -28,13 +28,12 @@ package struct FleetTotals: Equatable, Sendable {
     /// Load averaged over all GPUs, each counted as 100.
     package private(set) var gpu = Amount()
 
-    package init(_ samples: [SystemSample]) {
-        for sample in samples {
+    package init(_ machines: [(sample: SystemSample, cores: Int)]) {
+        for (sample, cores) in machines {
             memory.add(used: sample.total - min(sample.total, sample.free + sample.files), total: sample.total)
             swap.add(used: sample.swapUsed, total: sample.swapTotal)
             disk.add(used: sample.diskFree.map { (sample.diskTotal ?? $0) - min($0, sample.diskTotal ?? $0) }, total: sample.diskTotal)
-            let cores = UInt64(sample.cores.count)
-            cpu.add(used: sample.cpu.map { $0 * cores }, total: cores * 1000)
+            cpu.add(used: sample.cpu.map { $0 * UInt64(cores) }, total: UInt64(cores) * 1000)
             for card in sample.gpus {
                 gpu.add(used: card.utilization, total: 100)
                 graphicsMemory.add(used: card.memoryUsed, total: card.memoryTotal)

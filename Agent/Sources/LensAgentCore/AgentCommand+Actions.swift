@@ -8,7 +8,7 @@ extension AgentCommand {
 
     static func run(_ options: Options) throws -> Never {
         let server = try AgentServer(store: try store(options), port: options.port ?? Wire.defaultPort,
-                                     addresses: options.bind, name: options.name)
+                                     addresses: options.bind, name: options.name, trustsTailnet: options.trustsTailnet)
         log("version \(AgentServer.version), listening on port \(server.port)")
         server.run()
     }
@@ -58,7 +58,7 @@ extension AgentCommand {
         let port = options.port ?? store.port ?? Wire.defaultPort
         let sampler = HostSampler()
         _ = sampler.system()
-        _ = sampler.processes()
+        _ = sampler.processes(everything: true)
         usleep(500_000)
         guard let sample = sampler.system() else { throw AgentError("Cannot read the memory counters") }
         let info = sampler.describe(name: options.name ?? Machine.hostName(), version: AgentServer.version, port: port)
@@ -72,7 +72,7 @@ extension AgentCommand {
                    \(size(sample.anonymous)) data, \(size(sample.compressed)) compressed, \(size(sample.wired)) kernel, \(size(sample.files)) files
         Swap       \(size(sample.swapUsed)) of \(size(sample.swapTotal))
         CPU        \(percent(sample.cpu))
-        Processes  \(sampler.processes().count)
+        Processes  \(sampler.processes(everything: true).count)
         """)
         for gpu in sample.gpus {
             print("GPU        \(gpu.name): \(percent(gpu.utilization.map { $0 * 10 })), \(size(gpu.memoryUsed)) of \(size(gpu.memoryTotal))")

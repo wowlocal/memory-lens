@@ -6,14 +6,17 @@ final class Connection {
     enum Phase {
         /// Nothing is known about the peer yet, and it has been told nothing.
         case greeting
-        /// It knows this agent's key and has proved its own, but has not said hello.
-        case hello
+        /// A paired device was answered but has sent nothing since. The greeting could be a
+        /// recording, so the connection gets nothing else and counts as a stranger's.
+        case unconfirmed
+        /// Asked to be introduced; Tailscale is being asked who it is.
+        case introducing
         case open
         /// Send what is queued, then close.
         case closing
     }
 
-    /// An unproven peer gets this long to finish the handshake and say hello.
+    /// An unproven peer gets this long to finish the handshake and send a first message.
     static let handshakeTimeout: UInt64 = 5_000
     /// A client that accepts no data for this long is gone or stuck.
     static let stallTimeout: UInt64 = 30_000
@@ -27,10 +30,17 @@ final class Connection {
     var subscription = Subscription()
     /// When each subscribed topic is due.
     var due: [Topic: UInt64] = [:]
-    var encoder = ProcessFrameEncoder()
+    var system = SystemFrameEncoder()
+    var processes = ProcessFrameEncoder()
+    /// The next process list must be complete, sleeping processes included.
+    var needsEverything = true
+    var lastSent: UInt64 = 0
     var rosterSeen: Roster?
+    var ownerCheck: OwnerCheck?
 
     private var greeting: [UInt8] = []
+    /// Messages of this moment. They leave in one record.
+    private var pending: [[UInt8]] = []
     private var output: [UInt8] = []
     private var sent = 0
     private var progressAt: UInt64
@@ -43,7 +53,7 @@ final class Connection {
 
     deinit { close(descriptor) }
 
-    var hasOutput: Bool { sent < output.count }
+    var hasOutput: Bool { sent < output.count || !pending.isEmpty }
 
     /// The next moment this connection needs attention without any network activity.
     var deadline: UInt64? {
@@ -73,29 +83,55 @@ final class Connection {
         }
     }
 
-    /// Collects the fixed-size first message. Whatever follows belongs to the channel, but a
-    /// client cannot know the channel keys before the answer, so extra bytes are an error.
+    /// Collects the first message: a two-byte length and that many bytes. A client cannot know
+    /// the channel keys before the answer, so anything after it is an error.
     func takeGreeting(_ bytes: [UInt8]) throws -> [UInt8]? {
         greeting.append(contentsOf: bytes)
-        guard greeting.count <= Wire.greetingLength else { throw WireError.malformed }
-        return greeting.count == Wire.greetingLength ? greeting : nil
+        if greeting == Introduction.request { return greeting }
+        if greeting.count < Introduction.request.count, Introduction.request.starts(with: greeting) { return nil }
+        guard greeting.count >= 2 else { return nil }
+        let length = Int(greeting[0]) << 8 | Int(greeting[1])
+        guard (Wire.greetingLength...Wire.greetingLimit).contains(length), greeting.count <= length + 2 else {
+            throw WireError.malformed
+        }
+        defer { if greeting.count == length + 2 { greeting = [] } }
+        return greeting.count == length + 2 ? Array(greeting[2...]) : nil
     }
 
     // MARK: Output
 
-    func queue(_ bytes: [UInt8], now: UInt64) {
-        if !hasOutput { progressAt = now }
-        output.append(contentsOf: bytes)
+    func answer(_ bytes: [UInt8], now: UInt64) {
+        progressAt = now
+        output = [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)] + bytes
     }
 
-    func send(_ message: AgentMessage, now: UInt64) throws {
-        guard channel != nil else { return }
-        queue(try channel!.seal(message.encoded()), now: now)
+    func introduce(_ link: PairingLink, now: UInt64) {
+        progressAt = now
+        output = Introduction.answer(link)
+    }
+
+    func subscribe(_ subscription: Subscription, now: UInt64) {
+        self.subscription = subscription
+        due = subscription.intervals.mapValues { _ in now }
+        system.reset()
+        processes.reset()
+        needsEverything = true
+    }
+
+    func send(_ message: AgentMessage, now: UInt64) {
+        if !hasOutput { progressAt = now }
+        lastSent = now
+        pending.append(message.encoded())
     }
 
     /// Writes as much as the socket takes. False means the connection failed.
     func flush(now: UInt64) -> Bool {
-        while hasOutput {
+        if !pending.isEmpty {
+            guard let sealed = try? channel?.seal(Envelope.seal(pending)) else { return false }
+            pending = []
+            output.append(contentsOf: sealed)
+        }
+        while sent < output.count {
             #if canImport(Darwin)
             let flags: Int32 = 0
             #else

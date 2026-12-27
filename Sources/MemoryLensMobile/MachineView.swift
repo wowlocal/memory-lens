@@ -9,6 +9,8 @@ struct MachineView: View {
     @Environment(Fleet.self) private var fleet
     @State private var metric = Metric.footprint
     @State private var search = ""
+    /// Sorting hundreds of programs belongs to a new list, not to every redraw.
+    @State private var ranked: [ProcessGroup] = []
 
     var body: some View {
         List {
@@ -26,6 +28,9 @@ struct MachineView: View {
         .listSectionSpacing(14)
         .navigationTitle(machine.name)
         .navigationSubtitle(subtitle)
+        .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) {
+            ranked = machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search) } ?? []
+        }
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
         .refreshable { fleet.refresh() }
         .navigationDestination(for: ProcessGroup.ID.self) { GroupView(machine: machine, groupID: $0) }
@@ -38,7 +43,6 @@ struct MachineView: View {
 
     @ViewBuilder private var groups: some View {
         if let snapshot = machine.snapshot {
-            let ranked = MemoryQuery.groups(in: snapshot, metric: metric, search: search)
             let largest = ranked.first.flatMap(metric.value) ?? 0
             Section {
                 Picker("Показатель", selection: $metric) {
@@ -58,6 +62,12 @@ struct MachineView: View {
             }
         }
     }
+}
+
+private struct RankingKey: Equatable {
+    let date: Date?
+    let metric: Metric
+    let search: String
 }
 
 struct MemoryCard: View {

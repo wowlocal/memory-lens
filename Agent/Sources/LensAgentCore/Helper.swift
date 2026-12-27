@@ -25,8 +25,9 @@ enum Spawn {
         }
         if output != nil || quiet { posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0) }
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) } + [nil]
-        let inherited = output == nil ? ["HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] : []
-        let variables = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"]
+        let inherited = output == nil ? ["HOME", "USER", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] : ["HOME"]
+        // The Tailscale app on macOS is also its command line, and has to be told which to be.
+        let variables = ["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C", "TAILSCALE_BE_CLI=1"]
             + inherited.compactMap { name in getenv(name).map { "\(name)=\(String(cString: $0))" } }
         var environment: [UnsafeMutablePointer<CChar>?] = variables.map { strdup($0) } + [nil]
         defer { (argv + environment).forEach { free($0) } }
@@ -55,6 +56,8 @@ final class Helper {
     let arguments: [String]
     private(set) var descriptor: Int32 = -1
     private(set) var lastStart: UInt64?
+    /// Running this often keeps the helper at one percent of a core.
+    private(set) var fairInterval: UInt64 = 0
     private var pid: pid_t = 0
     private var output: [UInt8] = []
 
@@ -113,6 +116,16 @@ final class Helper {
         close(descriptor)
         descriptor = -1
         kill(pid, SIGKILL)
+        let before = Self.childrenTime()
         while waitpid(pid, nil, 0) < 0, errno == EINTR {}
+        fairInterval = (Self.childrenTime() - before) * 100
+    }
+
+    /// CPU time of finished children, in milliseconds.
+    private static func childrenTime() -> UInt64 {
+        var usage = rusage()
+        getrusage(RUSAGE_CHILDREN, &usage)
+        func milliseconds(_ time: timeval) -> UInt64 { UInt64(max(0, time.tv_sec)) * 1000 + UInt64(max(0, time.tv_usec)) / 1000 }
+        return milliseconds(usage.ru_utime) + milliseconds(usage.ru_stime)
     }
 }

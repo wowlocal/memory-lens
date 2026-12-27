@@ -14,54 +14,132 @@ public struct KernelProcess: Sendable {
     public let cpuNanoseconds: UInt64?
 }
 
-/// Reads every process straight from the kernel: no subprocesses, ~10 ms for 1 500 processes.
+/// Reads every process straight from the kernel, without helper programs.
 ///
-/// `task_name_for_pid` + `TASK_VM_INFO` gives the footprint and the compressed size of every
-/// process the user may inspect. Processes of other users (mostly root daemons) only reveal
-/// their tree and path; `top` fills their memory in.
-public enum KernelProcesses {
-    private static let timebase: mach_timebase_info = {
-        var info = mach_timebase_info()
-        mach_timebase_info(&info)
-        return info
-    }()
+/// `TASK_VM_INFO` gives the footprint and the compressed size of the processes this user may
+/// inspect. Processes of other users, mostly root daemons, only reveal their tree and path;
+/// `top` fills their memory in.
+///
+/// Keep one reader for as long as somebody is watching. It remembers names, paths and which
+/// processes are out of reach, so a later sample costs one system call for a sleeping process.
+/// Confined to one thread.
+public final class KernelProcessReader {
+    private struct Known {
+        var started: UInt64
+        var command: (UInt64, UInt64)
+        var path: String?
+        var name: String
+        /// Another user's process: only its tree is visible, in the short form.
+        var isForeign: Bool
+        var parent: Int32
+        var user: UInt32
+        var generation: UInt8
+    }
 
-    public static func read() -> [KernelProcess] {
-        let pids = allPIDs()
+    private typealias Memory = (footprint: UInt64?, compressed: UInt64?)
+
+    private var known: [Int32: Known] = [:]
+    private var idle = IdleTracker<Memory>()
+    private var generation: UInt8 = 0
+    private var pathBuffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+
+    public init() {}
+
+    /// With `everything`, reads the memory of sleeping processes too.
+    public func read(everything: Bool) -> [KernelProcess] {
+        let pids = KernelProcesses.allPIDs()
         var records: [KernelProcess] = []
         records.reserveCapacity(pids.count)
-        var pathBuffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        var nameBuffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
-        let infoSize = Int32(MemoryLayout<proc_bsdshortinfo>.stride)
-
+        generation &+= 1
+        idle.begin(everything: everything)
         for pid in pids where pid >= 0 {
-            var info = proc_bsdshortinfo()
-            let hasInfo = proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, infoSize) == infoSize
-            let path = executablePath(for: pid, buffer: &pathBuffer)
-            guard hasInfo || path != nil else { continue }
-
-            let name: String
-            if let path, let slash = path.lastIndex(of: "/") {
-                name = String(path[path.index(after: slash)...])
-            } else {
-                name = proc_name(pid, &nameBuffer, UInt32(nameBuffer.count)) > 0 ? string(nameBuffer) : "PID \(pid)"
-            }
-            let memory = memory(of: pid)
-            records.append(KernelProcess(
-                pid: pid, parent: hasInfo ? Int32(bitPattern: info.pbsi_ppid) : 0, path: path, name: name,
-                footprint: memory.footprint, compressed: memory.compressed,
-                cpuNanoseconds: taskInfo(of: pid).map(cpuNanoseconds)
-            ))
+            if let record = read(pid) { records.append(record) }
         }
+        idle.end()
+        for (pid, entry) in known where entry.generation != generation { known[pid] = nil }
         return records
     }
+
+    private func read(_ pid: Int32) -> KernelProcess? {
+        var all = proc_taskallinfo()
+        // Asking for the task of a process known to be out of reach would only fail again.
+        guard known[pid]?.isForeign != true, Self.get(pid, PROC_PIDTASKALLINFO, &all) else { return readForeign(pid) }
+        let started = all.pbsd.pbi_start_tvsec * 1_000_000 + all.pbsd.pbi_start_tvusec
+        let command = withUnsafeBytes(of: &all.pbsd.pbi_comm) { ($0.load(as: UInt64.self), $0.load(fromByteOffset: 8, as: UInt64.self)) }
+        let parent = Int32(bitPattern: all.pbsd.pbi_ppid)
+        // `exec` keeps the PID and the start time but changes the command.
+        let entry = entry(pid, parent: parent, user: all.pbsd.pbi_uid, isForeign: false) { $0.started == started && $0.command == command }
+            make: { (started, command) }
+        let ticks = all.ptinfo.pti_total_user &+ all.ptinfo.pti_total_system
+        let memory = idle.reading(for: pid, started: started, cpu: ticks) { KernelProcesses.memory(of: pid) }
+        return KernelProcess(pid: pid, parent: parent, path: entry.path, name: entry.name, footprint: memory.footprint,
+                             compressed: memory.compressed, cpuNanoseconds: KernelProcesses.nanoseconds(ticks))
+    }
+
+    /// Processes of other users, `kernel_task` and processes on their way out answer only the
+    /// short form. It has no start time, so parent, owner and command together tell a process
+    /// from a later one with the same PID.
+    private func readForeign(_ pid: Int32) -> KernelProcess? {
+        var info = proc_bsdshortinfo()
+        guard Self.get(pid, PROC_PIDT_SHORTBSDINFO, &info) else {
+            guard let path = KernelProcesses.executablePath(for: pid, buffer: &pathBuffer) else { return nil }
+            return KernelProcess(pid: pid, parent: 0, path: path, name: Self.name(path, pid), footprint: nil, compressed: nil,
+                                 cpuNanoseconds: nil)
+        }
+        let command = withUnsafeBytes(of: &info.pbsi_comm) { ($0.load(as: UInt64.self), $0.load(fromByteOffset: 8, as: UInt64.self)) }
+        let parent = Int32(bitPattern: info.pbsi_ppid)
+        let isKnown = known[pid].map { $0.command == command && $0.parent == parent && $0.user == info.pbsi_uid } ?? false
+        // A PID that changed hands may be within reach now. The next sample will see.
+        let entry = entry(pid, parent: parent, user: info.pbsi_uid, isForeign: isKnown || known[pid] == nil) { _ in isKnown }
+            make: { (0, command) }
+        return KernelProcess(pid: pid, parent: parent, path: entry.path, name: entry.name, footprint: nil, compressed: nil,
+                             cpuNanoseconds: nil)
+    }
+
+    private func entry(_ pid: Int32, parent: Int32, user: UInt32, isForeign: Bool, matches: (Known) -> Bool,
+                       make: () -> (UInt64, (UInt64, UInt64))) -> Known {
+        if var old = known[pid], matches(old) {
+            old.generation = generation
+            old.parent = parent
+            known[pid] = old
+            return old
+        }
+        let path = KernelProcesses.executablePath(for: pid, buffer: &pathBuffer)
+        let (started, command) = make()
+        let new = Known(started: started, command: command, path: path, name: Self.name(path, pid), isForeign: isForeign,
+                        parent: parent, user: user, generation: generation)
+        known[pid] = new
+        return new
+    }
+
+    private static func get<T: BitwiseCopyable>(_ pid: Int32, _ flavor: Int32, _ value: inout T) -> Bool {
+        let size = Int32(MemoryLayout<T>.stride)
+        return proc_pidinfo(pid, flavor, 0, &value, size) == size
+    }
+
+    private static func name(_ path: String?, _ pid: Int32) -> String {
+        if let path, let slash = path.utf8.lastIndex(of: 47) { return String(path[path.index(after: slash)...]) }
+        var buffer = [CChar](repeating: 0, count: 2 * Int(MAXCOMLEN) + 1)
+        return proc_name(pid, &buffer, UInt32(buffer.count)) > 0 ? string(buffer) : "PID \(pid)"
+    }
+}
+
+public enum KernelProcesses {
+    private static let timebase: Double = {
+        var info = mach_timebase_info()
+        mach_timebase_info(&info)
+        return Double(info.numer) / Double(max(1, info.denom))
+    }()
+
+    /// One complete sample.
+    public static func read() -> [KernelProcess] { KernelProcessReader().read(everything: true) }
 
     public static func executablePath(for pid: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         return executablePath(for: pid, buffer: &buffer)
     }
 
-    private static func executablePath(for pid: Int32, buffer: inout [CChar]) -> String? {
+    fileprivate static func executablePath(for pid: Int32, buffer: inout [CChar]) -> String? {
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else { return nil }
         return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
@@ -73,13 +151,10 @@ public enum KernelProcesses {
         return proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, size) == size ? info : nil
     }
 
-    private static func cpuNanoseconds(_ info: proc_taskinfo) -> UInt64 {
-        // Reported in Mach ticks, which are not nanoseconds on Apple silicon.
-        let ticks = Double(info.pti_total_user) + Double(info.pti_total_system)
-        return UInt64(ticks * Double(timebase.numer) / Double(max(1, timebase.denom)))
-    }
+    /// Mach ticks are not nanoseconds on Apple silicon.
+    fileprivate static func nanoseconds(_ ticks: UInt64) -> UInt64 { UInt64(Double(ticks) * timebase) }
 
-    private static func allPIDs() -> [Int32] {
+    fileprivate static func allPIDs() -> [Int32] {
         var capacity = Int(proc_listallpids(nil, 0)) + 256
         while true {
             var pids = [Int32](repeating: 0, count: capacity)
@@ -95,7 +170,7 @@ public enum KernelProcesses {
         }
     }
 
-    private static func memory(of pid: Int32) -> (footprint: UInt64?, compressed: UInt64?) {
+    fileprivate static func memory(of pid: Int32) -> (footprint: UInt64?, compressed: UInt64?) {
         let task = mach_task_self_
         var port = mach_port_name_t()
         if task_name_for_pid(task, pid, &port) == KERN_SUCCESS {

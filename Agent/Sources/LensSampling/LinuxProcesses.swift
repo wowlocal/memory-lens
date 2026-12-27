@@ -4,11 +4,13 @@ import LensWire
 extension HostSampler {
     /// Every process: the footprint is anonymous and shared memory in RAM plus swap, the closest
     /// match to the macOS footprint. `compressed` carries the swapped part.
-    public func processes() -> [WireProcess] {
+    /// With `everything`, sleeping processes are read again too.
+    public func processes(everything: Bool) -> [WireProcess] {
         let now = Clock.monotonic()
         var result: [WireProcess] = []
         var used: [Int32: UInt64] = [:]
         var known: [Int32: (started: UInt64, name: String, identity: String)] = [:]
+        idle.begin(everything: everything)
         for entry in directory("/proc") {
             guard let pid = Int32(entry), let text = files.read("/proc/\(entry)/stat"),
                   let stat = ProcText.stat(text) else { continue }
@@ -18,13 +20,17 @@ extension HostSampler {
             known[pid] = (stat.started, stat.name, identity!)
             used[pid] = stat.cpu * 1_000_000_000 / ticksPerSecond
 
-            let status = files.read("/proc/\(entry)/status").map { ProcText.status($0) }
-            let resident = status?.anonymous.map { $0 + (status?.shared ?? 0) }
+            // Kernel threads have no memory of their own.
+            let status = pid == 2 || stat.parent == 2 ? ProcText.Status() : idle.reading(for: pid, started: stat.started, cpu: stat.cpu) {
+                files.read("/proc/\(entry)/status").map { ProcText.status($0) } ?? ProcText.Status()
+            }
+            let resident = status.anonymous.map { $0 + (status.shared ?? 0) }
             result.append(WireProcess(
                 pid: pid, parent: stat.parent, identity: identity!,
-                footprint: resident.map { $0 + (status?.swap ?? 0) }, compressed: status?.swap
+                footprint: resident.map { $0 + (status.swap ?? 0) }, compressed: status.swap
             ))
         }
+        idle.end()
         identities = known
         let rates = processCPU.update(used, now: now)
         for index in result.indices { result[index].cpu = rates[result[index].pid] }

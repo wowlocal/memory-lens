@@ -95,14 +95,43 @@ private func bytes(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] 
     let sample = try #require(sampler.system())
     #expect(sample.total > 0)
     #expect(sample.anonymous + sample.compressed + sample.wired + sample.files + sample.free <= sample.total)
-    let processes = sampler.processes()
+    let processes = sampler.processes(everything: true)
     #expect(Set(processes.map(\.pid)).count == processes.count)
     let own = try #require(processes.first { $0.pid == getpid() })
     #expect((own.footprint ?? 0) > 1 << 20)
+    // A later sample skips sleeping processes but lists the same ones.
+    let later = sampler.processes(everything: false)
+    let before = Dictionary(uniqueKeysWithValues: processes.map { ($0.pid, $0) })
+    let both = later.filter { before[$0.pid]?.identity == $0.identity }
+    #expect(both.count * 10 > processes.count * 9)
+    #expect(both.allSatisfy { ($0.footprint == nil) == (before[$0.pid]?.footprint == nil) })
     let details = try #require(sampler.details(of: getpid()))
     #expect(details.path?.isEmpty == false)
     #expect(abs(Int64(details.startedAt ?? 0) / 1000 - Int64(Clock.now())) < 3600)
     #expect(sampler.details(of: 99_999_999) == nil)
     let info = sampler.describe(name: "x", version: "1", port: 1)
     #expect(info.cores > 0 && info.memory > 0 && !info.systemVersion.isEmpty)
+}
+
+@Test func sleepingProcessesAreReadInTurn() {
+    var tracker = IdleTracker<Int>()
+    var reads: [Int32: Int] = [:]
+    func sample(everything: Bool = false, cpu: (Int32) -> UInt64 = { _ in 5 }) {
+        tracker.begin(everything: everything)
+        for pid in Int32(1)...100 {
+            _ = tracker.reading(for: pid, started: 1, cpu: cpu(pid)) {
+                reads[pid, default: 0] += 1
+                return 0
+            }
+        }
+        tracker.end()
+    }
+    sample(everything: true)
+    #expect(reads.values.reduce(0, +) == 100)
+    for _ in 0..<IdleTracker<Int>.rounds { sample() }
+    #expect(reads.values.allSatisfy { $0 == 2 })
+    // One that ran is read at once.
+    let before = reads[7]!
+    sample { $0 == 7 ? 6 : 5 }
+    #expect(reads[7]! == before + 1)
 }

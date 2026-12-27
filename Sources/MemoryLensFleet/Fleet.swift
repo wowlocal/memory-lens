@@ -24,12 +24,18 @@ package final class Fleet {
     /// Machines known to be in the home's list, and those on their way there.
     @ObservationIgnored var sharing: Set<MachineID> = []
     @ObservationIgnored var sending: Set<MachineID> = []
+    @ObservationIgnored var discovery: Task<Void, Never>?
+    /// Addresses that did not answer, and when to try them again.
+    @ObservationIgnored var unanswered: [String: Date] = [:]
+    @ObservationIgnored private var search: Task<Void, Never>?
     @ObservationIgnored private var monitor: NWPathMonitor?
     @ObservationIgnored private var knowsPath = false
     @ObservationIgnored private var canSave = true
 
     /// Seconds between updates of the overview.
     package var overviewInterval = 5 { didSet { if overviewInterval != oldValue { updateDemand() } } }
+    /// Whether to look for agents on the tailnet. Only the Mac can: iOS does not reveal the list.
+    package var discoversMachines = true
     /// Whether the app is on screen. Everything disconnects while it is not.
     package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
     /// Whether all machines are visible, or only the ones opened in detail.
@@ -56,7 +62,7 @@ package final class Fleet {
 
     package var publicKey: [UInt8] { identity.publicKey }
     package func machine(_ id: MachineID) -> RemoteMachine? { machines.first { $0.id == id } }
-    package var totals: FleetTotals { FleetTotals(machines.filter(\.isOnline).compactMap(\.sample)) }
+    package var totals: FleetTotals { FleetTotals(machines.filter(\.isOnline).compactMap { machine in machine.sample.map { ($0, machine.info?.cores ?? 0) } }) }
 
     // MARK: Activity
 
@@ -76,11 +82,21 @@ package final class Fleet {
         }
         monitor.start(queue: .main)
         self.monitor = monitor
+        #if os(macOS)
+        search = Task { [weak self] in
+            while !Task.isCancelled {
+                if self?.showsOverview == true { self?.discover() }
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
+        #endif
     }
 
     private func suspend() {
         monitor?.cancel()
         monitor = nil
+        search?.cancel()
+        discovery?.cancel()
         machines.forEach { $0.stop() }
         save()
     }
@@ -97,6 +113,9 @@ package final class Fleet {
     package func refresh() {
         machines.filter(\.isOnline).forEach { $0.refresh() }
         reconnect()
+        #if os(macOS)
+        discover(retryingAll: true)
+        #endif
     }
 
     private func start(_ machine: RemoteMachine) {
@@ -113,10 +132,12 @@ package final class Fleet {
         for machine in machines {
             var demand = Demand()
             if let showsProcesses = opened[machine.id] {
-                demand.system = .seconds(2)
+                // One interval for both, so that they arrive in one packet.
+                demand.system = .seconds(showsProcesses ? 3 : 2)
                 demand.processes = showsProcesses ? .seconds(3) : nil
             } else if showsOverview {
                 demand.system = .seconds(overviewInterval)
+                demand.isCoarse = true
             }
             machine.demand = demand
         }
@@ -141,6 +162,7 @@ package final class Fleet {
     }
 
     func drop(_ id: MachineID) {
+        archive.ignored = (archive.ignored ?? []).union([id])
         machine(id)?.stop()
         machines.removeAll { $0.id == id }
         opened[id] = nil

@@ -4,8 +4,10 @@ import LensSampling
 
 /// The kernel reader in the terms of the app. The agent uses the same one.
 package enum NativeProcessReader {
-    package static func read() -> [ProcessRecord] {
-        KernelProcesses.read().map {
+    package static func read() -> [ProcessRecord] { read(with: KernelProcessReader(), everything: true) }
+
+    static func read(with reader: KernelProcessReader, everything: Bool) -> [ProcessRecord] {
+        reader.read(everything: everything).map {
             ProcessRecord(pid: $0.pid, parent: $0.parent, path: $0.path, name: $0.name,
                           footprint: $0.footprint, compressed: $0.compressed)
         }
@@ -15,8 +17,8 @@ package enum NativeProcessReader {
 }
 
 /// `top` carries the `system-task-ports.read` entitlement, so it sees root daemons that an
-/// unprivileged app cannot. It costs ~0.5 s of system time per run, so it runs rarely and only
-/// fills in processes the native reader could not measure.
+/// unprivileged app cannot. It costs 0.2–0.9 s of system time per run, so it runs rarely and
+/// only fills in processes the native reader could not measure.
 package enum PrivilegedReader {
     package typealias Values = TopText.Memory
 
@@ -38,6 +40,14 @@ package enum PrivilegedReader {
         return TopText.parse(String(decoding: output, as: UTF8.self))
     }
 
+    /// CPU seconds all finished helper programs have used so far.
+    package static func timeSpent() -> TimeInterval {
+        var usage = rusage()
+        getrusage(RUSAGE_CHILDREN, &usage)
+        func seconds(_ time: timeval) -> TimeInterval { Double(time.tv_sec) + Double(time.tv_usec) / 1_000_000 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
     package static func parse(_ output: String) -> [Int32: Values] { TopText.parse(output) }
     package static func bytes(_ field: Substring) -> UInt64? { TopText.bytes(field) }
 }
@@ -49,6 +59,7 @@ package final class ProcessSampler: @unchecked Sendable {
     private var privileged: [Int32: PrivilegedReader.Values] = [:]
     package private(set) var privilegedError: String?
     private var pathCache: [String: ProcessSnapshot.PathClass] = [:]
+    private let reader = KernelProcessReader()
 
     package func updatePrivileged(_ result: Result<[Int32: PrivilegedReader.Values], any Error>) {
         switch result {
@@ -60,10 +71,11 @@ package final class ProcessSampler: @unchecked Sendable {
         }
     }
 
-    package func sample() throws -> ProcessSnapshot {
+    /// Without `everything`, sleeping processes keep their last reading for up to ten samples.
+    package func sample(everything: Bool = true) throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
         return try ProcessSnapshot.build(
-            Self.merge(NativeProcessReader.read(), privileged: privileged), pathCache: &pathCache
+            Self.merge(NativeProcessReader.read(with: reader, everything: everything), privileged: privileged), pathCache: &pathCache
         )
     }
 

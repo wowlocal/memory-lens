@@ -8,6 +8,7 @@ public final class HostSampler {
 
     private var cpu = CPURates()
     private var processCPU = ProcessCPURates()
+    private let reader = KernelProcessReader()
 
     public init() {}
 
@@ -20,13 +21,14 @@ public final class HostSampler {
             uptimeMilliseconds: now, total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed,
             wired: memory.wired, files: memory.files, free: memory.free, pressure: DarwinCounters.pressure(),
             swapUsed: memory.swapUsed, swapTotal: memory.swapTotal, swapIns: memory.swapIns, swapOuts: memory.swapOuts,
-            cpu: rates?.total, cores: rates?.cores ?? [], load: loadAverage(),
+            cpu: rates?.total, load: loadAverage(),
             diskTotal: disk?.total, diskFree: disk?.free, gpus: DarwinGraphics.read()
         )
     }
 
-    public func processes() -> [WireProcess] {
-        let records = KernelProcesses.read()
+    /// With `everything`, sleeping processes are read again too.
+    public func processes(everything: Bool) -> [WireProcess] {
+        let records = reader.read(everything: everything)
         let used = records.reduce(into: [Int32: UInt64]()) { $0[$1.pid] = $1.cpuNanoseconds }
         let rates = processCPU.update(used, now: Clock.monotonic())
         return records.map { record in

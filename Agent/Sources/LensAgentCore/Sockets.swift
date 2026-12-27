@@ -59,6 +59,26 @@ enum Sockets {
         }
     }
 
+    /// Numeric addresses of the two ends of a connection.
+    static func ends(of descriptor: Int32) -> (peer: String, local: String)? {
+        func text(_ read: (UnsafeMutablePointer<sockaddr>, UnsafeMutablePointer<socklen_t>) -> Int32) -> String? {
+            var storage = sockaddr_storage()
+            var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+            return withUnsafeMutablePointer(to: &storage) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address -> String? in
+                    var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    guard read(address, &length) == 0,
+                          getnameinfo(address, length, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+                    let text = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    // A socket that serves both families shows IPv4 callers this way.
+                    return text.hasPrefix("::ffff:") ? String(text.dropFirst(7)) : text
+                }
+            }
+        }
+        guard let peer = text({ getpeername(descriptor, $0, $1) }), let local = text({ getsockname(descriptor, $0, $1) }) else { return nil }
+        return (peer, local)
+    }
+
     private static let streamType: Int32 = {
         #if canImport(Glibc)
         Int32(SOCK_STREAM.rawValue)

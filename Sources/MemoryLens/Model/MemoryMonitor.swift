@@ -75,6 +75,8 @@ final class MemoryMonitor: MachineMonitor {
     private let sampler = ProcessSampler()
     private var timers: [any DispatchSourceTimer] = []
     private var lastPrivilegedRun: Date = .distantPast
+    /// Running `top` this often keeps it at one percent of a core, whatever the machine.
+    private var privilegedPause = MemoryMonitor.privilegedInterval
 
     var isActive = false {
         didSet {
@@ -94,10 +96,13 @@ final class MemoryMonitor: MachineMonitor {
             makeTimer(queue: .main, interval: Self.systemInterval, leeway: .milliseconds(150)) { [weak self] in
                 MainActor.assumeIsolated { self?.sampleSystem() }
             },
-            makeTimer(queue: samplingQueue, interval: Self.processInterval, leeway: .milliseconds(400)) { [weak self] in
-                self?.sampleProcessesOnQueue()
+            makeTimer(queue: samplingQueue, interval: Self.processInterval, leeway: .milliseconds(400),
+                      delay: Self.processInterval) { [weak self] in
+                self?.sampleProcessesOnQueue(everything: false)
             },
         ]
+        // What was on screen before may be old, so begin with a complete sample.
+        sampleProcesses()
         // Privileged data changes slowly; only re-read it when it is stale.
         let sincePrivileged = Date().timeIntervalSince(lastPrivilegedRun)
         let firstPrivileged = max(0, Self.privilegedInterval - sincePrivileged)
@@ -105,7 +110,7 @@ final class MemoryMonitor: MachineMonitor {
             queue: privilegedQueue, interval: Self.privilegedInterval,
             leeway: .seconds(2), delay: firstPrivileged
         ) { [weak self] in
-            self?.samplePrivilegedOnQueue()
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.samplePrivilegedIfDue() } }
         })
     }
 
@@ -148,8 +153,13 @@ final class MemoryMonitor: MachineMonitor {
         privilegedQueue.async { [weak self] in self?.samplePrivilegedOnQueue() }
     }
 
-    private nonisolated func sampleProcessesOnQueue() {
-        let result = Result { try sampler.sample() }
+    private func samplePrivilegedIfDue() {
+        guard isActive, Date().timeIntervalSince(lastPrivilegedRun) >= privilegedPause - 2 else { return }
+        samplePrivileged()
+    }
+
+    private nonisolated func sampleProcessesOnQueue(everything: Bool = true) {
+        let result = Result { try sampler.sample(everything: everything) }
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.onProcesses?(result, privilegedError) }
@@ -157,9 +167,14 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private nonisolated func samplePrivilegedOnQueue() {
+        let before = PrivilegedReader.timeSpent()
         let result = Result { try PrivilegedReader.read() }
+        let cost = PrivilegedReader.timeSpent() - before
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.lastPrivilegedRun = Date() }
+            MainActor.assumeIsolated {
+                self?.lastPrivilegedRun = Date()
+                self?.privilegedPause = max(Self.privilegedInterval, cost * 100)
+            }
         }
         samplingQueue.async { [weak self] in
             guard let self else { return }

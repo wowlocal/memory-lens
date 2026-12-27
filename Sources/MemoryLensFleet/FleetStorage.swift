@@ -27,6 +27,9 @@ struct FleetArchive: Codable, Equatable {
     var removals: Set<MachineID> = []
     /// Devices to shut out, with the machines that have not confirmed it yet.
     var revocations: [String: Set<MachineID>] = [:]
+    /// Machines somebody removed. Discovery must not bring them back. Optional, because lists
+    /// saved by earlier versions do not have it.
+    var ignored: Set<MachineID>?
 }
 
 package struct FleetStorage: Sendable {

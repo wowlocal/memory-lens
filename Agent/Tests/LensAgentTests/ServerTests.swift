@@ -62,25 +62,40 @@ private final class Client {
         return count > 0 ? Array(buffer[..<count]) : nil
     }
 
-    func handshake(agent: [UInt8], identity: IdentityKey) throws {
+    private var waiting: [AgentMessage] = []
+
+    /// Greets the agent. Its answer waits in `next`.
+    func handshake(agent: [UInt8], identity: IdentityKey, token: [UInt8]? = nil, known: [UInt8] = []) throws {
         var initiator = NoiseInitiator(identity: identity, remote: agent)
-        write(try initiator.start())
+        let hello = ClientMessage.hello(revision: 1, name: "tester", token: token, known: known)
+        let greeting = try initiator.start(payload: hello.encoded())
+        write([UInt8(greeting.count >> 8), UInt8(greeting.count & 255)] + greeting)
         var answer: [UInt8] = []
-        while answer.count < Wire.answerLength {
+        while answer.count < 2 || answer.count < 2 + (Int(answer[0]) << 8 | Int(answer[1])) {
             guard let bytes = read() else { throw AgentError("closed during the handshake") }
             answer += bytes
         }
-        channel = try initiator.finish(answer).channel
+        let opened = try initiator.finish(Array(answer[2...]))
+        channel = opened.channel
+        try accept(opened.payload)
     }
 
-    func send(_ message: ClientMessage) throws { write(try channel!.seal(message.encoded())) }
+    private func accept(_ record: [UInt8]) throws {
+        waiting += try Envelope.open(record, limit: Wire.agentMessageLimit).map { try AgentMessage($0) }
+    }
+
+    func send(_ message: ClientMessage) throws { write(try channel!.seal(Envelope.seal([message.encoded()]))) }
 
     func next() throws -> AgentMessage? {
-        while true {
-            if let message = try channel!.next(limit: Wire.agentMessageLimit) { return try AgentMessage(message) }
-            guard let bytes = read() else { return nil }
-            channel!.receive(bytes)
+        while waiting.isEmpty {
+            if let record = try channel!.next(limit: Wire.agentMessageLimit) {
+                try accept(record)
+            } else {
+                guard let bytes = read() else { return nil }
+                channel!.receive(bytes)
+            }
         }
+        return waiting.removeFirst()
     }
 
     /// Skips messages until one matches.
@@ -93,8 +108,7 @@ private final class Client {
 extension Client {
     static func paired(with agent: RunningAgent, identity: IdentityKey = IdentityKey(), token: [UInt8]? = nil) throws -> Client {
         let client = try Client(port: agent.port)
-        try client.handshake(agent: agent.key, identity: identity)
-        try client.send(.hello(revision: 1, name: "tester", token: try token ?? agent.store.invite().token))
+        try client.handshake(agent: agent.key, identity: identity, token: try token ?? agent.store.invite().token)
         guard case let .welcome(info)? = try client.next() else { throw AgentError("not welcomed") }
         #expect(info.name == "test" && info.port == agent.port)
         return client
@@ -108,11 +122,11 @@ extension Client {
         let client = try Client.paired(with: agent)
         try client.send(.subscribe(Subscription([.system: 500, .processes: 500])))
         var loads: [UInt64?] = []
-        var decoder = ProcessFrameDecoder()
+        var decoder = ProcessFrameDecoder(), system = SystemFrameDecoder()
         var sizes: [Int] = []
         while loads.count < 3 || sizes.count < 3 {
             switch try #require(try client.next()) {
-            case let .system(sample): loads.append(sample.cpu)
+            case let .system(frame): loads.append(try system.apply(frame).cpu)
             case let .processes(frame):
                 try decoder.apply(frame)
                 sizes.append(frame.bytes.count)
@@ -120,8 +134,9 @@ extension Client {
             }
         }
         #expect(loads.last! != nil)
-        #expect(decoder.processes[getpid()]?.footprint != nil)
-        #expect(decoder.processes[getpid()]?.cpu != nil)
+        let own = decoder.processes.first { $0.pid == getpid() }
+        #expect(own?.footprint != nil)
+        #expect(own?.cpu != nil)
         // Later frames carry only what changed.
         #expect(sizes[1] * 2 < sizes[0])
 
@@ -147,17 +162,16 @@ extension Client {
         defer { agent.stop() }
         for (token, reason) in [(nil, AgentMessage.Rejection.notPaired), ([UInt8](repeating: 9, count: 16), .badToken)] {
             let client = try Client(port: agent.port)
-            try client.handshake(agent: agent.key, identity: IdentityKey())
-            try client.send(.hello(revision: 1, name: "x", token: token))
+            try client.handshake(agent: agent.key, identity: IdentityKey(), token: token)
             guard case let .rejected(actual)? = try client.next() else { Issue.record("not rejected"); return }
             #expect(actual == reason)
             #expect(try client.next() == nil)
         }
-        // Skipping hello does not help.
+        // Ignoring the refusal does not help.
         let client = try Client(port: agent.port)
         try client.handshake(agent: agent.key, identity: IdentityKey())
         try client.send(.subscribe(Subscription([.system: 500])))
-        #expect(try client.next() == nil)
+        while let message = try client.next() { if case .system = message { Issue.record("got readings") } }
         #expect(try agent.store.devices().isEmpty)
     }
 
@@ -177,7 +191,6 @@ extension Client {
         while try phone.next() != nil {}  // the agent hangs up
         let again = try Client(port: agent.port)
         try again.handshake(agent: agent.key, identity: phoneKey)
-        try again.send(.hello(revision: 1, name: "x", token: nil))
         guard case .rejected(.notPaired)? = try again.next() else { Issue.record("still let in"); return }
     }
 
@@ -203,4 +216,36 @@ extension Client {
         #expect(try clients.last!.first { if case .system = $0 { true } else { nil } } == true)
         _ = strangers
     }
+
+    @Test func aKnownGreetingIsNotRepeated() throws {
+        let agent = try RunningAgent()
+        defer { agent.stop() }
+        let identity = IdentityKey()
+        _ = try Client.paired(with: agent, identity: identity)
+        let second = try Client(port: agent.port)
+        try second.handshake(agent: agent.key, identity: identity)
+        let first = try [#require(try second.next()), #require(try second.next())]
+        let third = try Client(port: agent.port)
+        try third.handshake(agent: agent.key, identity: identity, known: Envelope.digest(first.map { $0.encoded() }))
+        guard case .unchanged? = try third.next() else { Issue.record("sent again"); return }
+    }
+
+    @Test func onlyTheTailnetIsIntroduced() throws {
+        let agent = try RunningAgent()
+        defer { agent.stop() }
+        // Loopback is not a tailnet, whoever asks.
+        let client = try Client(port: agent.port)
+        client.write(Introduction.request)
+        #expect(client.read() == nil)
+        #expect(try agent.store.devices().isEmpty)
+    }
+}
+
+@Test func tailnetOwnersAreReadStrictly() {
+    func owner(_ text: String) -> Int64? { TailnetOwner.parse(Array(text.utf8))?.user }
+    #expect(owner(#"{"Node":{"User":7,"Name":"a"},"UserProfile":{"ID":7,"LoginName":"x"},"CapMap":null}"#) == 7)
+    #expect(owner(#"{"Node":{"User":7,"Tags":["tag:server"]},"UserProfile":{"ID":7}}"#) == nil)
+    #expect(owner(#"{"Node":{"User":7},"UserProfile":{"ID":8}}"#) == nil)
+    #expect(owner("peer not found") == nil)
+    #expect(owner("") == nil)
 }

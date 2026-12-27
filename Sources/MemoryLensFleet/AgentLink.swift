@@ -21,15 +21,22 @@ final class AgentLink: @unchecked Sendable {
     private let connection: NWConnection
     private let output: AsyncThrowingStream<AgentMessage, any Error>.Continuation
     private var initiator: NoiseInitiator
+    /// Sent inside the handshake, so that the answer already is the agent's greeting.
+    private let hello: [UInt8]
     private var answer: [UInt8] = []
     private var channel: SecureChannel?
     private var ready: CheckedContinuation<Void, any Error>?
     private var isClosed = false
 
-    private init(address: String, port: UInt16, agent: [UInt8], identity: IdentityKey) {
+    private init(address: String, port: UInt16, agent: [UInt8], identity: IdentityKey, hello: ClientMessage) {
         self.address = address
+        self.hello = hello.encoded()
         initiator = NoiseInitiator(identity: identity, remote: agent)
         (messages, output) = AsyncThrowingStream.makeStream()
+        connection = Self.connection(to: address, port: port)
+    }
+
+    private static func connection(to address: String, port: UInt16) -> NWConnection {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 8
@@ -37,8 +44,8 @@ final class AgentLink: @unchecked Sendable {
         tcp.keepaliveIdle = 60
         tcp.keepaliveInterval = 15
         tcp.keepaliveCount = 4
-        connection = NWConnection(host: NWEndpoint.Host(address), port: NWEndpoint.Port(rawValue: port) ?? 1,
-                                  using: NWParameters(tls: nil, tcp: tcp))
+        return NWConnection(host: NWEndpoint.Host(address), port: NWEndpoint.Port(rawValue: port) ?? 1,
+                            using: NWParameters(tls: nil, tcp: tcp))
     }
 
     // MARK: Opening
@@ -46,7 +53,7 @@ final class AgentLink: @unchecked Sendable {
     /// Tries every address of a machine, a moment apart, and keeps the first that completes the
     /// handshake. On another network the same private address may belong to a different computer,
     /// so a mere TCP connection does not count.
-    static func open(_ host: HostRecord, preferring last: String?, identity: IdentityKey) async throws -> AgentLink {
+    static func open(_ host: HostRecord, preferring last: String?, identity: IdentityKey, hello: ClientMessage) async throws -> AgentLink {
         var addresses = host.addresses
         if let last, let index = addresses.firstIndex(of: last) { addresses.insert(addresses.remove(at: index), at: 0) }
         guard !addresses.isEmpty else { throw LinkError.unreachable("") }
@@ -54,7 +61,7 @@ final class AgentLink: @unchecked Sendable {
             for (index, address) in addresses.enumerated() {
                 group.addTask {
                     try await Task.sleep(for: .milliseconds(300 * index))
-                    let link = AgentLink(address: address, port: host.port, agent: host.key, identity: identity)
+                    let link = AgentLink(address: address, port: host.port, agent: host.key, identity: identity, hello: hello)
                     try await link.start()
                     return link
                 }
@@ -98,7 +105,7 @@ final class AgentLink: @unchecked Sendable {
 
     func send(_ message: ClientMessage) {
         queue.async { [self] in
-            guard !isClosed, channel != nil, let bytes = try? channel!.seal(message.encoded()) else { return }
+            guard !isClosed, channel != nil, let bytes = try? channel!.seal(Envelope.seal([message.encoded()])) else { return }
             connection.send(content: bytes, completion: .contentProcessed { _ in })
         }
     }
@@ -109,7 +116,9 @@ final class AgentLink: @unchecked Sendable {
         switch state {
         case .ready:
             do {
-                connection.send(content: try initiator.start(), completion: .contentProcessed { _ in })
+                let greeting = try initiator.start(payload: hello)
+                connection.send(content: [UInt8(greeting.count >> 8), UInt8(greeting.count & 0xFF)] + greeting,
+                                completion: .contentProcessed { _ in })
                 receive()
             } catch {
                 finish(LinkError.wrongAgent)
@@ -140,18 +149,30 @@ final class AgentLink: @unchecked Sendable {
     private func handle(_ bytes: [UInt8]) throws {
         if channel == nil {
             answer += bytes
-            guard answer.count >= Wire.answerLength else { return }
-            guard let opened = try? initiator.finish(Array(answer[..<Wire.answerLength])) else { throw LinkError.wrongAgent }
+            guard answer.count >= 2 else { return }
+            let end = 2 + (Int(answer[0]) << 8 | Int(answer[1]))
+            guard end >= 2 + Wire.answerLength else { throw LinkError.wrongAgent }
+            guard answer.count >= end else { return }
+            guard let opened = try? initiator.finish(Array(answer[2..<end])) else { throw LinkError.wrongAgent }
             channel = opened.channel
-            channel!.receive(answer[Wire.answerLength...])
+            channel!.receive(answer[end...])
             answer = []
+            try deliver(opened.payload)
             ready?.resume()
             ready = nil
         } else {
             channel!.receive(bytes)
         }
+        while let record = try next() { try deliver(record) }
+    }
+
+    private func next() throws -> [UInt8]? {
+        do { return try channel!.next(limit: Wire.agentMessageLimit) } catch { throw LinkError.protocolViolation }
+    }
+
+    private func deliver(_ record: [UInt8]) throws {
         do {
-            while let message = try channel!.next(limit: Wire.agentMessageLimit) { output.yield(try AgentMessage(message)) }
+            for message in try Envelope.open(record, limit: Wire.agentMessageLimit) { output.yield(try AgentMessage(message)) }
         } catch {
             throw LinkError.protocolViolation
         }
@@ -165,5 +186,68 @@ final class AgentLink: @unchecked Sendable {
         ready?.resume(throwing: error)
         ready = nil
         output.finish(throwing: error)
+    }
+
+    // MARK: Introductions
+
+    /// Asks an agent on the same tailnet for a pairing link. Fails, usually by silence, when
+    /// there is no agent or it belongs to another account.
+    static func introduce(to address: String, port: UInt16) async throws -> PairingLink {
+        let connection = connection(to: address, port: port)
+        let queue = DispatchQueue(label: "memory-lens.introduction", qos: .utility)
+        defer { connection.cancel() }
+        return try await withThrowingTaskGroup(of: PairingLink.self) { group in
+            group.addTask {
+                try await Task.sleep(for: .seconds(8))
+                throw LinkError.timedOut
+            }
+            group.addTask {
+                try await withTaskCancellationHandler {
+                    try await connect(connection, on: queue)
+                    connection.send(content: Introduction.request, completion: .contentProcessed { _ in })
+                    var answer: [UInt8] = []
+                    while true {
+                        answer += try await read(connection)
+                        if let link = try Introduction.link(from: answer) { return link }
+                    }
+                } onCancel: { connection.cancel() }
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
+    private static func connect(_ connection: NWConnection, on queue: DispatchQueue) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            // States come one after another on `queue`, and a refusal can be followed by a
+            // cancellation before the handler is replaced. Only the first one counts.
+            nonisolated(unsafe) var isDone = false
+            connection.stateUpdateHandler = { state in
+                let result: Result<Void, any Error>
+                switch state {
+                case .ready: result = .success(())
+                case let .waiting(error), let .failed(error):
+                    result = .failure(LinkError.unreachable(error.localizedDescription))
+                case .cancelled: result = .failure(CancellationError())
+                default: return
+                }
+                guard !isDone else { return }
+                isDone = true
+                continuation.resume(with: result)
+            }
+            connection.start(queue: queue)
+        }
+    }
+
+    private static func read(_ connection: NWConnection) async throws -> [UInt8] {
+        try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: Introduction.answerLimit) { data, _, _, error in
+                if let data, !data.isEmpty {
+                    continuation.resume(returning: [UInt8](data))
+                } else {
+                    continuation.resume(throwing: error.map { LinkError.unreachable($0.localizedDescription) } ?? .closed)
+                }
+            }
+        }
     }
 }

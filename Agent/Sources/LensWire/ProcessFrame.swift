@@ -1,4 +1,4 @@
-/// One process in a stream. Sizes are bytes, whole KiB.
+/// One process in a stream. Sizes are bytes.
 public struct WireProcess: Equatable, Sendable {
     public var pid: Int32
     public var parent: Int32
@@ -13,8 +13,8 @@ public struct WireProcess: Equatable, Sendable {
         self.pid = pid
         self.parent = parent
         self.identity = identity
-        self.footprint = footprint.map { $0 & ~1023 }
-        self.compressed = compressed.map { $0 & ~1023 }
+        self.footprint = footprint
+        self.compressed = compressed
         self.cpu = cpu
     }
 
@@ -33,44 +33,81 @@ public struct ProcessFrame: Equatable, Sendable {
     public init(bytes: [UInt8]) { self.bytes = bytes }
 }
 
+/// Numbers of one process as they travel: 4 KiB pages and tenths of a percent, zero for "none".
+private struct Row: Equatable, Sendable {
+    var pid: Int32
+    var parent: Int32
+    var identity: Int
+    var footprint: UInt64
+    var compressed: UInt64
+    var cpu: UInt64
+
+    static func pages(_ bytes: UInt64?) -> UInt64 { bytes.map { ($0 + 2048) >> 12 + 1 } ?? 0 }
+    static func bytes(_ pages: UInt64) -> UInt64? { pages == 0 ? nil : (pages - 1) << 12 }
+
+    /// Below 0.3 % a process only blinks as the scheduler looks at it.
+    static func load(_ cpu: UInt64?) -> UInt64 { cpu.map { ($0 < 3 ? 0 : $0) + 1 } ?? 0 }
+
+    /// Sizes may drift by 64 KiB, less for small processes. The apps show tenths of a MiB.
+    static func differs(size new: UInt64, from old: UInt64) -> Bool {
+        guard new != old else { return false }
+        return new == 0 || old == 0 || max(new, old) - min(new, old) >= max(1, min(16, old / 64))
+    }
+
+    static func differs(load new: UInt64, from old: UInt64) -> Bool {
+        guard new != old else { return false }
+        return new <= 1 || old <= 1 || max(new, old) - min(new, old) >= max(3, old / 20)
+    }
+}
+
 private enum Field {
-    static let identity: UInt8 = 1
-    static let footprint: UInt8 = 2
-    static let compressed: UInt8 = 4
-    static let cpu: UInt8 = 8
+    static let identity: UInt64 = 1
+    static let footprint: UInt64 = 2
+    static let compressed: UInt64 = 4
+    static let cpu: UInt64 = 8
 }
 
 /// Remembers what one client has seen and encodes the difference.
 ///
-/// Strings are sent once and then referred to by number. New ones are sorted, and each drops the
-/// prefix it shares with the one before, which removes most of a list of paths.
+/// Both ends keep the list in PID order and refer to a process by its place, which takes less
+/// than a PID. Values of one kind stand together, so that they pack well. Strings are sent once
+/// and then referred to by number; new ones are sorted, and each drops the prefix it shares
+/// with the one before.
 public struct ProcessFrameEncoder: Sendable {
     /// Restarting the stream bounds the table when short-lived processes keep adding paths.
     static let maximumStrings = 16_384
 
-    private var sent: [Int32: WireProcess] = [:]
+    private var sent: [Row] = []
     private var strings: [String: Int] = [:]
+    /// The same strings by number.
+    private var texts: [String] = []
+    private var isFirst = true
 
     public init() {}
 
-    public mutating func reset() {
-        sent = [:]
-        strings = [:]
-    }
+    public mutating func reset() { self = Self() }
 
-    /// `processes` must not repeat a PID.
-    public mutating func encode(_ processes: [WireProcess], uptimeMilliseconds: UInt64) -> ProcessFrame {
+    /// Nil when nothing changed enough to be seen. `processes` must not repeat a PID.
+    public mutating func encode(_ processes: [WireProcess]) -> ProcessFrame? {
         if strings.count > Self.maximumStrings { reset() }
-        let isFirst = sent.isEmpty
-        let sorted = processes.sorted { $0.pid < $1.pid }
+        let order = processes.indices.sorted { processes[$0].pid < processes[$1].pid }
 
-        var added = Set<String>()
-        for process in sorted where sent[process.pid]?.identity != process.identity {
-            if strings[process.identity] == nil { added.insert(process.identity) }
+        // A known process nearly always keeps its path, and comparing is cheaper than hashing.
+        var identities = [Int](repeating: -1, count: processes.count)
+        var added = Set<String>(), place = 0
+        for index in order {
+            while place < sent.count, sent[place].pid < processes[index].pid { place += 1 }
+            let text = processes[index].identity
+            if place < sent.count, sent[place].pid == processes[index].pid, texts[sent[place].identity] == text {
+                identities[index] = sent[place].identity
+            } else if let known = strings[text] {
+                identities[index] = known
+            } else {
+                added.insert(text)
+            }
         }
-        var writer = WireWriter(capacity: isFirst ? 32_768 : 1024)
+        var writer = WireWriter(capacity: isFirst ? 48 * 1024 : 1024)
         writer.byte(isFirst ? 1 : 0)
-        writer.varint(uptimeMilliseconds)
         writer.varint(added.count)
         var previous: [UInt8] = []
         for text in added.sorted() {
@@ -78,102 +115,204 @@ public struct ProcessFrameEncoder: Sendable {
             let shared = zip(previous, bytes).prefix { $0 == $1 }.count
             writer.varint(shared)
             writer.data(bytes[shared...])
-            strings[text] = strings.count
+            strings[text] = texts.count
+            texts.append(text)
             previous = bytes
         }
 
-        let present = Set(sorted.lazy.map(\.pid))
-        let removed = sent.keys.filter { !present.contains($0) }.sorted()
-        writer.varint(removed.count)
-        var last: Int64 = 0
-        for pid in removed {
-            writer.varint(UInt64(Int64(pid) - last))
-            last = Int64(pid)
-            sent[pid] = nil
-        }
-
-        var changes: [(WireProcess, UInt8)] = []
-        for process in sorted {
-            let old = sent[process.pid]
-            if old == process { continue }
-            var mask: UInt8 = 0
-            if old?.identity != process.identity || old?.parent != process.parent { mask |= Field.identity }
-            if old?.footprint != process.footprint { mask |= Field.footprint }
-            if old?.compressed != process.compressed { mask |= Field.compressed }
-            if old?.cpu != process.cpu { mask |= Field.cpu }
-            changes.append((process, mask))
-            sent[process.pid] = process
-        }
-        writer.varint(changes.count)
-        last = 0
-        for (process, mask) in changes {
-            writer.varint(UInt64(Int64(process.pid) - last))
-            last = Int64(process.pid)
-            writer.byte(mask)
-            if mask & Field.identity != 0 {
-                writer.varint(UInt64(UInt32(bitPattern: process.parent)))
-                writer.varint(strings[process.identity] ?? 0)
+        // Walk both sorted lists at once.
+        var removed: [Int] = [], fresh: [Row] = [], next: [Row] = []
+        var heads: [(place: Int, mask: UInt64)] = [], changedIdentities = WireWriter(), footprints = WireWriter()
+        var compressed = WireWriter(), loads = WireWriter()
+        next.reserveCapacity(processes.count)
+        var old = 0, kept = 0
+        for index in order {
+            let process = processes[index]
+            while old < sent.count, sent[old].pid < process.pid {
+                removed.append(old)
+                old += 1
             }
-            if mask & Field.footprint != 0 { writer.optional(process.footprint.map { $0 >> 10 }) }
-            if mask & Field.compressed != 0 { writer.optional(process.compressed.map { $0 >> 10 }) }
-            if mask & Field.cpu != 0 { writer.optional(process.cpu) }
+            let identity = identities[index] >= 0 ? identities[index] : strings[process.identity] ?? 0
+            var row = Row(pid: process.pid, parent: process.parent, identity: identity,
+                          footprint: Row.pages(process.footprint), compressed: Row.pages(process.compressed),
+                          cpu: Row.load(process.cpu))
+            guard old < sent.count, sent[old].pid == process.pid else {
+                fresh.append(row)
+                next.append(row)
+                continue
+            }
+            let known = sent[old]
+            var mask: UInt64 = 0
+            if row.identity != known.identity || row.parent != known.parent {
+                mask |= Field.identity
+                changedIdentities.varint(row.identity)
+                changedIdentities.varint(UInt64(UInt32(bitPattern: row.parent)))
+            }
+            if Row.differs(size: row.footprint, from: known.footprint) {
+                mask |= Field.footprint
+                footprints.signed(Int64(row.footprint) - Int64(known.footprint))
+            } else {
+                row.footprint = known.footprint
+            }
+            if Row.differs(size: row.compressed, from: known.compressed) {
+                mask |= Field.compressed
+                compressed.signed(Int64(row.compressed) - Int64(known.compressed))
+            } else {
+                row.compressed = known.compressed
+            }
+            if Row.differs(load: row.cpu, from: known.cpu) {
+                mask |= Field.cpu
+                loads.varint(row.cpu)
+            } else {
+                row.cpu = known.cpu
+            }
+            if mask != 0 { heads.append((kept, mask)) }
+            next.append(row)
+            old += 1
+            kept += 1
         }
+        while old < sent.count {
+            removed.append(old)
+            old += 1
+        }
+        guard isFirst || !removed.isEmpty || !fresh.isEmpty || !heads.isEmpty else { return nil }
+
+        writer.gaps(removed)
+        var last = 0
+        writer.varint(heads.count)
+        for head in heads {
+            writer.varint(UInt64(head.place - last) << 4 | head.mask)
+            last = head.place
+        }
+        for column in [changedIdentities, footprints, compressed, loads] { writer.raw(column.bytes) }
+
+        writer.gaps(fresh.map { Int($0.pid) })
+        fresh.forEach { writer.varint(UInt64(UInt32(bitPattern: $0.parent))) }
+        fresh.forEach { writer.varint($0.identity) }
+        fresh.forEach { writer.varint($0.footprint) }
+        fresh.forEach { writer.varint($0.compressed) }
+        fresh.forEach { writer.varint($0.cpu) }
+        sent = next
+        isFirst = false
         return ProcessFrame(bytes: writer.bytes)
     }
 }
 
-/// Rebuilds the list on the client. A frame either applies completely or throws, and a client
-/// that sees an error reconnects, which starts a new stream.
+private extension WireWriter {
+    /// A rising list as its length and the steps between its items.
+    mutating func gaps(_ values: [Int]) {
+        varint(values.count)
+        var last = 0
+        for value in values {
+            varint(value - last)
+            last = value
+        }
+    }
+}
+
+private extension WireReader {
+    mutating func gaps(below limit: Int) throws -> [Int] {
+        var last = 0
+        return try (0..<count()).map { index in
+            let step = try varint()
+            guard step < UInt64(limit), index == 0 || step > 0 else { throw WireError.malformed }
+            last += Int(step)
+            guard last < limit else { throw WireError.malformed }
+            return last
+        }
+    }
+
+    mutating func size(from old: UInt64 = 0) throws -> UInt64 {
+        let value = try difference(from: old)
+        guard value < 1 << 44 else { throw WireError.malformed }
+        return value
+    }
+}
+
+/// Rebuilds the list on the client. After an error the decoder is useless: the client
+/// reconnects, which starts a new stream.
 public struct ProcessFrameDecoder: Sendable {
     private var strings: [String] = []
-    public private(set) var processes: [Int32: WireProcess] = [:]
-    public private(set) var uptimeMilliseconds: UInt64 = 0
+    private var rows: [Row] = []
 
     public init() {}
 
+    /// In PID order.
+    public var processes: [WireProcess] {
+        rows.map {
+            WireProcess(pid: $0.pid, parent: $0.parent, identity: strings[$0.identity], footprint: Row.bytes($0.footprint),
+                        compressed: Row.bytes($0.compressed), cpu: $0.cpu == 0 ? nil : $0.cpu - 1)
+        }
+    }
+
     public mutating func apply(_ frame: ProcessFrame) throws {
         var reader = WireReader(frame.bytes)
-        var next = self
-        if try reader.byte() & 1 != 0 { next = Self() }
-        next.uptimeMilliseconds = try reader.varint()
-
+        if try reader.byte() & 1 != 0 { self = Self() }
         var previous: [UInt8] = []
         for _ in 0..<(try reader.count(minimumSize: 2)) {
             let shared: Int = try reader.integer()
             guard shared <= previous.count else { throw WireError.malformed }
             previous = previous[..<shared] + (try reader.data(limit: 16_384))
-            guard previous.count <= 16_384 else { throw WireError.tooLarge }
-            next.strings.append(String(decoding: previous, as: UTF8.self).singleLine(limit: 16_384))
+            guard previous.count <= 16_384, strings.count < 1 << 20 else { throw WireError.tooLarge }
+            strings.append(String(decoding: previous, as: UTF8.self).singleLine(limit: 16_384))
         }
 
-        var last: Int64 = 0
-        for _ in 0..<(try reader.count()) {
-            next.processes[try Self.pid(after: &last, from: &reader)] = nil
-        }
-        last = 0
-        for _ in 0..<(try reader.count(minimumSize: 2)) {
-            let pid = try Self.pid(after: &last, from: &reader)
-            let mask = try reader.byte()
-            var process = next.processes[pid]
-                ?? WireProcess(pid: pid, parent: 0, identity: "PID \(pid)", footprint: nil, compressed: nil)
-            if mask & Field.identity != 0 {
-                process.parent = Int32(bitPattern: try reader.integer(UInt32.self))
-                let index: Int = try reader.integer()
-                guard next.strings.indices.contains(index) else { throw WireError.malformed }
-                process.identity = next.strings[index]
+        let removed = try reader.gaps(below: rows.count)
+        if !removed.isEmpty {
+            var next = removed[...], kept: [Row] = []
+            kept.reserveCapacity(rows.count)
+            for (place, row) in rows.enumerated() {
+                if place == next.first { next.removeFirst() } else { kept.append(row) }
             }
-            if mask & Field.footprint != 0 { process.footprint = try reader.optionalKibibytes() }
-            if mask & Field.compressed != 0 { process.compressed = try reader.optionalKibibytes() }
-            if mask & Field.cpu != 0 { process.cpu = try reader.optional() }
-            next.processes[pid] = process
+            rows = kept
         }
-        self = next
-    }
 
-    private static func pid(after last: inout Int64, from reader: inout WireReader) throws -> Int32 {
-        let step: UInt32 = try reader.integer()
-        last += Int64(step)
-        guard let pid = Int32(exactly: last) else { throw WireError.malformed }
-        return pid
+        var heads: [(place: Int, mask: UInt64)] = [], place = 0
+        for _ in 0..<(try reader.count()) {
+            let head = try reader.varint()
+            guard head >> 4 < UInt64(rows.count) else { throw WireError.malformed }
+            place += Int(head >> 4)
+            guard place < rows.count else { throw WireError.malformed }
+            heads.append((place, head & 15))
+        }
+        for head in heads where head.mask & Field.identity != 0 {
+            let identity: Int = try reader.integer()
+            guard strings.indices.contains(identity) else { throw WireError.malformed }
+            rows[head.place].identity = identity
+            rows[head.place].parent = Int32(bitPattern: try reader.integer(UInt32.self))
+        }
+        for head in heads where head.mask & Field.footprint != 0 {
+            rows[head.place].footprint = try reader.size(from: rows[head.place].footprint)
+        }
+        for head in heads where head.mask & Field.compressed != 0 {
+            rows[head.place].compressed = try reader.size(from: rows[head.place].compressed)
+        }
+        for head in heads where head.mask & Field.cpu != 0 { rows[head.place].cpu = try reader.varint() }
+
+        var fresh = try reader.gaps(below: Int(Int32.max)).map {
+            Row(pid: Int32($0), parent: 0, identity: 0, footprint: 0, compressed: 0, cpu: 0)
+        }
+        guard !fresh.isEmpty else { return }
+        for index in fresh.indices { fresh[index].parent = Int32(bitPattern: try reader.integer(UInt32.self)) }
+        for index in fresh.indices {
+            fresh[index].identity = try reader.integer()
+            guard strings.indices.contains(fresh[index].identity) else { throw WireError.malformed }
+        }
+        for keyPath in [\Row.footprint, \Row.compressed] {
+            for index in fresh.indices {
+                let value = try reader.varint()
+                guard value < 1 << 44 else { throw WireError.malformed }
+                fresh[index][keyPath: keyPath] = value
+            }
+        }
+        for index in fresh.indices { fresh[index].cpu = try reader.varint() }
+
+        var merged: [Row] = [], left = rows[...], right = fresh[...]
+        merged.reserveCapacity(rows.count + fresh.count)
+        while let a = left.first, let b = right.first {
+            guard a.pid != b.pid else { throw WireError.malformed }
+            merged.append(a.pid < b.pid ? left.removeFirst() : right.removeFirst())
+        }
+        rows = merged + left + right
     }
 }

@@ -4,18 +4,24 @@
 /// so a newer agent and an older client keep working together. `revision` tells a client which
 /// calls it may make. Changing the meaning of an existing field needs a new `prologue`.
 public enum Wire {
-    public static let prologue = Array("memory-lens/1".utf8)
-    public static let revision: UInt64 = 1
+    public static let prologue = Array("memory-lens/2".utf8)
+    public static let revision: UInt64 = 2
     public static let defaultPort: UInt16 = 7717
-    /// `e` + encrypted static key + the tag of an empty payload.
+    /// Handshake messages without a payload: `e`, an encrypted static key and tags. On the wire a
+    /// two-byte length comes first.
     public static let greetingLength = 96
     public static let answerLength = 48
+    /// A greeting carries only a hello. Strangers get no chance to send more.
+    public static let greetingLimit = 1024
+    public static let answerLimit = 65_535
     /// Nothing a client sends is large; the agent refuses anything bigger.
     public static let clientMessageLimit = 8 * 1024
     public static let agentMessageLimit = 16 * 1024 * 1024
     public static let tokenLength = 16
     /// Shortest update interval an agent serves.
     public static let minimumInterval: UInt32 = 500
+    /// An agent with nothing new to say stays silent, but never longer than this.
+    public static let heartbeat: UInt32 = 20_000
 }
 
 /// A machine running an agent. `key` is its identity; names and addresses may change.
@@ -89,7 +95,7 @@ public struct DeviceRecord: Equatable, Hashable, Sendable {
 /// What an agent can stream. New resources, such as per-volume disk activity or the processes
 /// using a GPU, become new topics: they cost nothing until somebody subscribes.
 public enum Topic: UInt8, CaseIterable, Sendable {
-    /// Memory, swap, CPU, GPU and root volume totals. Fits in one packet.
+    /// Memory, swap, CPU, GPU and root volume totals.
     case system = 1
     case processes = 2
 }
@@ -97,13 +103,21 @@ public enum Topic: UInt8, CaseIterable, Sendable {
 public struct Subscription: Equatable, Sendable {
     /// Milliseconds between updates of each topic.
     public var intervals: [Topic: UInt32]
-    public init(_ intervals: [Topic: UInt32] = [:]) { self.intervals = intervals }
+    /// For an overview: skip changes too small to notice there, and stay silent without others.
+    public var isCoarse: Bool
+
+    public init(_ intervals: [Topic: UInt32] = [:], isCoarse: Bool = false) {
+        self.intervals = intervals
+        self.isCoarse = isCoarse
+    }
+
     public subscript(topic: Topic) -> UInt32? { intervals[topic] }
 }
 
 public enum ClientMessage: Equatable, Sendable {
-    /// Always first. The token is needed once, to pair.
-    case hello(revision: UInt64, name: String, token: [UInt8]?)
+    /// Travels inside the handshake. The token is needed once, to pair. `known` is the digest of
+    /// the greeting this client got last time; an agent with the same one does not repeat it.
+    case hello(revision: UInt64, name: String, token: [UInt8]?, known: [UInt8])
     /// Replaces the previous subscription and samples at once. An empty one stops all streams.
     case subscribe(Subscription)
     case inspect(request: UInt64, pid: Int32)
@@ -118,13 +132,15 @@ public enum ClientMessage: Equatable, Sendable {
     public func encoded() -> [UInt8] {
         var writer = WireWriter()
         switch self {
-        case let .hello(revision, name, token):
+        case let .hello(revision, name, token, known):
             writer.byte(1)
             writer.varint(revision)
             writer.string(name)
             writer.data(token ?? [])
+            writer.data(known)
         case let .subscribe(subscription):
             writer.byte(2)
+            writer.byte(subscription.isCoarse ? 1 : 0)
             writer.varint(subscription.intervals.count)
             for (topic, interval) in subscription.intervals.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                 writer.varint(UInt64(topic.rawValue))
@@ -167,9 +183,10 @@ public enum ClientMessage: Equatable, Sendable {
             let revision = try reader.varint()
             let name = try reader.string(limit: 512).singleLine()
             let token = try reader.data(limit: 64)
-            self = .hello(revision: revision, name: name, token: token.isEmpty ? nil : token)
+            let known = try reader.data(limit: 32)
+            self = .hello(revision: revision, name: name, token: token.isEmpty ? nil : token, known: known)
         case 2:
-            var subscription = Subscription()
+            var subscription = Subscription(isCoarse: try reader.byte() & 1 != 0)
             for _ in 0..<(try reader.count(minimumSize: 2)) {
                 let topic: UInt8 = try reader.integer()
                 let interval: UInt32 = try reader.integer()
@@ -200,12 +217,14 @@ public enum AgentMessage: Sendable {
     case rejected(Rejection)
     /// Sent after the welcome, and again whenever a list changes.
     case roster(Roster)
-    case system(SystemSample)
+    case system(SystemFrame)
     case processes(ProcessFrame)
     /// Nil when the process is gone.
     case details(request: UInt64, ProcessDetails?)
     /// Answers the calls that change a list. An invitation carries its token.
     case result(request: UInt64, succeeded: Bool, payload: [UInt8])
+    /// Instead of the welcome and the roster: they are what the client already has.
+    case unchanged
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -223,9 +242,9 @@ public enum AgentMessage: Sendable {
             roster.hosts.forEach { $0.write(to: &writer) }
             writer.varint(roster.devices.count)
             roster.devices.forEach { $0.write(to: &writer) }
-        case let .system(sample):
+        case let .system(frame):
             writer.byte(4)
-            sample.write(to: &writer)
+            writer.raw(frame.bytes)
         case let .processes(frame):
             writer.byte(5)
             writer.raw(frame.bytes)
@@ -239,6 +258,7 @@ public enum AgentMessage: Sendable {
             writer.varint(request)
             writer.byte(succeeded ? 1 : 0)
             writer.data(payload)
+        case .unchanged: writer.byte(8)
         case let .unknown(type):
             writer.byte(type)
         }
@@ -255,12 +275,13 @@ public enum AgentMessage: Sendable {
             let hosts = try (0..<reader.count(minimumSize: 35)).map { _ in try HostRecord(from: &reader) }
             let devices = try (0..<reader.count(minimumSize: 34)).map { _ in try DeviceRecord(from: &reader) }
             self = .roster(Roster(hosts: hosts, devices: devices))
-        case 4: self = .system(try SystemSample(from: &reader))
+        case 4: self = .system(SystemFrame(bytes: Array(bytes.dropFirst())))
         case 5: self = .processes(ProcessFrame(bytes: Array(bytes.dropFirst())))
         case 6:
             let request = try reader.varint()
             self = .details(request: request, try reader.byte() == 0 ? nil : try ProcessDetails(from: &reader))
         case 7: self = .result(request: try reader.varint(), succeeded: try reader.byte() == 1, payload: try reader.data())
+        case 8: self = .unchanged
         default: self = .unknown(type)
         }
     }
@@ -363,7 +384,7 @@ public struct GPUSample: Equatable, Sendable {
 }
 
 /// System counters at one moment. Memory categories are disjoint and add up to `total`.
-/// Sizes are bytes here and KiB on the wire.
+/// Sizes are bytes here and 4 KiB pages on the wire.
 public struct SystemSample: Equatable, Sendable {
     public var uptimeMilliseconds: UInt64
     public var total: UInt64
@@ -381,8 +402,6 @@ public struct SystemSample: Equatable, Sendable {
     public var swapOuts: UInt64
     /// Tenths of a percent of all cores. Nil until two samples exist.
     public var cpu: UInt64?
-    /// Percent per core.
-    public var cores: [UInt8]
     /// Hundredths.
     public var load: UInt64?
     public var diskTotal: UInt64?
@@ -391,7 +410,7 @@ public struct SystemSample: Equatable, Sendable {
 
     public init(uptimeMilliseconds: UInt64, total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64,
                 files: UInt64, free: UInt64, pressure: UInt8? = nil, swapUsed: UInt64? = nil, swapTotal: UInt64? = nil,
-                swapIns: UInt64 = 0, swapOuts: UInt64 = 0, cpu: UInt64? = nil, cores: [UInt8] = [], load: UInt64? = nil,
+                swapIns: UInt64 = 0, swapOuts: UInt64 = 0, cpu: UInt64? = nil, load: UInt64? = nil,
                 diskTotal: UInt64? = nil, diskFree: UInt64? = nil, gpus: [GPUSample] = []) {
         self.uptimeMilliseconds = uptimeMilliseconds
         self.total = total
@@ -406,74 +425,15 @@ public struct SystemSample: Equatable, Sendable {
         self.swapIns = swapIns
         self.swapOuts = swapOuts
         self.cpu = cpu
-        self.cores = cores
         self.load = load
         self.diskTotal = diskTotal
         self.diskFree = diskFree
         self.gpus = gpus
     }
-
-    func write(to writer: inout WireWriter) {
-        writer.varint(uptimeMilliseconds)
-        for value in [total, anonymous, compressed, wired, files, free] { writer.varint(value >> 10) }
-        writer.optional(pressure.map(UInt64.init))
-        writer.optional(swapUsed.map { $0 >> 10 })
-        writer.optional(swapTotal.map { $0 >> 10 })
-        writer.varint(swapIns)
-        writer.varint(swapOuts)
-        writer.optional(cpu)
-        writer.data(cores)
-        writer.optional(load)
-        writer.optional(diskTotal.map { $0 >> 10 })
-        writer.optional(diskFree.map { $0 >> 10 })
-        writer.varint(gpus.count)
-        for gpu in gpus {
-            writer.string(gpu.name)
-            writer.optional(gpu.utilization)
-            writer.optional(gpu.memoryUsed.map { $0 >> 10 })
-            writer.optional(gpu.memoryTotal.map { $0 >> 10 })
-            writer.optional(gpu.temperature)
-            writer.optional(gpu.watts)
-        }
-    }
-
-    init(from reader: inout WireReader) throws {
-        uptimeMilliseconds = try reader.varint()
-        total = try reader.kibibytes()
-        anonymous = try reader.kibibytes()
-        compressed = try reader.kibibytes()
-        wired = try reader.kibibytes()
-        files = try reader.kibibytes()
-        free = try reader.kibibytes()
-        pressure = try reader.optional().flatMap(UInt8.init(exactly:))
-        swapUsed = try reader.optionalKibibytes()
-        swapTotal = try reader.optionalKibibytes()
-        swapIns = try reader.varint()
-        swapOuts = try reader.varint()
-        cpu = try reader.optional()
-        cores = try reader.data(limit: 4096)
-        load = try reader.optional()
-        diskTotal = try reader.optionalKibibytes()
-        diskFree = try reader.optionalKibibytes()
-        gpus = []
-        for _ in 0..<(try reader.count(minimumSize: 6)) {
-            gpus.append(GPUSample(
-                name: try reader.string(limit: 512).singleLine(), utilization: try reader.optional(),
-                memoryUsed: try reader.optionalKibibytes(), memoryTotal: try reader.optionalKibibytes(),
-                temperature: try reader.optional(), watts: try reader.optional()
-            ))
-        }
-    }
 }
 
 extension WireReader {
     /// Sizes stay below an exbibyte, so that sums over thousands of processes cannot overflow.
-    mutating func kibibytes() throws -> UInt64 {
-        let value = try varint()
-        guard value < 1 << 50 else { throw WireError.malformed }
-        return value << 10
-    }
-
     mutating func optionalKibibytes() throws -> UInt64? {
         guard let value = try optional() else { return nil }
         guard value < 1 << 50 else { throw WireError.malformed }

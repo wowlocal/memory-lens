@@ -9,9 +9,9 @@ extension Fleet {
     /// Uses a pairing link. The first machine paired becomes the home.
     @discardableResult
     package func pair(_ link: PairingLink) async throws -> RemoteMachine {
-        let connection = try await AgentLink.open(link.host, preferring: nil, identity: identity)
+        let hello = ClientMessage.hello(revision: Wire.revision, name: deviceName, token: link.token, known: [])
+        let connection = try await AgentLink.open(link.host, preferring: nil, identity: identity, hello: hello)
         defer { connection.close() }
-        connection.send(.hello(revision: Wire.revision, name: deviceName, token: link.token))
         let timeout = Task {
             try await Task.sleep(for: .seconds(10))
             connection.close(LinkError.timedOut)
@@ -23,6 +23,7 @@ extension Fleet {
                 var host = link.host
                 host.name = info.name
                 archive.removals.remove(Hex.encode(host.key))
+                archive.ignored?.remove(Hex.encode(host.key))
                 if home == nil { home = Hex.encode(host.key) }
                 add(host, address: connection.address, isShared: false)
                 // A home that is already connected can learn about the new machine right away.

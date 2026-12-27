@@ -38,6 +38,7 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
 
 @MainActor private func makeFleet(_ name: String, at directory: URL = temporaryDirectory()) throws -> Fleet {
     let fleet = try Fleet(storage: FleetStorage(directory: directory), deviceName: name)
+    fleet.discoversMachines = false  // tests must not reach out to real machines
     fleet.isActive = true
     return fleet
 }
@@ -143,14 +144,47 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
 }
 
+@Test func introductionsToNobodyFailQuietly() async throws {
+    let agent = try TestAgent("mini")
+    defer { agent.stop() }
+    await withTaskGroup(of: Bool.self) { group in
+        for index in 0..<60 {
+            // Closed ports, an agent that refuses loopback, and tasks cancelled half way.
+            let port = index % 3 == 0 ? agent.host.port : UInt16(1 + index)
+            group.addTask {
+                let attempt = Task { try await AgentLink.introduce(to: "127.0.0.1", port: port) }
+                if index % 4 == 0 { attempt.cancel() }
+                return (try? await attempt.value) == nil
+            }
+        }
+        for await failed in group { #expect(failed) }
+    }
+}
+
+@Test func discoveryLooksOnlyAtOwnComputers() {
+    let status = """
+    {"Self":{"HostName":"mini","OS":"macOS","UserID":7,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"]},
+     "Peer":{
+      "a":{"HostName":"box","OS":"linux","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.2"]},
+      "b":{"HostName":"phone","OS":"iOS","UserID":7,"Online":true,"TailscaleIPs":["100.64.0.3"]},
+      "c":{"HostName":"off","OS":"linux","UserID":7,"Online":false,"TailscaleIPs":["100.64.0.4"]},
+      "d":{"HostName":"friend","OS":"macOS","UserID":8,"Online":true,"TailscaleIPs":["100.64.0.5"]},
+      "e":{"HostName":"server","OS":"linux","UserID":7,"Online":true,"Tags":["tag:x"],"TailscaleIPs":["100.64.0.6"]}}}
+    """
+    #expect(TailnetDirectory.parse(Data(status.utf8)) == [
+        .init(name: "mini", addresses: ["100.64.0.1", "fd7a:115c:a1e0::1"]), .init(name: "box", addresses: ["100.64.0.2"]),
+    ])
+    #expect(TailnetDirectory.parse(Data("{}".utf8)).isEmpty)
+}
+
 @Test func totalsAddUpOnlyWhatMachinesReport() {
     let gib: UInt64 = 1 << 30
     let server = SystemSample(uptimeMilliseconds: 1, total: 64 * gib, anonymous: 20 * gib, compressed: 0, wired: 4 * gib,
-                              files: 30 * gib, free: 10 * gib, cpu: 500, cores: [50, 50], diskTotal: 100 * gib, diskFree: 25 * gib,
+                              files: 30 * gib, free: 10 * gib, cpu: 500, diskTotal: 100 * gib, diskFree: 25 * gib,
                               gpus: [GPUSample(name: "a", utilization: 80, memoryUsed: 6 * gib, memoryTotal: 24 * gib)])
     let mac = SystemSample(uptimeMilliseconds: 1, total: 16 * gib, anonymous: 8 * gib, compressed: 2 * gib, wired: 2 * gib,
                            files: 2 * gib, free: 2 * gib, gpus: [GPUSample(name: "m", utilization: 20, memoryUsed: gib)])
-    let totals = FleetTotals([server, mac])
+    let totals = FleetTotals([(server, 2), (mac, 0)])
     #expect(totals.memory.used == 36 * gib && totals.memory.total == 80 * gib && totals.memory.machines == 2)
     #expect(totals.cpu.used == 1000 && totals.cpu.total == 2000)
     #expect(totals.disk.used == 75 * gib && totals.disk.machines == 1)

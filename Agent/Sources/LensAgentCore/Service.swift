@@ -27,6 +27,7 @@ enum Service {
         for address in options.bind { arguments += ["--bind", address] }
         if let name = options.name { arguments += ["--name", name] }
         if let state = options.state { arguments += ["--state", state] }
+        if !options.trustsTailnet { arguments.append("--no-tailnet") }
         return arguments
     }
 

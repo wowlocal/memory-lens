@@ -69,6 +69,9 @@ public enum Machine {
         return local + overlay
     }
 
+    /// Whether an address belongs to a tailnet.
+    public static func isOverlay(_ address: String) -> Bool { reach(of: address) == .overlay }
+
     enum Reach { case local, overlay, none }
 
     static func reach(of address: String) -> Reach {

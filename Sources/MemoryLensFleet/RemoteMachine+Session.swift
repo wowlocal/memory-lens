@@ -50,7 +50,8 @@ extension RemoteMachine {
 
     private func session(identity: IdentityKey, deviceName: String,
                          onEvent: @escaping @MainActor (RemoteMachine, Event) -> Void) async throws {
-        let link = try await AgentLink.open(host, preferring: address, identity: identity)
+        let hello = ClientMessage.hello(revision: Wire.revision, name: deviceName, token: nil, known: greeting?.digest ?? [])
+        let link = try await AgentLink.open(host, preferring: address, identity: identity, hello: hello)
         guard !Task.isCancelled else {
             link.close()
             throw CancellationError()
@@ -62,7 +63,6 @@ extension RemoteMachine {
             watchdog.cancel()
             if self.link === link { disconnect(LinkError.closed) }
         }
-        link.send(.hello(revision: Wire.revision, name: deviceName, token: nil))
 
         try await withTaskCancellationHandler {
             for try await update in Self.updates(from: link) {
@@ -70,15 +70,21 @@ extension RemoteMachine {
                 switch update {
                 case let .message(.welcome(info)):
                     self.info = info
-                    address = link.address
-                    change(to: .online)
-                    subscribe()
-                    onEvent(self, .welcomed(info))
+                    enter(link, info, onEvent)
+                case .message(.unchanged):
+                    guard let greeting else { throw LinkError.protocolViolation }
+                    enter(link, greeting.info, onEvent)
+                    roster = greeting.roster
+                    onEvent(self, .roster(greeting.roster))
                 case let .message(.rejected(reason)): throw LinkError.rejected(reason)
                 case let .message(.roster(roster)):
                     self.roster = roster
+                    if let info {
+                        let messages = [AgentMessage.welcome(info).encoded(), AgentMessage.roster(roster).encoded()]
+                        greeting = (Envelope.digest(messages), info, roster)
+                    }
                     onEvent(self, .roster(roster))
-                case let .message(.system(sample)): record(sample)
+                case let .system(sample): record(sample)
                 case let .snapshot(snapshot): record(snapshot)
                 case let .message(message):
                     switch message {
@@ -92,22 +98,38 @@ extension RemoteMachine {
         throw LinkError.closed
     }
 
-    enum Update: Sendable { case message(AgentMessage), snapshot(ProcessSnapshot) }
+    private func enter(_ link: AgentLink, _ info: MachineInfo, _ onEvent: @MainActor (RemoteMachine, Event) -> Void) {
+        address = link.address
+        change(to: .online)
+        subscribe()
+        onEvent(self, .welcomed(info))
+    }
+
+    enum Update: Sendable { case message(AgentMessage), system(SystemSample), snapshot(ProcessSnapshot) }
 
     /// Rebuilds process lists away from the main thread.
     private nonisolated static func updates(from link: AgentLink) -> AsyncThrowingStream<Update, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task.detached(priority: .userInitiated) {
-                var decoder = ProcessFrameDecoder()
+                var decoder = ProcessFrameDecoder(), system = SystemFrameDecoder()
                 var paths: [String: ProcessSnapshot.PathClass] = [:]
                 do {
                     for try await message in link.messages {
-                        guard case let .processes(frame) = message else {
-                            continuation.yield(.message(message))
-                            continue
+                        do {
+                            switch message {
+                            case let .system(update):
+                                continuation.yield(.system(try system.apply(update)))
+                                continue
+                            case let .processes(update):
+                                try decoder.apply(update)
+                            default:
+                                continuation.yield(.message(message))
+                                continue
+                            }
+                        } catch {
+                            throw LinkError.protocolViolation
                         }
-                        do { try decoder.apply(frame) } catch { throw LinkError.protocolViolation }
-                        let records = decoder.processes.values.map(ProcessRecord.init)
+                        let records = decoder.processes.map(ProcessRecord.init)
                         if let snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
                             continuation.yield(.snapshot(snapshot))
                         }

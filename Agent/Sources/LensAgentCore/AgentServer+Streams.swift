@@ -25,12 +25,12 @@ extension AgentServer {
             }
         }
         let allowed = Set(roster.devices.map(\.key))
-        for connection in connections where connection.phase == .open {
+        for connection in connections where connection.phase == .open || connection.phase == .unconfirmed {
             if !allowed.contains(connection.client) {
                 connection.phase = .closing
-            } else if connection.rosterSeen != roster {
+            } else if connection.phase == .open, connection.rosterSeen != roster {
                 connection.rosterSeen = roster
-                if (try? connection.send(.roster(roster), now: now)) == nil { drop(connection) }
+                connection.send(.roster(roster), now: now)
             }
         }
     }
@@ -49,36 +49,45 @@ extension AgentServer {
         for connection in connections where isDue(connection) {
             for topic in Topic.allCases {
                 guard let due = connection.due[topic], due <= horizon, let interval = connection.subscription[topic] else { continue }
-                do {
-                    let warm = try send(topic, to: connection, now: now)
-                    let wait = UInt64(max(interval, Wire.minimumInterval))
-                    // The first sample after a pause has no CPU load yet, so follow up soon.
-                    connection.due[topic] = now + (warm ? wait : min(wait, 1_000))
-                } catch {
-                    drop(connection)
-                    break
-                }
+                let wait = UInt64(max(interval, Wire.minimumInterval))
+                // The first sample after a pause has no CPU load yet, so follow up soon.
+                connection.due[topic] = send(topic, to: connection, now: now) ? Self.next(after: now, every: wait) : now + min(wait, 1_000)
             }
         }
     }
 
+    /// Updates fall on multiples of their interval, so that topics and clients with the same
+    /// interval share a wake-up, a sample and a packet.
+    static func next(after now: UInt64, every interval: UInt64) -> UInt64 {
+        let next = (now / interval + 1) * interval
+        return next - now < interval / 2 ? next + interval : next
+    }
+
     /// Returns false when CPU rates still need a second sample.
-    private func send(_ topic: Topic, to connection: Connection, now: UInt64) throws -> Bool {
+    private func send(_ topic: Topic, to connection: Connection, now: UInt64) -> Bool {
         switch topic {
         case .system:
             if systemCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {
                 systemCache = sampler.system().map { (now, $0) }
             }
             guard let sample = systemCache?.sample else { return true }
-            try connection.send(.system(sample), now: now)
+            // In detail every sample is a point of a chart. An overview hears only of changes.
+            let isCoarse = connection.subscription.isCoarse
+            let interval = UInt64(connection.subscription[.system] ?? 0)
+            let isBeat = now + interval > connection.lastSent + UInt64(Wire.heartbeat)
+            if let frame = connection.system.encode(sample, isCoarse: isCoarse, always: !isCoarse || isBeat) {
+                connection.send(.system(frame), now: now)
+            }
             return sample.cpu != nil
         case .processes:
             let hadBaseline = processCache.map { now - $0.time < CPUBaseline.lifetime } ?? false
-            if processCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {
-                processCache = (now, Clock.monotonic(), sampler.processes())
+            let isFresh = processCache.map { now - $0.time <= Self.sampleLifetime && ($0.isComplete || !connection.needsEverything) } ?? false
+            if !isFresh {
+                processCache = (now, connection.needsEverything, sampler.processes(everything: connection.needsEverything))
             }
             guard let cache = processCache else { return true }
-            try connection.send(.processes(connection.encoder.encode(cache.list, uptimeMilliseconds: cache.uptime)), now: now)
+            connection.needsEverything = false
+            if let frame = connection.processes.encode(cache.list) { connection.send(.processes(frame), now: now) }
             return hadBaseline
         }
     }
@@ -88,7 +97,7 @@ extension AgentServer {
     private func startHelpers(now: UInt64) {
         func start(_ helper: Helper?, for topic: Topic, every interval: UInt64) {
             guard let helper, !helper.isRunning, connections.contains(where: { $0.due[topic] != nil }) else { return }
-            if let last = helper.lastStart, now < last + interval { return }
+            if let last = helper.lastStart, now < last + max(interval, helper.fairInterval) { return }
             if let last = helper.lastStart, now > last + Self.helperLifetime { forget(helper) }
             helper.start(now: now)
         }

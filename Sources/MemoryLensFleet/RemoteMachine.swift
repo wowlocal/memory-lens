@@ -10,16 +10,23 @@ package typealias MachineID = String
 struct Demand: Equatable {
     var system: Duration?
     var processes: Duration?
+    /// Only an overview is on screen, so tiny changes need not travel.
+    var isCoarse = false
 
     var subscription: Subscription {
         var intervals: [Topic: UInt32] = [:]
         intervals[.system] = system?.milliseconds
         intervals[.processes] = processes?.milliseconds
-        return Subscription(intervals)
+        return Subscription(intervals, isCoarse: isCoarse)
     }
 
     /// Silence longer than this means the connection is dead.
-    var patience: Duration? { [system, processes].compactMap { $0 }.min().map { $0 * 2.5 + .seconds(5) } }
+    var patience: Duration? {
+        [system, processes].compactMap { $0 }.min().map { interval in
+            // An agent with nothing new to say in an overview is silent up to the heartbeat.
+            (isCoarse ? max(interval, .milliseconds(Int(Wire.heartbeat))) * 1.5 : interval * 2.5) + .seconds(5)
+        }
+    }
 }
 
 private extension Duration {
@@ -60,6 +67,8 @@ package final class RemoteMachine: Identifiable {
     /// The address that worked last. Tried first next time.
     package internal(set) var address: String?
     var roster: Roster?
+    /// What the agent said when greeting last time, so that it need not repeat it.
+    @ObservationIgnored var greeting: (digest: [UInt8], info: MachineInfo, roster: Roster)?
 
     /// Called after each reading, for views that are not SwiftUI.
     @ObservationIgnored package var onSystem: (() -> Void)?

@@ -17,8 +17,11 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", "3.10.0"..<"5.0.0"),
     ],
     targets: [
-        // Protocol, encryption and pairing. Shared by the agent and every client.
+        // zlib is part of macOS, iOS and the static Linux SDK.
+        .systemLibrary(name: "CZlib"),
+        // Protocol, compression, encryption and pairing. Shared by the agent and every client.
         .target(name: "LensWire", dependencies: [
+            "CZlib",
             .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux])),
         ]),
         // Reads counters from the macOS and Linux kernels.

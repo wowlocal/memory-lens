@@ -40,12 +40,16 @@ struct PairView: View {
                     } footer: {
                         Text("Команда установит агент и напечатает ссылку. Если агент уже работает, новую ссылку даст memory-lens-agent pair.")
                     }
-                    Section("Ссылка") {
-                        TextField("memorylens://pair/…", text: $text, axis: .vertical)
+                    Section {
+                        TextField("memorylens://pair/… или mac-mini", text: $text, axis: .vertical)
                             .lineLimit(2...5).autocorrectionDisabled().textInputAutocapitalization(.never)
                         PasteButton(payloadType: String.self) { strings in
                             Task { @MainActor in text = strings.first ?? "" }
                         }
+                    } header: {
+                        Text("Ссылка или адрес")
+                    } footer: {
+                        Text("В Tailscale и Headscale достаточно имени или адреса компьютера, если он в той же учётной записи.")
                     }
                 }
                 if let failure { Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
@@ -56,20 +60,29 @@ struct PairView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Отменить") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     if isWorking { ProgressView() } else {
-                        Button("Подключить", action: connect).disabled(link == nil && PairingLink(text) == nil)
+                        Button("Подключить", action: connect).disabled(link == nil && !isUsable)
                     }
                 }
             }
         }
     }
 
+    /// A link, or the tailnet name or address of a machine of the same account.
+    private var isUsable: Bool {
+        PairingLink(text) != nil || HostRecord.isAddress(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     private func connect() {
-        guard let link = link ?? PairingLink(text) else { return }
+        guard link != nil || isUsable else { return }
         isWorking = true
         failure = nil
         Task {
             do {
-                try await fleet.pair(link)
+                if let link = link ?? PairingLink(text) {
+                    try await fleet.pair(link)
+                } else {
+                    try await fleet.introduce(to: text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
                 dismiss()
             } catch {
                 failure = error.fleetDescription

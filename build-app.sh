@@ -8,6 +8,15 @@ jobs=$((performance_cores - 2))
 if (( jobs < 1 )); then jobs=1; fi
 if (( jobs > 4 )); then jobs=4; fi
 
+# SIGN_IDENTITY="Developer ID Application: …" makes a build that can be notarized.
+sign() {
+    if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
+    else
+        codesign --force --sign - "$1"
+    fi
+}
+
 # The Xcode toolchain is required: the macOS 26 SDK (Liquid Glass) ships with it.
 taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product MemoryLens
 taskpolicy -b nice -n 10 xcrun swift build -c release -j "$jobs" -Xswiftc "-j$jobs" --product memory-lens
@@ -33,12 +42,12 @@ xcrun actool --compile "$bundle/Contents/Resources" \
 # The CLI ships inside the app so it can always find (and drive) the app it belongs to.
 mkdir -p "$bundle/Contents/Helpers"
 install -m 755 "$binary_dir/memory-lens" "$bundle/Contents/Helpers/memory-lens"
-codesign --force --sign - "$bundle/Contents/Helpers/memory-lens"
+sign "$bundle/Contents/Helpers/memory-lens"
 # The agent shares this Mac with paired devices. It runs only after the user installs it.
 install -m 755 "$agent_dir/memory-lens-agent" "$bundle/Contents/Helpers/memory-lens-agent"
 strip -x "$bundle/Contents/Helpers/memory-lens-agent"
-codesign --force --sign - "$bundle/Contents/Helpers/memory-lens-agent"
-codesign --force --sign - "$bundle"
+sign "$bundle/Contents/Helpers/memory-lens-agent"
+sign "$bundle"
 codesign --verify --strict "$bundle"
 
 destination="$project_dir/dist/Memory Lens.app"

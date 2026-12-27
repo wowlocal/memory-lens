@@ -7,7 +7,7 @@ import LensWire
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it blocks in `poll` without a timeout and uses no CPU at all.
 public final class AgentServer {
-    public static let version = "1.0.1"
+    public static let version = "2.0.0"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
@@ -22,19 +22,22 @@ public final class AgentServer {
     let sampler = HostSampler()
     let nvidia: Helper?
     let top: Helper?
+    /// The Tailscale program, unless introductions are turned off.
+    let tailscale: String?
     var connections: [Connection] = []
     var roster: Roster
     var fingerprint: [Int64]
     var systemCache: (time: UInt64, sample: SystemSample)?
-    var processCache: (time: UInt64, uptime: UInt64, list: [WireProcess])?
+    var processCache: (time: UInt64, isComplete: Bool, list: [WireProcess])?
 
     private let listeners: [Int32]
     private var acceptAgainAt: UInt64?
     private var handshakes = TokenBucket(capacity: 40, perSecond: 20)
 
-    public init(store: StateStore, port: UInt16, addresses: [String] = [], name: String? = nil) throws {
+    public init(store: StateStore, port: UInt16, addresses: [String] = [], name: String? = nil, trustsTailnet: Bool = true) throws {
         self.store = store
         self.name = name ?? Machine.hostName()
+        tailscale = trustsTailnet ? TailnetOwner.tool() : nil
         identity = try store.identity()
         fingerprint = store.fingerprint()
         roster = try store.roster()
@@ -64,7 +67,8 @@ public final class AgentServer {
     /// Waits for the next event, or at most `limit` milliseconds, and handles everything due.
     public func step(limit: UInt64? = nil) {
         var now = Clock.monotonic()
-        let helpers = [nvidia, top].compactMap { $0 }.filter(\.isRunning)
+        let checks = connections.flatMap { connection in (connection.ownerCheck?.helpers ?? []).map { ($0, connection) } }.filter { $0.0.isRunning }
+        let helpers = [nvidia, top].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
         let accepting = acceptAgainAt.map { now >= $0 } ?? true
         if accepting { acceptAgainAt = nil }
 
@@ -84,7 +88,13 @@ public final class AgentServer {
 
         if ready > 0 {
             let current = connections
-            for (helper, entry) in zip(helpers, entries) where entry.revents != 0 { finish(helper, now: now) }
+            for (helper, entry) in zip(helpers, entries) where entry.revents != 0 {
+                if let check = checks.first(where: { $0.0 === helper }) {
+                    if let output = helper.collect() { finishIntroduction(check.1, output, now: now) }
+                } else {
+                    finish(helper, now: now)
+                }
+            }
             for (connection, entry) in zip(current, entries.dropFirst(helpers.count)) {
                 if entry.revents & Int16(POLLIN | POLLHUP | POLLERR | POLLNVAL) != 0 { read(connection, now: now) }
             }
