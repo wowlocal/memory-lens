@@ -36,8 +36,11 @@ protocol MachineMonitor: AnyObject {
     func history(isLong: Bool) async -> History
     /// At least the last ten minutes of the record.
     func recentHistory() async -> History
-    /// Lists a folder, or the volumes for an empty path. A new call cancels the previous one.
+    /// Lists a folder, or the volumes for an empty path. A new call takes the place of the
+    /// previous one.
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void)
+    /// Ends the scan under way.
+    func cancelBrowsing()
 }
 
 /// Turns running swap totals into rates for the chart.
@@ -241,6 +244,11 @@ final class MemoryMonitor: MachineMonitor {
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
         worker?.cancel()
         worker = DiskProcess(path: path, refresh: refresh, handler: handler)
+    }
+
+    func cancelBrowsing() {
+        worker?.cancel()
+        worker = nil
     }
 }
 

@@ -56,7 +56,9 @@ struct DiskSection: View {
             Text("Компьютер обойдёт папки с низким приоритетом. По сети передаётся только открытая папка.")
         }
         .task { load() }
-        .onAppear { if !home.isEmpty, stamp != machine.diskStamp { reload() } }
+        .onAppear {
+            if progress != nil { recountAll() } else if !home.isEmpty, stamp != machine.diskStamp { reload() }
+        }
         if !home.isEmpty {
             Section {
                 ForEach(places.filter { $0.kind != .home && $0.kind != .wholeDisk }, id: \.path) { place in
@@ -96,7 +98,7 @@ struct DiskSection: View {
     private func recountAll() {
         progress = "Пересчитываем…"
         machine.browse(counted?.kind == .wholeDisk ? "/" : home, limit: 1, refresh: true) { reply in
-            if case let .scanning(files, allocated) = reply {
+            if case let .scanning(files, allocated, _) = reply {
                 progress = "\(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
             } else {
                 progress = nil
@@ -128,6 +130,9 @@ struct FolderView: View {
     @State private var hasFailed = false
 
     @State private var isRecounting = false
+    /// Counted for the first time: `folder` holds what is known so far.
+    @State private var isGrowing = false
+    @State private var wasStopped = false
     @State private var stamp = 0
     @State private var width: CGFloat = 0
     @State private var kinds: [DiskKind] = []
@@ -140,10 +145,20 @@ struct FolderView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .navigationTitle(path == "/" ? "Весь диск" : String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Пересчитать", systemImage: "arrow.clockwise") { load(refresh: true) }.disabled(isRecounting) }
+        .toolbar {
+            if isRecounting || isGrowing {
+                Button("Остановить", systemImage: "stop.fill") { stop() }
+            } else {
+                Button("Пересчитать", systemImage: "arrow.clockwise") { load(refresh: true) }
+            }
+        }
         .task { if folder == nil { load() } }
         // A folder inside was counted again meanwhile.
-        .onAppear { if folder != nil, stamp != machine.diskStamp { load() } }
+        .onAppear {
+            guard folder != nil else { return }
+            // Another folder was opened meanwhile. The count went on, so listen to it again.
+            if isGrowing || isRecounting { load(refresh: isRecounting) } else if stamp != machine.diskStamp { load() }
+        }
     }
 
     private var narrow: some View {
@@ -153,9 +168,9 @@ struct FolderView: View {
                 Section { rows(folder) }
             } else if hasFailed {
                 ContentUnavailableView {
-                    Label("Не удалось прочитать папку", systemImage: "folder.badge.questionmark")
+                    Label(wasStopped ? "Подсчёт остановлен" : "Не удалось прочитать папку", systemImage: wasStopped ? "stop.circle" : "folder.badge.questionmark")
                 } actions: {
-                    Button("Повторить") { load() }
+                    Button(wasStopped ? "Посчитать" : "Повторить") { load() }
                 }
             } else {
                 HStack { ProgressView(); Text(progress ?? "Читаем…").foregroundStyle(.secondary).monospacedDigit() }
@@ -167,7 +182,7 @@ struct FolderView: View {
         VStack(alignment: .leading, spacing: 14) {
             summary(folder)
             HStack(spacing: 14) {
-                FolderMap(folder: folder, kinds: kinds)
+                FolderMap(folder: folder, kinds: kinds, opensFolders: !isGrowing)
                 List { rows(folder).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 8)) }
                     .listStyle(.plain).scrollContentBackground(.hidden)
                     .frame(width: max(270, width * 0.36))
@@ -180,9 +195,12 @@ struct FolderView: View {
 
     private func summary(_ folder: DiskReply.Folder) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Format.bytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit()
-            Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))")
-                .font(.footnote).foregroundStyle(.secondary)
+            Text(Format.bytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+            HStack {
+                if isGrowing { ProgressView().controlSize(.small) }
+                Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(isGrowing ? "ещё считаем" : "посчитано \(Format.age(since: folder.scannedAt))")")
+                    .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            }
             // The old sizes stay until the new ones are there.
             if isRecounting {
                 HStack { ProgressView().controlSize(.small); Text(progress ?? "Пересчитываем…").font(.footnote).foregroundStyle(.secondary).monospacedDigit() }
@@ -199,9 +217,9 @@ struct FolderView: View {
     }
 
     @ViewBuilder private func rows(_ folder: DiskReply.Folder) -> some View {
-        ForEach(Array(folder.items.enumerated()), id: \.offset) { index, item in
+        ForEach(Array(folder.items.enumerated()), id: \.element.name) { index, item in
             let kind = kinds.indices.contains(index) ? kinds[index] : .other
-            if item.isFolder {
+            if item.isFolder, !isGrowing {
                 NavigationLink(value: DiskPath(path: (folder.path == "/" ? "" : folder.path) + "/" + item.name)) { row(item, kind, folder) }
             } else {
                 row(item, kind, folder)
@@ -210,20 +228,40 @@ struct FolderView: View {
         if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.bytes(folder.omittedBytes)).foregroundStyle(.secondary) }
     }
 
+    private func stop() {
+        machine.cancelBrowsing()
+        if isGrowing { (folder, hasFailed, wasStopped) = (nil, true, true) }
+        (isGrowing, isRecounting) = (false, false)
+    }
+
     private func load(refresh: Bool = false) {
-        hasFailed = false
+        (hasFailed, wasStopped) = (false, false)
         isRecounting = refresh && folder != nil
         progress = nil
         if !refresh { stamp = machine.diskStamp }
         machine.browse(path, limit: 200, refresh: refresh) { reply in
             switch reply {
-            case let .scanning(files, allocated): progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
+            case let .scanning(files, allocated, soFar):
+                if isGrowing || (folder == nil && !soFar.isEmpty) {
+                    isGrowing = true
+                    let next = DiskReply.Folder(counting: path, files: files, allocated: allocated, soFar: soFar.isEmpty ? folder?.items ?? [] : soFar)
+                    withAnimation(.smooth(duration: 0.45)) {
+                        kinds = DiskKind.all(in: next)
+                        folder = next
+                    }
+                }
+                progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
             case let .folder(folder):
-                kinds = DiskKind.all(in: folder)
-                self.folder = folder
+                withAnimation(isGrowing ? .smooth(duration: 0.45) : nil) {
+                    kinds = DiskKind.all(in: folder)
+                    self.folder = folder
+                    isGrowing = false
+                }
                 if refresh { machine.diskStamp += 1 }
                 (isRecounting, stamp) = (false, machine.diskStamp)
-            default: (hasFailed, isRecounting) = (true, false)
+            default:
+                if isGrowing { folder = nil }
+                (hasFailed, isRecounting, isGrowing) = (true, false, false)
             }
         }
     }
@@ -271,14 +309,16 @@ struct FolderView: View {
 private struct FolderMap: View {
     let folder: DiskReply.Folder
     let kinds: [DiskKind]
+    /// False while the folder is being counted: opening one would count it twice.
+    let opensFolders: Bool
 
     var body: some View {
         GeometryReader { area in
             let tiles = TreemapTile.tiles(of: folder, kinds: kinds, in: CGRect(origin: .zero, size: area.size))
             ZStack(alignment: .topLeading) {
-                ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in
+                ForEach(tiles, id: \.identity) { tile in
                     Group {
-                        if tile.isFolder {
+                        if tile.isFolder, opensFolders {
                             NavigationLink(value: DiskPath(path: tile.path)) { TileView(tile: tile) }.buttonStyle(.plain).hoverEffect(.highlight)
                         } else {
                             TileView(tile: tile)

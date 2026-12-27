@@ -39,8 +39,6 @@ final class Connection {
     var lastSent: UInt64 = 0
     var rosterSeen: Roster?
     var ownerCheck: OwnerCheck?
-    /// The disk request being worked on. A new one takes its place.
-    var disk: (request: UInt64, worker: Helper, buffer: [UInt8])?
 
     private var greeting: [UInt8] = []
     /// Messages of this moment. They leave in one record.

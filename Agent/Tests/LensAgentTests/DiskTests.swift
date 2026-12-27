@@ -105,7 +105,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     let folder = DiskReply.Folder(path: "/a", scannedAt: 5, allocated: 1 << 40, files: 9, unreadable: 1, isPartial: true,
                                   items: [.init(name: "б", isFolder: true, allocated: 8192, files: 3, inside: [.init(name: "in", isFolder: false, allocated: 4096, files: 0)]), .init(name: "f", isFolder: false, allocated: 4096, files: 0)],
                                   omitted: 2, omittedBytes: 77)
-    let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .folder(folder),
+    let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .scanning(files: 3, allocated: 8192, soFar: folder.items), .folder(folder),
                                 .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x", places: [
                                     .init(kind: .gradle, path: "/Users/x/.gradle", allocated: 8192), .init(kind: .npm, path: "/Users/x/.npm", allocated: 0),
                                     .init(kind: .homebrew, path: "/opt/homebrew", allocated: nil)]), .failed]
@@ -122,6 +122,40 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     }
     #expect(received == replies && buffer.isEmpty)
     #expect(DiskVolumes.list().contains { $0.path == "/" && $0.total > $0.free })
+}
+
+/// macOS holds a call until somebody allows it, and a lost network disk for ever.
+@Test func aFolderThatNeverAnswersIsPassedOver() throws {
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try write(2, root.appending(path: "good/file"))
+    try write(3, root.appending(path: "stuck/file"))
+    let scanner = try #require(DiskScanner(root.path)), gate = DispatchSemaphore(value: 0)
+    scanner.patience = 1
+    scanner.willRead = { if String(cString: $0).hasSuffix("/stuck") { gate.wait() } }
+    let tree = try #require(scanner.run(threads: 2))
+    #expect(tree.unreadable == 1 && tree.allocated >= 2 << 20 && tree.allocated < 3 << 20)
+    gate.signal()
+}
+
+@Test func sizesGrowDuringAScan() throws {
+    let root = try makeFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try write(2, root.appending(path: "a/b/c/d/file"))
+    try write(1, root.appending(path: "a/file"))
+    let scanner = try #require(DiskScanner(root.path)), gate = DispatchSemaphore(value: 0), reached = DispatchSemaphore(value: 0)
+    try FileManager.default.createDirectory(at: root.appending(path: "a/b/c/d/last"), withIntermediateDirectories: true)
+    scanner.willRead = { if String(cString: $0).hasSuffix("/last") { reached.signal(); gate.wait() } }
+    let ended = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var tree: DiskTree?
+    Thread.detachNewThread { tree = scanner.run(threads: 1); ended.signal() }
+    reached.wait()
+    let soFar = scanner.soFar()
+    gate.signal()
+    ended.wait()
+    #expect(soFar.map(\.name) == ["a"] && soFar[0].files == 2 && soFar[0].allocated >= 3 << 20)
+    #expect(soFar[0].inside.map(\.name) == ["b"] && soFar[0].inside[0].allocated < soFar[0].allocated)
+    #expect(tree?.allocated ?? 0 >= soFar[0].allocated && scanner.soFar().isEmpty)
 }
 
 @Test func placesAreReadFromOldAndNewerAgents() throws {

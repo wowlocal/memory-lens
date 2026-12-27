@@ -49,12 +49,13 @@ final class TreemapView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ folder: DiskReply.Folder?, kinds: [DiskKind]) {
-        let previous = self.folder
-        let old = animates ? picture() : nil, oldTiles = tiles
+        let previous = self.folder, isSame = previous?.path == folder?.path
+        let old = animates && !isSame ? picture() : nil, oldTiles = shownTiles
         self.folder = folder
         self.kinds = kinds
         hovered = nil
         arrange()
+        if isSame, animates, !oldTiles.isEmpty, !tiles.isEmpty { return move(from: oldTiles) }
         guard let old, let previous, let folder, previous.path != folder.path else { return }
         if let tile = oldTiles.last(where: { $0.path == folder.path }) {
             zoom(from: old, in: tile.frame, goesIn: true)
@@ -69,10 +70,15 @@ final class TreemapView: NSView {
     }
 
     private var lastSize = NSSize.zero
+    /// Tiles on their way to new places while a folder is being counted.
+    private var movement: (from: [CGRect], start: CFTimeInterval)?
+    private var clock: CADisplayLink?
+    private static let duration = 0.45
 
     // MARK: Layout
 
     private func arrange() {
+        stopMoving()
         lastSize = bounds.size
         tiles = []
         needsDisplay = true
@@ -83,7 +89,7 @@ final class TreemapView: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        for (index, tile) in tiles.enumerated() where tile.frame.intersects(dirtyRect) {
+        for (index, tile) in shownTiles.enumerated() where tile.frame.intersects(dirtyRect) {
             let frame = tile.frame.insetBy(dx: 1, dy: 1)
             guard frame.width > 1, frame.height > 1 else { continue }
             let radius: CGFloat = tile.level == 0 ? 7 : 5
@@ -126,6 +132,44 @@ final class TreemapView: NSView {
     }
 
     // MARK: Animation
+
+    /// The tiles where they are on screen now, which during a movement is not where they belong.
+    private var shownTiles: [TreemapTile] {
+        guard let movement else { return tiles }
+        let time = min(1, max(0, (CACurrentMediaTime() - movement.start) / Self.duration)), part = 1 - pow(1 - time, 3)
+        return zip(tiles, movement.from).map { tile, old in
+            func between(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * part }
+            var tile = tile
+            tile.frame = CGRect(x: between(old.minX, tile.frame.minX), y: between(old.minY, tile.frame.minY),
+                                width: between(old.width, tile.frame.width), height: between(old.height, tile.frame.height))
+            return tile
+        }
+    }
+
+    /// Sizes grow while a folder is counted: tiles slide and stretch to their new places, and
+    /// new ones open from their middle.
+    private func move(from old: [TreemapTile]) {
+        let places = Dictionary(old.map { ($0.identity, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        let from = tiles.map { places[$0.identity] ?? CGRect(x: $0.frame.midX, y: $0.frame.midY, width: 0, height: 0) }
+        guard from != tiles.map(\.frame) else { return }
+        movement = (from, CACurrentMediaTime())
+        let clock = displayLink(target: self, selector: #selector(moveOn))
+        // Half of the usual rate looks the same here and costs half.
+        clock.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        clock.add(to: .main, forMode: .common)
+        self.clock = clock
+    }
+
+    @objc private func moveOn() {
+        if let movement, CACurrentMediaTime() - movement.start >= Self.duration { stopMoving() }
+        needsDisplay = true
+    }
+
+    private func stopMoving() {
+        clock?.invalidate()
+        clock = nil
+        movement = nil
+    }
 
     private var animates: Bool { window != nil && folder != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && bounds.width > 1 }
 

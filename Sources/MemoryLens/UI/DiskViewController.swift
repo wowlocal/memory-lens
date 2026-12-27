@@ -37,6 +37,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var pending: String? { didSet { if pending == nil { isRecounting = false } } }
     /// The folder on screen is an old count, and a new one is under way.
     private var isRecounting = false
+    /// The folder on screen is being counted for the first time and still grows.
+    private var isGrowing = false
+    private let stopButton = NSButton()
 
     init(monitor: any MachineMonitor) {
         self.monitor = monitor
@@ -64,8 +67,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         refreshButton.toolTip = "Просканировать заново (⌘R)"
         refreshButton.target = self
         refreshButton.action = #selector(rescan)
+        stopButton.title = "Остановить"
+        stopButton.bezelStyle = .glass
+        stopButton.keyEquivalent = "\u{1b}"
+        stopButton.target = self
+        stopButton.action = #selector(cancelScan)
+        stopButton.isHidden = true
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [placesButton, trail, NSView(), summary, refreshButton])
+        let bar = NSStackView(views: [placesButton, trail, NSView(), summary, stopButton, refreshButton])
         bar.spacing = 10
 
         for (id, title, width) in [("name", "Имя", 200.0), ("size", "Размер", 92), ("share", "Доля", 68), ("files", "Файлов", 84)] {
@@ -225,9 +234,10 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     #endif
 
     @objc private func start() { load(root) }
-    @objc private func choosePlace() { offer() }
+    @objc private func choosePlace() { isGrowing ? cancelScan() : offer() }
 
     @objc func rescan() {
+        guard !isGrowing else { return }
         guard let folder else {
             if progress.isHidden { recountAll() }
             return
@@ -251,13 +261,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         report(path, files: 0, allocated: 0)
         pending = path
         monitor.browse(path, refresh: true) { [weak self] reply in
-            guard let self, pending == path, folder?.path == shown else { return }
+            guard let self, pending == path, isGrowing || folder?.path == shown else { return }
             switch reply {
-            case let .scanning(files, allocated): report(path, files: files, allocated: allocated)
+            case let .scanning(files, allocated, soFar): report(path, files: files, allocated: allocated, soFar: soFar)
             case .folder:
                 pending = nil
                 // Sizes above and below may have changed as well.
                 seen = [:]
+                stopGrowing()
                 guard let shown else {
                     volumes = []
                     return activate()
@@ -265,6 +276,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
                 load(shown)
             default:
                 pending = nil
+                stopGrowing()
                 guard folder != nil else { return fail() }
                 show()
                 summary.stringValue += " · не удалось пересчитать"
@@ -289,9 +301,10 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func retryVolumes() { activate() }
 
-    private func cancelScan() {
+    @objc private func cancelScan() {
         pending = nil
-        monitor.browse("", refresh: false) { _ in }  // a new request ends the scan
+        monitor.cancelBrowsing()
+        stopGrowing()
         folder == nil ? offer() : show()
     }
 
@@ -300,6 +313,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             folder = known
             return show()
         }
+        guard !isGrowing else { return }  // it would be counted a second time
         isRecounting = false
         pending = path
         // A folder of a finished scan comes at once. Do not flash a spinner for it.
@@ -310,21 +324,24 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         monitor.browse(path, refresh: refresh) { [weak self] reply in
             guard let self, pending == path else { return }
             switch reply {
-            case let .scanning(files, allocated):
-                report(path, files: files, allocated: allocated)
+            case let .scanning(files, allocated, soFar):
+                report(path, files: files, allocated: allocated, soFar: soFar)
             case let .folder(folder):
                 pending = nil
                 seen[path] = folder
+                stopGrowing()
                 self.folder = folder
                 show()
             default:
                 pending = nil
+                stopGrowing()
                 fail()
             }
         }
     }
 
-    private func report(_ path: String, files: UInt64, allocated: UInt64) {
+    private func report(_ path: String, files: UInt64, allocated: UInt64, soFar: [DiskReply.Item] = []) {
+        if isGrowing || (!progress.isHidden && !soFar.isEmpty) { return grow(path, files: files, allocated: allocated, soFar: soFar) }
         let name = path == root ? rootName : String(path.split(separator: "/").last ?? "/")
         if folder != nil, places.isHidden, progress.isHidden, overlay.isHidden, pending == nil || isRecounting {
             isRecounting = true
@@ -333,6 +350,33 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         progress.show(name, files: files, allocated: allocated, expected: path == root ? expected : nil)
         display(progress)
+    }
+
+    /// The map and the list fill up while the folder is being counted.
+    private func grow(_ path: String, files: UInt64, allocated: UInt64, soFar: [DiskReply.Item]) {
+        let items = soFar.isEmpty ? folder?.items ?? [] : soFar
+        folder = DiskReply.Folder(counting: path, files: files, allocated: allocated, soFar: items)
+        if !isGrowing {
+            isGrowing = true
+            show()
+        } else if !soFar.isEmpty {
+            kinds = folder.map(DiskKind.all) ?? []
+            map.show(folder, kinds: kinds)
+            showLegend()
+            table.reloadData()
+        }
+        let used = path == root ? expected.map { "\(Format.bytes(allocated)) из \(Format.bytes(max($0, allocated)))" } : nil
+        summary.show("Считаем: \(used ?? Format.bytes(allocated)) · \(Format.plural(Int(files), "файл", "файла", "файлов"))")
+        stopButton.isHidden = false
+        refreshButton.isHidden = true
+    }
+
+    private func stopGrowing() {
+        guard isGrowing else { return }
+        isGrowing = false
+        folder = nil
+        stopButton.isHidden = true
+        refreshButton.isHidden = false
     }
 
     // MARK: Showing
@@ -411,6 +455,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     /// ⌘↑, as in Finder.
     @objc func goUp(_ sender: Any?) {
         guard let folder else { return }
+        guard !isGrowing else { return cancelScan() }
         guard folder.path != root, let slash = folder.path.lastIndex(of: "/") else { return offer() }
         load(slash == folder.path.startIndex ? "/" : String(folder.path[..<slash]))
     }
@@ -438,6 +483,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let folder, folder.items.indices.contains(table.clickedRow) else { return }
+        guard !isGrowing else { return }
         let item = folder.items[table.clickedRow]
         func add(_ title: String, _ action: Selector) {
             let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")

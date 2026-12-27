@@ -108,7 +108,9 @@ public enum DiskReply: Equatable, Sendable {
         }
     }
 
-    case scanning(files: UInt64, allocated: UInt64)
+    /// With the folders of the first level as far as they are counted, the largest first. Agents
+    /// before 2.3 send none.
+    case scanning(files: UInt64, allocated: UInt64, soFar: [Item] = [])
     case folder(Folder)
     /// The home folder of the agent's user is where a look usually starts.
     case volumes([Volume], home: String, places: [Place])
@@ -116,10 +118,13 @@ public enum DiskReply: Equatable, Sendable {
 
     public func write(to writer: inout WireWriter) {
         switch self {
-        case let .scanning(files, allocated):
+        case let .scanning(files, allocated, soFar):
             writer.byte(0)
             writer.varint(files)
             writer.varint(allocated)
+            guard !soFar.isEmpty else { return }
+            writer.varint(soFar.count)
+            soFar.forEach { $0.write(to: &writer) }
         case let .folder(folder):
             writer.byte(1)
             writer.string(folder.path)
@@ -158,7 +163,11 @@ public enum DiskReply: Equatable, Sendable {
             return value << 12
         }
         switch try reader.byte() {
-        case 0: self = .scanning(files: try reader.varint(), allocated: try reader.varint())
+        case 0:
+            let files = try reader.varint(), allocated = try reader.varint()
+            var soFar: [Item] = []
+            if reader.remaining > 0 { for _ in 0..<(try reader.count(minimumSize: 3)) { soFar.append(try Item(from: &reader)) } }
+            self = .scanning(files: files, allocated: allocated, soFar: soFar)
         case 1:
             let path = try reader.string(limit: 16_384)
             let values = try (0..<6).map { _ in try reader.varint() }
