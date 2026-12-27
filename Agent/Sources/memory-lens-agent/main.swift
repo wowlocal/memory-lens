@@ -1,0 +1,3 @@
+import LensAgentCore
+
+AgentCommand.main()

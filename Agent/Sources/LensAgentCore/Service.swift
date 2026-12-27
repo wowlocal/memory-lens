@@ -1,0 +1,53 @@
+import LensSampling
+import LensWire
+
+/// Registers the agent with launchd or systemd.
+enum Service {
+    static func install(_ options: AgentCommand.Options) throws {
+        // Check the options now: a mistake found by the service would only show up in its log.
+        for address in options.bind { try Sockets.listen(on: [address], port: 0).forEach { close($0) } }
+        #if canImport(Darwin)
+        let store = try installLaunchd(options)
+        #else
+        let store = try installSystemd(options)
+        #endif
+        let port = options.port ?? Wire.defaultPort
+        for _ in 0..<50 where !Sockets.isListening(port: port) && options.bind.isEmpty { usleep(100_000) }
+        if options.bind.isEmpty, !Sockets.isListening(port: port) {
+            throw AgentError("The agent is installed but does not answer on port \(port). \(logHint)")
+        }
+        print("Memory Lens agent is installed and running.\n")
+        try AgentCommand.printLink(store: store, options)
+    }
+
+    /// Options the service has to be started with.
+    static func arguments(_ options: AgentCommand.Options) -> [String] {
+        var arguments = ["run", "--port", String(options.port ?? Wire.defaultPort)]
+        for address in options.bind { arguments += ["--bind", address] }
+        if let name = options.name { arguments += ["--name", name] }
+        if let state = options.state { arguments += ["--state", state] }
+        return arguments
+    }
+
+    /// Copies this program to `path`. A new file replaces the old one, so a running agent keeps
+    /// its own copy and macOS never sees a changed file under a cached signature.
+    static func copyProgram(to path: String, owner: (uid_t, gid_t)?) throws {
+        guard let source = try programPath(), let bytes = try Files.read(source, limit: 1 << 29) else {
+            throw AgentError("Cannot find this program's own file")
+        }
+        guard source != path else { return }
+        try Files.makeDirectory(String(path[..<path.lastIndex(of: "/")!]), mode: 0o755)
+        try Files.replace(path, with: bytes, mode: 0o755, owner: owner)
+    }
+
+    private static func programPath() throws -> String? {
+        #if canImport(Darwin)
+        return KernelProcesses.executablePath(for: getpid())
+        #else
+        return realpath("/proc/self/exe", nil).map { pointer in
+            defer { free(pointer) }
+            return String(cString: pointer)
+        }
+        #endif
+    }
+}

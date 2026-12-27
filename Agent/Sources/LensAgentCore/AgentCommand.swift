@@ -1,0 +1,90 @@
+import LensSampling
+import LensWire
+
+/// The command line of `memory-lens-agent`.
+public enum AgentCommand {
+    static let usage = """
+    memory-lens-agent \(AgentServer.version): lets your devices see this machine's memory in Memory Lens.
+    It is read-only: no command from a device can change or stop anything on this machine.
+
+    Usage: memory-lens-agent COMMAND [options]
+
+      install     Start the agent at boot and print a pairing link. With sudo it starts
+                  before anyone logs in.
+      uninstall   Stop the agent and remove it. Keys and paired devices are kept.
+      pair        Print a new pairing link. It works once, for 10 minutes.
+      clients     List paired devices
+      revoke KEY  Remove a paired device, by the start of its key or by its name
+      status      Print one reading and check whether the agent is running
+      run         Run in the foreground
+
+    Options:
+      --port N          Port to listen on (default \(Wire.defaultPort))
+      --bind ADDRESS    Listen on this address only; repeat for several (default: all)
+      --name NAME       Name shown on your devices (default: the host name)
+      --address HOST    Extra address to put into the pairing link; repeatable
+      --state DIR       Folder for keys and lists
+    """
+
+    struct Options {
+        var command = ""
+        var arguments: [String] = []
+        var port: UInt16?
+        var bind: [String] = []
+        var name: String?
+        var addresses: [String] = []
+        var state: String?
+
+        init(_ arguments: [String]) throws {
+            var rest = arguments[...]
+            func value(_ option: String) throws -> String {
+                guard let value = rest.popFirst() else { throw AgentError("\(option) needs a value") }
+                return value
+            }
+            while let argument = rest.popFirst() {
+                switch argument {
+                case "--port":
+                    guard let number = UInt16(try value(argument)), number > 0 else {
+                        throw AgentError("--port needs a number from 1 to 65535")
+                    }
+                    port = number
+                case "--bind": bind.append(try value(argument))
+                case "--name": name = try value(argument).singleLine()
+                case "--address":
+                    let address = try value(argument)
+                    guard HostRecord.isAddress(address) else { throw AgentError("\(address) is not a host name or an IP address") }
+                    addresses.append(address)
+                case "--state": state = try value(argument)
+                case "--help", "-h": command = "help"
+                case "--version": command = "version"
+                default:
+                    guard !argument.hasPrefix("-") else { throw AgentError("Unknown option \(argument)") }
+                    if command.isEmpty { command = argument } else { self.arguments.append(argument) }
+                }
+            }
+        }
+    }
+
+    public static func main() -> Never {
+        do {
+            let options = try Options(Array(CommandLine.arguments.dropFirst()))
+            switch options.command {
+            case "run": try run(options)
+            case "pair": try pair(options)
+            case "clients": try clients(options)
+            case "revoke": try revoke(options)
+            case "status": try status(options)
+            case "install": try Service.install(options)
+            case "uninstall": try Service.uninstall(options)
+            case "version": print(AgentServer.version)
+            case "help": print(usage)
+            case "": throw AgentError("No command given. Try memory-lens-agent help")
+            default: throw AgentError("Unknown command \(options.command). Try memory-lens-agent help")
+            }
+            exit(0)
+        } catch {
+            log("\(error)")
+            exit(1)
+        }
+    }
+}

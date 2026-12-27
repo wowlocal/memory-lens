@@ -1,0 +1,81 @@
+import LensSampling
+import LensWire
+
+extension AgentCommand {
+    static func store(_ options: Options) throws -> StateStore {
+        try StateStore(directory: try options.state ?? StateStore.defaultDirectory())
+    }
+
+    static func run(_ options: Options) throws -> Never {
+        let server = try AgentServer(store: try store(options), port: options.port ?? Wire.defaultPort,
+                                     addresses: options.bind, name: options.name)
+        log("version \(AgentServer.version), listening on port \(server.port)")
+        server.run()
+    }
+
+    static func pair(_ options: Options) throws { try printLink(store: try store(options), options) }
+
+    static func printLink(store: StateStore, _ options: Options) throws {
+        let identity = try store.identity()
+        // An agent bound to certain addresses cannot be reached through the others.
+        let own = options.bind.isEmpty ? Machine.addresses() : options.bind
+        let host = HostRecord(
+            key: identity.publicKey, name: options.name ?? Machine.hostName(),
+            port: options.port ?? store.port ?? Wire.defaultPort, addresses: options.addresses + own
+        )
+        guard !host.addresses.isEmpty else {
+            throw AgentError("This machine has no network address. Connect it, or name one with --address")
+        }
+        let invitation = try store.invite()
+        let link = PairingLink(host: host, token: invitation.token, expiresAt: invitation.expiresAt)
+        print("""
+        Open this link on your device, or paste it into Memory Lens. It works once, for 10 minutes.
+
+        \(link.text)
+
+        """)
+    }
+
+    static func clients(_ options: Options) throws {
+        let devices = try store(options).devices()
+        guard !devices.isEmpty else { return print("No paired devices. Run memory-lens-agent pair to add one.") }
+        for device in devices { print("\(Hex.encode(device.key.prefix(8)))  \(device.name)") }
+    }
+
+    static func revoke(_ options: Options) throws {
+        guard let query = options.arguments.first, !query.isEmpty else { throw AgentError("Say which device: its key or name") }
+        let store = try store(options)
+        let matches = try store.devices().filter { $0.name == query || Hex.encode($0.key).hasPrefix(query.lowercased()) }
+        guard matches.count == 1 else {
+            throw AgentError(matches.isEmpty ? "No paired device matches \(query)" : "Several devices match \(query). Use the key")
+        }
+        try store.revoke(matches[0].key)
+        print("Removed \(matches[0].name)")
+    }
+
+    static func status(_ options: Options) throws {
+        let store = try store(options)
+        let port = options.port ?? store.port ?? Wire.defaultPort
+        let sampler = HostSampler()
+        _ = sampler.system()
+        _ = sampler.processes()
+        usleep(500_000)
+        guard let sample = sampler.system() else { throw AgentError("Cannot read the memory counters") }
+        let info = sampler.describe(name: options.name ?? Machine.hostName(), version: AgentServer.version, port: port)
+        func size(_ bytes: UInt64?) -> String { bytes.map { "\(($0 + (1 << 19)) >> 20) MiB" } ?? "-" }
+        func percent(_ tenths: UInt64?) -> String { tenths.map { "\($0 / 10).\($0 % 10)%" } ?? "-" }
+        print("""
+        \(info.name): \(info.systemVersion), \(info.processor), \(info.cores) cores
+        Agent      \(Sockets.isListening(port: port) ? "running" : "not running") on port \(port)
+        Addresses  \(info.addresses.joined(separator: ", "))
+        RAM        \(size(sample.total)) total, \(size(sample.free)) free
+                   \(size(sample.anonymous)) data, \(size(sample.compressed)) compressed, \(size(sample.wired)) kernel, \(size(sample.files)) files
+        Swap       \(size(sample.swapUsed)) of \(size(sample.swapTotal))
+        CPU        \(percent(sample.cpu))
+        Processes  \(sampler.processes().count)
+        """)
+        for gpu in sample.gpus {
+            print("GPU        \(gpu.name): \(percent(gpu.utilization.map { $0 * 10 })), \(size(gpu.memoryUsed)) of \(size(gpu.memoryTotal))")
+        }
+    }
+}

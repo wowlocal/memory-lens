@@ -1,0 +1,108 @@
+import Testing
+@testable import LensSampling
+@testable import LensWire
+
+private func bytes(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] }
+
+@Test func readsLinuxMemoryCounters() {
+    let memory = ProcText.memory(bytes("""
+    MemTotal:       32768000 kB
+    MemFree:         1000000 kB
+    MemAvailable:   20000000 kB
+    Buffers:          200000 kB
+    Cached:         15000000 kB
+    AnonPages:       9000000 kB
+    Shmem:            500000 kB
+    SReclaimable:     700000 kB
+    SUnreclaim:       300000 kB
+    KernelStack:       20000 kB
+    PageTables:        80000 kB
+    SwapTotal:       8000000 kB
+    SwapFree:        7000000 kB
+    Zswap:            100000 kB
+    HugePages_Total:       2
+    Hugepagesize:       2048 kB
+    """))
+    #expect(memory.total == 32_768_000 << 10)
+    #expect(memory.anonymous == 9_000_000 << 10)
+    #expect(memory.kernel == 400_000 << 10)
+    #expect(memory.compressed == 100_000 << 10)
+    #expect(memory.hugePages * memory.hugePageSize == 4 << 20)
+}
+
+@Test func readsProcessNamesWithParentheses() throws {
+    let stat = try #require(ProcText.stat(bytes(
+        "4123 (Web Content (x) ) S 77 4123 77 0 -1 4194304 9 0 0 0 250 50 0 0 20 0 31 0 8841 2500 640 18446744073709551615")))
+    #expect(stat == ProcText.Stat(name: "Web Content (x) ", parent: 77, cpu: 300, threads: 31, started: 8841))
+    #expect(ProcText.stat(bytes("1 (broken")) == nil)
+}
+
+@Test func readsProcessStatusAndPressure() {
+    let status = ProcText.status(bytes("Name:\tx\nUid:\t1000\t1000\nVmRSS:\t  900 kB\nRssAnon:\t  600 kB\nRssShmem:\t  50 kB\nVmSwap:\t  70 kB\n"))
+    #expect(status == ProcText.Status(anonymous: 600 << 10, shared: 50 << 10, resident: 900 << 10, swap: 70 << 10, user: 1000))
+    #expect(ProcText.status(bytes("Name:\tkthreadd\n")).anonymous == nil)
+    let stalls = ProcText.pressure(bytes("some avg10=12.34 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.05 avg60=0.00 avg300=0.00 total=1\n"))
+    #expect(stalls?.some == 1234)
+    #expect(stalls?.full == 5)
+    #expect(ProcText.pressureLevel(stalls: (0, 0), available: 50, total: 100) == 1)
+    #expect(ProcText.pressureLevel(stalls: (1234, 5), available: 50, total: 100) == 2)
+    #expect(ProcText.pressureLevel(stalls: (0, 0), available: 1, total: 100) == 4)
+}
+
+@Test func cpuRatesNeedARecentBaseline() {
+    var rates = CPURates()
+    let first = ProcText.cpu(bytes("cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\nintr 5\n"))
+    let second = ProcText.cpu(bytes("cpu  150 0 100 850 0 0 0 0 0 0\ncpu0 150 0 100 850 0 0 0 0 0 0\nintr 5\n"))
+    #expect(rates.update(first, now: 1_000) == nil)
+    let load = rates.update(second, now: 2_000)
+    #expect(load?.total == 500)
+    #expect(load?.cores == [50])
+    #expect(rates.update(second, now: 100_000) == nil)
+
+    var processes = ProcessCPURates()
+    _ = processes.update([1: 0, 2: 9_000_000_000], now: 1_000)
+    // PID 2 went backwards: another process has the number now.
+    #expect(processes.update([1: 500_000_000, 2: 5, 3: 7], now: 2_000) == [1: 500])
+}
+
+@Test func readsNvidiaRows() {
+    let gpus = ProcText.nvidia(bytes("NVIDIA GeForce RTX 4090, 35, 2048, 24564, 51, 88.52\nTesla K80, [N/A], 10, 11441, 40, [N/A]\n\n"))
+    #expect(gpus.count == 2)
+    #expect(gpus[0] == GPUSample(name: "NVIDIA GeForce RTX 4090", utilization: 35, memoryUsed: 2048 << 20,
+                                 memoryTotal: 24564 << 20, temperature: 51, watts: 88))
+    #expect(gpus[1].utilization == nil)
+    #expect(gpus[1].watts == nil)
+}
+
+@Test func readsTopColumns() {
+    let values = TopText.parse("PID MEM CMPRS\n1  24M+ 512K-\n0 1.5G 0B\n")
+    #expect(values[1] == TopText.Memory(footprint: 24 << 20, compressed: 512 << 10))
+    #expect(values[0]?.footprint == 1_610_612_736)
+}
+
+@Test func choosesReachableAddresses() {
+    #expect(Machine.reach(of: "192.168.1.4") == .local)
+    #expect(Machine.reach(of: "100.101.102.103") == .overlay)
+    #expect(Machine.reach(of: "100.20.1.1") == .local)
+    #expect(Machine.reach(of: "169.254.10.1") == .none)
+    #expect(Machine.reach(of: "127.0.0.1") == .none)
+    #expect(Machine.reach(of: "fe80::1%en0") == .none)
+    #expect(Machine.isVirtual("docker0") && Machine.isVirtual("bridge100") && !Machine.isVirtual("bridge0"))
+}
+
+@Test func samplesThisMachine() throws {
+    let sampler = HostSampler()
+    let sample = try #require(sampler.system())
+    #expect(sample.total > 0)
+    #expect(sample.anonymous + sample.compressed + sample.wired + sample.files + sample.free <= sample.total)
+    let processes = sampler.processes()
+    #expect(Set(processes.map(\.pid)).count == processes.count)
+    let own = try #require(processes.first { $0.pid == getpid() })
+    #expect((own.footprint ?? 0) > 1 << 20)
+    let details = try #require(sampler.details(of: getpid()))
+    #expect(details.path?.isEmpty == false)
+    #expect(abs(Int64(details.startedAt ?? 0) / 1000 - Int64(Clock.now())) < 3600)
+    #expect(sampler.details(of: 99_999_999) == nil)
+    let info = sampler.describe(name: "x", version: "1", port: 1)
+    #expect(info.cores > 0 && info.memory > 0 && !info.systemVersion.isEmpty)
+}
