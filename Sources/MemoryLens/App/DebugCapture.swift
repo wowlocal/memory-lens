@@ -39,6 +39,17 @@ enum DebugCapture {
     /// `MEMORY_LENS_TOUR=1` captures every section of a window. The disk section starts a scan of
     /// `MEMORY_LENS_FOLDER`.
     static func tour(_ controller: MainWindowController, prefix: String) async {
+        // `MEMORY_LENS_COST=15` measures what each section costs instead, over that many seconds.
+        if let seconds = ProcessInfo.processInfo.environment["MEMORY_LENS_COST"].flatMap(Double.init) {
+            for section in MachineSection.allCases {
+                controller.show(section)
+                try? await Task.sleep(for: .seconds(4))
+                let before = cpuSeconds()
+                try? await Task.sleep(for: .seconds(seconds))
+                NSLog("cost of section %d: %.2f%% of a core", section.rawValue, (cpuSeconds() - before) / seconds * 100)
+            }
+            return
+        }
         for section in MachineSection.allCases {
             controller.show(section)
             try? await Task.sleep(for: .seconds(section == .disk ? 2 : 5))
@@ -93,6 +104,12 @@ enum DebugCapture {
                 capture(window, to: "\(prefix)-machine.png")
             }
         }
+    }
+
+    static func cpuSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return [usage.ru_utime, usage.ru_stime].reduce(0) { $0 + Double($1.tv_sec) + Double($1.tv_usec) / 1e6 }
     }
 
     static func capture(_ window: NSWindow, to path: String) {

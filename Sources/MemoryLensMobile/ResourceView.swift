@@ -31,7 +31,7 @@ struct ResourceView: View {
     let source: ResourceSource
     let section: MachineSection
     let form: OverviewFocus.Form
-    /// In a table the caption stands in the first row only, and a wide picture beside the number.
+    /// In a table the caption stands in the first row only.
     var isColumn = false
 
     private var isLoad: Bool { section == .cpu || section == .gpu }
@@ -81,7 +81,7 @@ struct ResourceView: View {
                         .font(.footnote).foregroundStyle(Color(.secondaryLabel))
                 }
                 if reading.fraction != nil {
-                    picture(reading, bars).frame(height: isLoad ? 60 : 22)
+                    picture(reading, bars).frame(height: isLoad ? (isColumn ? 48 : 60) : 22)
                     legend(reading)
                 }
             }
@@ -105,19 +105,7 @@ struct ResourceView: View {
                     details(reading)
                 }
             case .wide:
-                HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(reading.value).font(.title.weight(.semibold))
-                        details(reading)
-                    }
-                    .frame(width: 126, alignment: .leading)
-                    if reading.fraction != nil {
-                        VStack(alignment: .leading, spacing: 6) {
-                            picture(reading, bars).frame(height: isLoad ? 62 : 24)
-                            legend(reading)
-                        }
-                    }
-                }
+                card(reading, bars)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

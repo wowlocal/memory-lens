@@ -9,6 +9,17 @@ extension DebugCapture {
         guard let controller = window.windowController as? FleetWindowController else { return }
         let size = (ProcessInfo.processInfo.environment["MEMORY_LENS_FOCUS"] ?? "").split(separator: "x").compactMap { Double($0) }
         if size.count == 2 { window.setFrame(NSRect(x: 80, y: 120, width: size[0], height: size[1]), display: true) }
+        // `MEMORY_LENS_COST=10` measures what each focus costs instead, over that many seconds.
+        if let seconds = ProcessInfo.processInfo.environment["MEMORY_LENS_COST"].flatMap(Double.init) {
+            for focus in OverviewFocus.allCases {
+                controller.setFocus(focus)
+                try? await Task.sleep(for: .seconds(1))
+                let before = cpuSeconds()
+                try? await Task.sleep(for: .seconds(seconds))
+                NSLog("cost of focus \(focus): %.2f%% of a core", (cpuSeconds() - before) / seconds * 100)
+            }
+            return
+        }
         for focus in OverviewFocus.allCases {
             controller.setFocus(focus)
             try? await Task.sleep(for: .seconds(1.5))

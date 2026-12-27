@@ -99,6 +99,8 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored var requests: [UInt64: CheckedContinuation<AgentMessage, any Error>] = [:]
     @ObservationIgnored var nextRequest: UInt64 = 1
     /// The folder being looked at. Replies to earlier requests are dropped.
+    /// Grows when sizes of folders were counted again.
+    @ObservationIgnored package var diskStamp = 0
     @ObservationIgnored var browsing: (request: UInt64, handler: @MainActor (DiskReply) -> Void)?
 
     /// Set when this Mac reaches the machine through ssh. Such a machine stays in the list of
@@ -120,6 +122,8 @@ package final class RemoteMachine: Identifiable {
     package var memoryUse: Double? { memory.map { Double($0.physical.used) / Double($0.physical.total) } }
     /// Agents before 2.1 know neither history nor folders.
     package var isOutdated: Bool { info.map { $0.revision < Wire.diskRevision } ?? false }
+    /// Load of the processor in cores.
+    package var coresUsed: Double? { info.flatMap { info in cpuUse.map { $0 * Double(info.cores) } } }
     package var cpuUse: Double? { sample?.cpu.map { Double($0) / 1000 } }
     package var gpuUse: Double? {
         let loads = sample?.gpus.compactMap(\.utilization) ?? []
@@ -149,7 +153,7 @@ package final class RemoteMachine: Identifiable {
     }
 
     func record(_ snapshot: ProcessSnapshot) {
-        let snapshot = memory.map { snapshot.reconciled(with: $0.physical) } ?? snapshot
+        let snapshot = memory.map { snapshot.reconciled(with: $0.physical, load: coresUsed) } ?? snapshot
         self.snapshot = snapshot
         for group in snapshot.groups {
             if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }

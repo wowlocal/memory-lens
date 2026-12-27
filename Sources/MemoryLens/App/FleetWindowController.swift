@@ -159,13 +159,17 @@ extension FleetWindowController {
         empty.isHidden = !machines.isEmpty
         whenFilled.forEach { $0.isHidden = machines.isEmpty }
         window?.subtitle = fleet.storageError ?? Format.plural(machines.count, "компьютер", "компьютера", "компьютеров")
-        let ids = machines.map(\.id)
-        if ids != rows {
-            rows = ids
-            tableView.reloadData()
+        rows = machines.map(\.id)
+        // Any row can show any machine, so a new or renamed one does not rebuild the list.
+        var shown = IndexSet()
+        tableView.refreshRows { row in
+            guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView else { return }
+            shown.insert(row)
+            cell.focus = focus
+            cell.configure(machines[row], isHome: machines[row].id == fleet.home)
         }
-        // Reads every machine, visible or not, so that a change in any of them is noticed.
-        for (row, machine) in machines.enumerated() {
+        // Reads the others too, so that a change in any of them is noticed.
+        for (row, machine) in machines.enumerated() where !shown.contains(row) {
             let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView
             let view = cell ?? probe
             view.focus = focus

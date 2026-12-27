@@ -9,7 +9,8 @@ public enum DiskCommand {
 
       -n, --limit N     Items per folder (default 20)
       -d, --depth N     Levels to show (default 1, at most 5)
-      -r, --refresh     Scan again
+      -r, --refresh     Bring the last scan up to date. On macOS only folders that changed are read
+      --full            Scan everything again
       --threads N       Threads to scan with (default \(DiskScanner.defaultThreads) here)
       --max-age MIN     Scan again if the last scan is older (default 1440)
       --json            One JSON object: path, bytes, files, scannedAt, ageSeconds, unreadableFolders,
@@ -18,7 +19,7 @@ public enum DiskCommand {
 
     public static func run(_ arguments: [String]) -> Int32 {
         var path = getenv("HOME").map { String(cString: $0) } ?? "/"
-        var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false
+        var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false, isFull = false
         var rest = arguments[...]
         func fail(_ text: String) -> Int32 {
             fputs("disk: \(text)\n", stderr)
@@ -28,6 +29,7 @@ public enum DiskCommand {
             switch argument {
             case "--json": isJSON = true
             case "-r", "--refresh": refresh = true
+            case "--full": (refresh, isFull) = (true, true)
             case "-h", "--help":
                 print(usage)
                 return 0
@@ -51,6 +53,10 @@ public enum DiskCommand {
         let cache = DiskCache()
         if !refresh, let tree = cache?.load(covering: path), Clock.now() <= tree.scannedAt + maximumAge * 60,
            let report = DiskReport(tree, path: path, limit: limit, depth: depth) {
+            print(isJSON ? json(report) : text(report))
+            return 0
+        }
+        if !isFull, let tree = cache?.updated(covering: path, threads: threads), let report = DiskReport(tree, path: path, limit: limit, depth: depth) {
             print(isJSON ? json(report) : text(report))
             return 0
         }

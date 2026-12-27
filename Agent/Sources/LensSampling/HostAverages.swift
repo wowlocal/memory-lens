@@ -25,6 +25,8 @@ enum ProgramNames {
     /// The app a process belongs to, or the program itself.
     static func program(_ identity: String) -> String {
         guard identity.utf8.first == 47 else { return identity }
+        // Python lives in an app of its own, often inside Xcode, and works for neither.
+        if identity.hasSuffix("/Resources/Python.app/Contents/MacOS/Python") { return "Python" }
         for part in identity.split(separator: "/") where part.hasSuffix(".app") { return String(part.dropLast(4)) }
         return identity.utf8.lastIndex(of: 47).map { String(identity[identity.index(after: $0)...]) } ?? identity
     }

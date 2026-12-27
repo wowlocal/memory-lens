@@ -37,6 +37,7 @@ final class RemoteMonitor: MachineMonitor {
     var system: SystemMemory? { machine.memory }
     var sample: SystemSample? { machine.sample }
     var cores: [UInt8] { machine.cores }
+    var coresUsed: Double? { machine.coresUsed }
     var terms: MemoryTerms { machine.terms }
 
     var isActive = false {

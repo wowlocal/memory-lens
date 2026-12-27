@@ -25,7 +25,8 @@ package struct ResourceReading: Equatable, Sendable {
 
     /// Adds the peak of the bars to the note, and the period where nothing else tells it.
     @MainActor package func adding(_ bars: LoadBars, namesPeriod: Bool = false) -> Self {
-        guard let peak = bars.peak else { return self }
+        // A bar averages several seconds, so the reading of this moment can be above them all.
+        guard let peak = [bars.peak, fraction].compactMap({ $0 }).max(), bars.peak != nil else { return self }
         var reading = self
         let text = "пик \(Self.percent(peak))" + (namesPeriod ? " за 10 мин" : "")
         reading.note = note.isEmpty ? text : "\(text) · \(note)"

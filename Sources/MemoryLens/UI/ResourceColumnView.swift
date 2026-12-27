@@ -88,15 +88,16 @@ final class ResourceColumnView: NSView {
 
     private func showTexts() {
         guard let reading else { return }
-        value.stringValue = reading.value
-        value.font = .monospacedDigitSystemFont(ofSize: form == .wide ? 26 : 17, weight: .semibold)
-        amount.stringValue = form == .brief ? "" : reading.amount
-        note.stringValue = form == .brief ? reading.brief : reading.note
+        value.show(reading.value)
+        let size: CGFloat = form == .wide ? 26 : 17
+        if value.font?.pointSize != size { value.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold) }
+        amount.show(form == .brief ? "" : reading.amount)
+        note.show(form == .brief ? reading.brief : reading.note)
         guard form == .wide else { return }
         switch section {
         case .memory: legend.attributedStringValue = reading.memory.map(kinds) ?? NSAttributedString()
-        case .cpu, .gpu: legend.stringValue = "10 минут назад"
-        case .disk: legend.stringValue = ""
+        case .cpu, .gpu: legend.show("10 минут назад")
+        case .disk: legend.show("")
         }
     }
 

@@ -25,6 +25,9 @@ struct DiskSection: View {
     let machine: RemoteMachine
     @State private var volumes: [DiskReply.Volume] = []
     @State private var home = ""
+    @State private var places: [DiskReply.Place] = []
+    @State private var progress: String?
+    @State private var stamp = 0
     @State private var hasFailed = false
 
     var body: some View {
@@ -36,7 +39,9 @@ struct DiskSection: View {
             } else if home.isEmpty {
                 HStack { ProgressView(); Text("Узнаём, какие есть диски…").foregroundStyle(.secondary) }
             } else {
-                NavigationLink(value: DiskPath(path: home)) { Label("Домашняя папка", systemImage: "house.fill") }
+                NavigationLink(value: DiskPath(path: home)) {
+                    LabeledContent { size(places.first { $0.kind == .home }) } label: { Label("Домашняя папка", systemImage: "house.fill") }
+                }
                 ForEach(volumes, id: \.path) { volume in
                     NavigationLink(value: DiskPath(path: volume.path)) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -51,13 +56,64 @@ struct DiskSection: View {
             Text("Компьютер обойдёт папки с низким приоритетом. По сети передаётся только открытая папка.")
         }
         .task { load() }
+        .onAppear { if !home.isEmpty, stamp != machine.diskStamp { reload() } }
+        if !home.isEmpty {
+            Section {
+                ForEach(places.filter { $0.kind != .home && $0.kind != .wholeDisk }, id: \.path) { place in
+                    NavigationLink(value: DiskPath(path: place.path)) {
+                        HStack(spacing: 12) {
+                            Image(systemName: place.symbol).foregroundStyle(DiskKind.of(place.path, isFolder: true).color).frame(width: 26)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(place.title)
+                                Text(place.shortPath(home: home)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer(minLength: 8)
+                            size(place)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                if let progress {
+                    HStack { ProgressView(); Text(progress).foregroundStyle(.secondary).monospacedDigit() }
+                } else {
+                    Button(counted == nil ? "Посчитать размеры" : "Пересчитать всё", systemImage: "arrow.clockwise", action: recountAll)
+                }
+            } header: {
+                Text("Часто занимают место")
+            } footer: {
+                if let counted { Text("Размеры посчитаны \(Format.age(since: counted.scannedAt)).") }
+            }
+        }
     }
 
-    private func load() {
-        guard home.isEmpty else { return }
+    /// The scan the sizes on this screen come from.
+    private var counted: DiskReply.Place? { places.first { $0.kind == .wholeDisk } ?? places.first { $0.kind == .home } }
+
+    @ViewBuilder private func size(_ place: DiskReply.Place?) -> some View {
+        if let size = place?.allocated { Text(Format.bytes(size)).foregroundStyle(.secondary).monospacedDigit() }
+    }
+
+    private func recountAll() {
+        progress = "Пересчитываем…"
+        machine.browse(counted?.kind == .wholeDisk ? "/" : home, limit: 1, refresh: true) { reply in
+            if case let .scanning(files, allocated) = reply {
+                progress = "\(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
+            } else {
+                progress = nil
+                machine.diskStamp += 1
+                reload()
+            }
+        }
+    }
+
+    private func load() { if home.isEmpty { reload() } }
+
+    private func reload() {
+        guard progress == nil else { return }
         hasFailed = false
+        stamp = machine.diskStamp
         machine.browse("") { reply in
-            if case let .volumes(volumes, home) = reply { (self.volumes, self.home) = (volumes, home) } else { hasFailed = true }
+            if case let .volumes(volumes, home, places) = reply { (self.volumes, self.home, self.places) = (volumes, home, places) } else { hasFailed = true }
         }
     }
 }
@@ -71,35 +127,30 @@ struct FolderView: View {
     @State private var progress: String?
     @State private var hasFailed = false
 
+    @State private var isRecounting = false
+    @State private var stamp = 0
+    @State private var width: CGFloat = 0
+    @State private var kinds: [DiskKind] = []
+
     var body: some View {
+        Group {
+            // An iPad has room for the map next to the list, as on a Mac.
+            if let folder, width >= 640 { wide(folder) } else { narrow }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .navigationTitle(path == "/" ? "Весь диск" : String(path.split(separator: "/").last ?? ""))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Пересчитать", systemImage: "arrow.clockwise") { load(refresh: true) }.disabled(isRecounting) }
+        .task { if folder == nil { load() } }
+        // A folder inside was counted again meanwhile.
+        .onAppear { if folder != nil, stamp != machine.diskStamp { load() } }
+    }
+
+    private var narrow: some View {
         List {
             if let folder {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(Format.bytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit()
-                        Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(Date(timeIntervalSince1970: TimeInterval(folder.scannedAt)).formatted(.relative(presentation: .named).locale(Locale(identifier: "ru_RU"))))")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        kinds(folder)
-                    }
-                    .padding(.vertical, 4)
-                } footer: {
-                    if folder.isPartial {
-                        Text("Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Чтобы учесть их, дайте memory-lens-agent на том Mac полный доступ к диску.")
-                    } else if folder.unreadable > 0 {
-                        Text("Недоступных агенту папок: \(folder.unreadable). Их размер не учтён.")
-                    }
-                }
-                Section {
-                    ForEach(Array(folder.items.enumerated()), id: \.offset) { _, item in
-                        let full = (folder.path == "/" ? "" : folder.path) + "/" + item.name
-                        if item.isFolder {
-                            NavigationLink(value: DiskPath(path: full)) { row(item, full, folder) }
-                        } else {
-                            row(item, full, folder)
-                        }
-                    }
-                    if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.bytes(folder.omittedBytes)).foregroundStyle(.secondary) }
-                }
+                Section { summary(folder).padding(.vertical, 4) } footer: { note(folder).map { Text($0) } }
+                Section { rows(folder) }
             } else if hasFailed {
                 ContentUnavailableView {
                     Label("Не удалось прочитать папку", systemImage: "folder.badge.questionmark")
@@ -110,27 +161,75 @@ struct FolderView: View {
                 HStack { ProgressView(); Text(progress ?? "Читаем…").foregroundStyle(.secondary).monospacedDigit() }
             }
         }
-        .navigationTitle(path == "/" ? "Весь диск" : String(path.split(separator: "/").last ?? ""))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Просканировать заново", systemImage: "arrow.clockwise") { load(refresh: true) } }
-        .task { if folder == nil { load() } }
+    }
+
+    private func wide(_ folder: DiskReply.Folder) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            summary(folder)
+            HStack(spacing: 14) {
+                FolderMap(folder: folder, kinds: kinds)
+                List { rows(folder).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 8)) }
+                    .listStyle(.plain).scrollContentBackground(.hidden)
+                    .frame(width: max(270, width * 0.36))
+            }
+            if let note = note(folder) { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func summary(_ folder: DiskReply.Folder) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Format.bytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit()
+            Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))")
+                .font(.footnote).foregroundStyle(.secondary)
+            // The old sizes stay until the new ones are there.
+            if isRecounting {
+                HStack { ProgressView().controlSize(.small); Text(progress ?? "Пересчитываем…").font(.footnote).foregroundStyle(.secondary).monospacedDigit() }
+            }
+            legend(folder)
+        }
+    }
+
+    private func note(_ folder: DiskReply.Folder) -> String? {
+        if folder.isPartial {
+            return "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Чтобы учесть их, дайте memory-lens-agent на том Mac полный доступ к диску."
+        }
+        return folder.unreadable > 0 ? "Недоступных агенту папок: \(folder.unreadable). Их размер не учтён." : nil
+    }
+
+    @ViewBuilder private func rows(_ folder: DiskReply.Folder) -> some View {
+        ForEach(Array(folder.items.enumerated()), id: \.offset) { index, item in
+            let kind = kinds.indices.contains(index) ? kinds[index] : .other
+            if item.isFolder {
+                NavigationLink(value: DiskPath(path: (folder.path == "/" ? "" : folder.path) + "/" + item.name)) { row(item, kind, folder) }
+            } else {
+                row(item, kind, folder)
+            }
+        }
+        if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.bytes(folder.omittedBytes)).foregroundStyle(.secondary) }
     }
 
     private func load(refresh: Bool = false) {
         hasFailed = false
-        if refresh { folder = nil }
+        isRecounting = refresh && folder != nil
+        progress = nil
+        if !refresh { stamp = machine.diskStamp }
         machine.browse(path, limit: 200, refresh: refresh) { reply in
             switch reply {
             case let .scanning(files, allocated): progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
-            case let .folder(folder): self.folder = folder
-            default: hasFailed = true
+            case let .folder(folder):
+                kinds = DiskKind.all(in: folder)
+                self.folder = folder
+                if refresh { machine.diskStamp += 1 }
+                (isRecounting, stamp) = (false, machine.diskStamp)
+            default: (hasFailed, isRecounting) = (true, false)
             }
         }
     }
 
-    private func row(_ item: DiskReply.Item, _ full: String, _ folder: DiskReply.Folder) -> some View {
-        let kind = DiskKind.of(full, isFolder: item.isFolder)
-        return HStack(spacing: 12) {
+    private func row(_ item: DiskReply.Item, _ kind: DiskKind, _ folder: DiskReply.Folder) -> some View {
+        HStack(spacing: 12) {
             Image(systemName: item.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(kind.color).frame(width: 26)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -145,9 +244,8 @@ struct FolderView: View {
     }
 
     /// One bar with the share of each kind, and its legend.
-    @ViewBuilder private func kinds(_ folder: DiskReply.Folder) -> some View {
-        let base = folder.path == "/" ? "" : folder.path
-        let sums = folder.items.reduce(into: [DiskKind: UInt64]()) { $0[DiskKind.of("\(base)/\($1.name)", isFolder: $1.isFolder), default: 0] += $1.allocated }
+    @ViewBuilder private func legend(_ folder: DiskReply.Folder) -> some View {
+        let sums = zip(folder.items, kinds).reduce(into: [DiskKind: UInt64]()) { $0[$1.1, default: 0] += $1.0.allocated }
             .sorted { $0.value > $1.value }.filter { $0.value > 0 }
         GeometryReader { area in
             HStack(spacing: 2) {
@@ -166,6 +264,65 @@ struct FolderView: View {
                 }
             }
         }
+    }
+}
+
+/// The folder as areas, colored by the kind of data, the same map as on a Mac. A tap goes in.
+private struct FolderMap: View {
+    let folder: DiskReply.Folder
+    let kinds: [DiskKind]
+
+    var body: some View {
+        GeometryReader { area in
+            let tiles = TreemapTile.tiles(of: folder, kinds: kinds, in: CGRect(origin: .zero, size: area.size))
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in
+                    Group {
+                        if tile.isFolder {
+                            NavigationLink(value: DiskPath(path: tile.path)) { TileView(tile: tile) }.buttonStyle(.plain).hoverEffect(.highlight)
+                        } else {
+                            TileView(tile: tile)
+                        }
+                    }
+                    .frame(width: max(0, tile.frame.width - 2), height: max(0, tile.frame.height - 2))
+                    .offset(x: tile.frame.minX + 1, y: tile.frame.minY + 1)
+                }
+            }
+        }
+        // The list next to it says the same and reads better aloud.
+        .accessibilityHidden(true)
+    }
+}
+
+private struct TileView: View {
+    let tile: TreemapTile
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: tile.level == 0 ? 7 : 5)
+        // A folder that shows its inside steps back, so that the parts carry the color.
+        shape.fill(tile.kind.color.opacity(tile.hasInside ? 0.3 : tile.isFolder ? 0.92 : 0.72))
+            .overlay(alignment: .topLeading) { if tile.frame.width > 62, tile.frame.height > 26 { label } }
+            .contentShape(shape)
+    }
+
+    @ViewBuilder private var label: some View {
+        let isLarge = tile.level == 0 && tile.frame.width > 220 && tile.frame.height > 120 && !tile.hasInside
+        let size: CGFloat = isLarge ? 17 : tile.level == 0 ? 13 : 12
+        let title = Text(tile.title).font(.system(size: size, weight: .semibold)).truncationMode(.middle)
+        let bytes = Text(Format.bytes(tile.bytes)).font(.system(size: isLarge ? 15 : size - 0.5)).monospacedDigit()
+        Group {
+            if tile.hasInside {
+                HStack { title; Spacer(minLength: 4); bytes.layoutPriority(1).opacity(0.85) }.frame(height: TreemapTile.header - 2)
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    title
+                    if tile.frame.height > size * 2 + 18 { bytes.opacity(0.85) }
+                }
+                .padding(.top, 5)
+            }
+        }
+        .lineLimit(1).padding(.horizontal, 8)
+        .foregroundStyle(tile.hasInside ? Color.primary : tile.kind == .caches ? .black.opacity(0.85) : .white)
     }
 }
 #endif

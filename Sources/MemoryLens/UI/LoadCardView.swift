@@ -42,7 +42,7 @@ final class LoadCardView: NSView {
     private let value = NSTextField.label("—", size: 28, weight: .semibold, monospacedDigits: true)
     private let details = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let bars = CoreBarsView()
-    private let periods = NSSegmentedControl(labels: Period.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private let periods = GlassSegmentedControl(labels: Period.allCases.map(\.title))
     private let chart = LoadChartView()
     private let note = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
 
@@ -55,13 +55,11 @@ final class LoadCardView: NSView {
     private var hovered: Int?
     var problem: String?
 
-    private var period: Period { Period(rawValue: periods.selectedSegment) ?? .live }
+    private var period: Period { Period(rawValue: periods.selected) ?? .live }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        periods.selectedSegment = 0
-        periods.target = self
-        periods.action = #selector(changePeriod)
+        periods.onChange = { [weak self] _ in self?.changePeriod() }
         periods.setAccessibilityLabel("Период")
         let top = NSStackView(views: [title, NSView(), periods])
         let numbers = NSStackView(views: [value, details, NSView(), bars])
@@ -146,7 +144,7 @@ final class LoadCardView: NSView {
         if period == self.period { redraw() }
     }
 
-    @objc private func changePeriod() {
+    private func changePeriod() {
         hovered = nil
         redraw()
         if period != .live { onNeedHistory?(period) }

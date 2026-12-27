@@ -126,3 +126,20 @@ enum Icons {
             .withSymbolConfiguration(configuration) ?? NSImage()
     }
 }
+
+extension NSTableView {
+    /// Shows changed rows in the views that are already on screen. Programs change places on
+    /// almost every sample, and `reloadData` would build all the rows anew each time. Every row
+    /// must need the same kind of view as before.
+    func refreshRows(_ fill: (Int) -> Void) {
+        let count = dataSource?.numberOfRows?(in: self) ?? 0
+        if count != numberOfRows { noteNumberOfRowsChanged() }
+        let visible = rows(in: visibleRect)
+        for row in visible.lowerBound..<min(count, visible.upperBound) { fill(row) }
+    }
+}
+
+extension NSTextField {
+    /// Setting the same text again would still lay out and draw.
+    func show(_ text: String) { if stringValue != text { stringValue = text } }
+}

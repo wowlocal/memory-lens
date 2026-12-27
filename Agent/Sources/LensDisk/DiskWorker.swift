@@ -14,13 +14,17 @@ public enum DiskWorker {
         guard arguments.count == 3, let limit = Int(arguments[1]) else { exit(2) }
         let path = arguments[0]
         if path.isEmpty {
-            send(.volumes(DiskVolumes.list(), home: getenv("HOME").map { String(cString: $0) } ?? "/"))
+            let home = getenv("HOME").map { String(cString: $0) } ?? "/"
+            send(.volumes(DiskVolumes.list(), home: home, places: DiskPlaces.list(home: home, cache: DiskCache())))
             exit(0)
         }
         let cache = DiskCache()
         if arguments[2] != "1", let tree = cache?.load(covering: path), let report = DiskReport(tree, path: path, limit: limit, previews: true) {
             send(.folder(report.message))
             exit(0)
+        }
+        if let tree = cache?.updated(covering: path, started: startReporting), let report = DiskReport(tree, path: path, limit: limit, previews: true) {
+            finish(.folder(report.message))
         }
         guard let scanner = DiskScanner(path) else { finish(.failed) }
         startReporting(scanner)
@@ -34,6 +38,7 @@ public enum DiskWorker {
         exit(0)
     }
 
+    nonisolated(unsafe) private static var current: DiskScanner?
     nonisolated(unsafe) private static var mutex = pthread_mutex_t()
 
     private static func send(_ reply: DiskReply) {
@@ -53,11 +58,18 @@ public enum DiskWorker {
 
     /// Says twice a second how far the scan got.
     private static func startReporting(_ scanner: DiskScanner) {
-        pthread_mutex_init(&mutex, nil)
+        let isFirst = current == nil
+        if isFirst { pthread_mutex_init(&mutex, nil) }
+        pthread_mutex_lock(&mutex)
+        current = scanner
+        pthread_mutex_unlock(&mutex)
+        guard isFirst else { return }
         Threads.start {
             while true {
                 usleep(500_000)
-                let progress = scanner.progress
+                pthread_mutex_lock(&mutex)
+                let progress = current?.progress ?? .init()
+                pthread_mutex_unlock(&mutex)
                 send(.scanning(files: UInt64(progress.files), allocated: progress.allocated))
             }
         }

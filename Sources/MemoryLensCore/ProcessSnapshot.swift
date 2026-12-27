@@ -75,7 +75,7 @@ package struct ProcessGroup: Identifiable, Sendable {
     package let physical: UInt64?
     package let packed: UInt64?
 
-    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], physical: UInt64? = nil) {
+    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], physical: UInt64? = nil, cpu: Double? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
@@ -83,7 +83,7 @@ package struct ProcessGroup: Identifiable, Sendable {
         let totals = ProcessTotals(processes)
         compressed = totals.compressed
         footprint = totals.footprint
-        cpu = processes.reduce(nil) { sum, process in process.cpu.map { (sum ?? 0) + $0 } ?? sum }
+        self.cpu = cpu ?? processes.reduce(nil) { sum, process in process.cpu.map { (sum ?? 0) + $0 } ?? sum }
         gpu = processes.reduce(nil) { sum, process in process.gpu.map { (sum ?? 0) + $0 } ?? sum }
         packed = processes.reduce(nil) { sum, process in process.packed.map { (sum ?? 0) + $0 } ?? sum }
         self.physical = physical ?? processes.reduce(nil) { sum, process in process.physical.map { (sum ?? 0) + $0 } ?? sum }
@@ -116,7 +116,10 @@ package struct ProcessSnapshot: Sendable {
     /// A process keeps its uncompressed pages in RAM as they are. Its compressed ones take less
     /// there, and part of them may be in swap, so each gets its share of what the compressor
     /// really occupies.
-    package func reconciled(with memory: PhysicalMemory) -> Self {
+    ///
+    /// `load` is the load of the whole processor in cores. What the programs do not explain gets a
+    /// row too: the kernel, processes of other users and those that ended between two samples.
+    package func reconciled(with memory: PhysicalMemory, load: Double? = nil) -> Self {
         var result = self
         let groups = groups.filter { !$0.processes.isEmpty }
         let taken = memory.total - memory.free - memory.files
@@ -143,6 +146,10 @@ package struct ProcessSnapshot: Sendable {
         }
         result.groups.append(ProcessGroup(id: "ram.system", name: "Ядро и система", kind: .system, processes: [], physical: taken - min(taken, assigned)))
         result.groups.append(ProcessGroup(id: "ram.files", name: "Файловый кэш", kind: .files, processes: [], physical: memory.files))
+        if let load, groups.contains(where: { $0.cpu != nil }) {
+            let rest = load - groups.reduce(0) { $0 + ($1.cpu ?? 0) }
+            result.groups.append(ProcessGroup(id: "cpu.rest", name: "Система и прочее", kind: .system, processes: [], cpu: max(0, rest)))
+        }
         return result
     }
 
@@ -177,6 +184,8 @@ package struct ProcessSnapshot: Sendable {
             || path.contains("/Simulator.app/") {
             return .simulator
         }
+        // Python lives in an app of its own, often inside Xcode. What it runs has nothing to do with either.
+        if path.hasSuffix("/Resources/Python.app/Contents/MacOS/Python") { return .plain }
         if let end = path.range(of: ".app/") {
             let bundlePath = String(path[..<end.upperBound].dropLast())
             return .app(bundlePath: bundlePath, name: String((bundlePath as NSString).lastPathComponent.dropLast(4)))

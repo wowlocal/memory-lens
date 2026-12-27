@@ -12,7 +12,7 @@ struct OverviewPage: View {
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var width: CGFloat = 0
 
-    /// Leaves room for a picture beside the number in the wide column.
+    /// Leaves room for a picture in the wide column, on an 11-inch iPad held upright too.
     private static let tableWidth: CGFloat = 820
     private var isTable: Bool { width >= Self.tableWidth && !textSize.isAccessibilitySize }
 
@@ -75,7 +75,8 @@ struct OverviewPage: View {
 
     /// The same columns in the summary and in every machine.
     private func row(_ source: ResourceSource, @ViewBuilder title: () -> some View) -> some View {
-        HStack(alignment: .center, spacing: 18) {
+        // The captions of the summary stand in one line.
+        HStack(alignment: source.isTotal ? .top : .center, spacing: 18) {
             title().frame(width: nameWidth, alignment: .leading)
             ForEach(MachineSection.allCases, id: \.self) { section in
                 let form = focus.form(of: section)

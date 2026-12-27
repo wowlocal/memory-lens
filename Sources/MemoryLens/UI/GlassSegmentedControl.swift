@@ -13,6 +13,17 @@ final class GlassSegmentedControl: NSGlassEffectView {
         override func mouseDown(with event: NSEvent) { sendAction(action, to: target) }
     }
 
+    /// Glass on glass hardly shows, so the capsule has a fill and a rim, as the cards of the disks.
+    private final class Capsule: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+            NSColor.labelColor.withAlphaComponent(0.07).setFill()
+            shape.fill()
+            NSColor.labelColor.withAlphaComponent(0.14).setStroke()
+            shape.stroke()
+        }
+    }
+
     private final class Pill: NSView {
         override func draw(_ dirtyRect: NSRect) {
             NSColor.labelColor.withAlphaComponent(0.17).setFill()
@@ -29,7 +40,7 @@ final class GlassSegmentedControl: NSGlassEffectView {
         translatesAutoresizingMaskIntoConstraints = false
         cornerRadius = 16
         style = .regular
-        let host = NSView()
+        let host = Capsule()
         host.addSubview(pill)
         host.pinned(row, insets: NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3))
         row.spacing = 0
@@ -66,7 +77,7 @@ final class GlassSegmentedControl: NSGlassEffectView {
         for segment in segments {
             let isSelected = segment.tag == selected
             segment.attributedTitle = NSAttributedString(string: segment.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: isSelected ? NSColor.labelColor : .secondaryLabelColor,
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.labelColor.withAlphaComponent(isSelected ? 1 : 0.8),
             ])
             segment.setAccessibilityValue(isSelected ? 1 : 0)
         }

@@ -20,10 +20,11 @@ struct FocusPicker: View {
 struct MachineTitle<Trailing: View>: View {
     let machine: RemoteMachine
     @ViewBuilder var trailing: Trailing
+    @ScaledMetric(relativeTo: .title3) private var iconWidth = 32
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: machine.symbol).font(.title3).frame(minWidth: 28).foregroundStyle(Color(.label)).accessibilityHidden(true)
+            Image(systemName: machine.symbol).font(.title3).frame(width: iconWidth).foregroundStyle(Color(.label)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(machine.name).font(.headline).lineLimit(1).foregroundStyle(Color(.label))
                 StateLabel(machine: machine)

@@ -90,14 +90,16 @@ final class GroupCellView: NSTableCellView {
     func configure(group: ProcessGroup, metric: Metric, scale: UInt64, showShare: Bool, animated: Bool) {
         let amount = metric.value(group)
         let fraction = scale > 0 ? Double(amount ?? 0) / Double(scale) : 0
-        if name.stringValue != group.name { name.stringValue = group.name }
-        icon.image = Icons.icon(for: group)
-        value.stringValue = metric.format(amount)
-        detail.stringValue = !metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
-            : group.processes.isEmpty ? "не программы" : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count)
+        name.show(group.name)
+        let image = Icons.icon(for: group)
+        if icon.image !== image { icon.image = image }
+        value.show(metric.format(amount))
+        detail.show(!metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
+            : group.processes.isEmpty ? "не программы" : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count))
         bar.color = metric.color
         bar.setFraction(fraction, animated: animated)
-        toolTip = "\(group.name) · \(Format.processes(group.processes.count))"
+        let tip = "\(group.name) · \(Format.processes(group.processes.count))"
+        if toolTip != tip { toolTip = tip }
         setAccessibilityLabel(group.name)
         setAccessibilityValue("\(value.stringValue), \(detail.stringValue)")
     }
@@ -296,17 +298,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 }
             }
         }
-        let sameLayout = !forceReload && newRows == rows
+        let old = rows
+        // Loads list only programs, so any row can show any of them.
+        let onlyPrograms = sections.isEmpty && old.count > 1 && newRows.count > 1 && !old.contains { if case .section = $0 { true } else { false } }
+        let canRefresh = !forceReload && (newRows == old || onlyPrograms)
         rows = newRows
 
         isApplyingUpdate = true
         defer { isApplyingUpdate = false }
 
-        if sameLayout {
-            // Same rows in the same order: refresh only what is on screen, animating the bars.
-            let visible = tableView.rows(in: tableView.visibleRect)
-            for row in visible.lowerBound..<visible.upperBound {
-                configure(tableView.view(atColumn: 0, row: row, makeIfNecessary: false), row: row, animated: true)
+        if canRefresh {
+            tableView.refreshRows { row in
+                // A bar grows or shrinks only while it belongs to the same program.
+                let isSame = old.indices.contains(row) && old[row] == newRows[row]
+                configure(tableView.view(atColumn: 0, row: row, makeIfNecessary: false), row: row, animated: isSame)
             }
         } else {
             tableView.reloadData()

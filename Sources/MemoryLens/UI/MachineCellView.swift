@@ -20,6 +20,7 @@ final class MachineCellView: NSTableCellView {
     static func height(for focus: OverviewFocus) -> CGFloat { focus == .all ? 108 : 92 }
 
     private let icon = NSImageView()
+    private var symbol = ""
     private let name = NSTextField.label(size: 14, weight: .semibold)
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 7))
     private let state = NSTextField.label(size: 11, color: .secondaryLabelColor)
@@ -47,15 +48,23 @@ final class MachineCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ machine: RemoteMachine, isHome: Bool) {
-        icon.image = Icons.symbol(machine.symbol, size: 22)
-        name.stringValue = machine.name
+        if symbol != machine.symbol {
+            symbol = machine.symbol
+            icon.image = Icons.symbol(machine.symbol, size: 22)
+        }
+        name.show(machine.name)
         dot.contentTintColor = machine.isOnline ? Palette.pressure(machine.memory?.pressure) : .tertiaryLabelColor
-        state.stringValue = machine.stateText + (isHome ? " · дом" : "")
-        toolTip = machine.problem ?? machine.info.map { "\($0.systemVersion) · \($0.processor)" }
+        state.show(machine.stateText + (isHome ? " · дом" : ""))
+        let tip = machine.problem ?? machine.info.map { "\($0.systemVersion) · \($0.processor)" }
+        if toolTip != tip { toolTip = tip }
 
         resources.isHidden = machine.sample == nil
         message.isHidden = !resources.isHidden
-        message.stringValue = machine.problem ?? (machine.isOnline ? "Ждём первый замер…" : "")
+        let text = machine.problem ?? (machine.isOnline ? "Ждём первый замер…" : "")
+        if message.stringValue != text {
+            message.stringValue = text
+            needsLayout = true
+        }
         for column in resources.columns {
             var reading = machine.reading(column.section), bars: LoadBars?
             // Bars that are not on screen are not worth counting.
@@ -113,7 +122,7 @@ final class FleetTotalsView: NSView {
 
     func update(_ fleet: Fleet) {
         let totals = fleet.totals, count = fleet.machines.count, online = fleet.machines.count(where: \.isOnline)
-        detail.stringValue = online == count ? "все на связи" : online == 0 ? "никто не отвечает" : "на связи \(online) из \(count)"
+        detail.show(online == count ? "все на связи" : online == 0 ? "никто не отвечает" : "на связи \(online) из \(count)")
         for column in resources.columns {
             var reading = totals.reading(column.section), bars: LoadBars?
             if column.form != .brief, column.section == .cpu || column.section == .gpu {

@@ -40,7 +40,8 @@ command that deletes. On Linux and on Macs without the app, `memory-lens-agent d
   that scan. Asking for a parent of a scanned folder starts a new scan.
 - `-n` sets the items per folder (default 20) and `-d` the levels (default 1). Keep both small:
   `omitted` and `omittedBytes` say what was left out.
-- `ageSeconds` tells how old the scan is. After something was deleted, pass `--refresh`.
+- `ageSeconds` tells how old the scan is. After something was deleted, pass `--refresh`: on macOS it
+  reads only folders that changed, so it is cheap. `--full` reads everything and is rarely needed.
 - `bytes` is space taken on the disk. Files with several names count once. Copies made by APFS
   cloning count in full, so deleting one may free less.
 - `unreadableFolders` above zero means some folders are missing from the totals, on macOS usually

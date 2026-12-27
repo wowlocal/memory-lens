@@ -92,7 +92,9 @@ private func write(_ megabytes: Int, _ url: URL) throws {
                                   items: [.init(name: "б", isFolder: true, allocated: 8192, files: 3, inside: [.init(name: "in", isFolder: false, allocated: 4096, files: 0)]), .init(name: "f", isFolder: false, allocated: 4096, files: 0)],
                                   omitted: 2, omittedBytes: 77)
     let replies: [DiskReply] = [.scanning(files: 1, allocated: 2), .folder(folder),
-                                .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x"), .failed]
+                                .volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/Users/x", places: [
+                                    .init(kind: .gradle, path: "/Users/x/.gradle", allocated: 8192), .init(kind: .npm, path: "/Users/x/.npm", allocated: 0),
+                                    .init(kind: .homebrew, path: "/opt/homebrew", allocated: nil)]), .failed]
     var bytes: [UInt8] = []
     for reply in replies {
         var writer = WireWriter()
@@ -107,3 +109,118 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     #expect(received == replies && buffer.isEmpty)
     #expect(DiskVolumes.list().contains { $0.path == "/" && $0.total > $0.free })
 }
+
+@Test func placesAreReadFromOldAndNewerAgents() throws {
+    var writer = WireWriter()
+    DiskReply.volumes([.init(path: "/", name: "", total: 1 << 40, free: 1 << 30)], home: "/h", places: [.init(kind: .npm, path: "/h/.npm", allocated: nil)])
+        .write(to: &writer)
+    var bytes = writer.bytes
+    let place = 1 + 1 + 6 + 1  // kind, length, "~/.npm", size
+    // An agent before 2.3 ends after the volumes.
+    var old = WireReader(Array(bytes.dropLast(place + 1)))
+    guard case let .volumes(volumes, _, places) = try DiskReply(from: &old) else { Issue.record("not volumes"); return }
+    #expect(volumes.count == 1 && places.isEmpty)
+    // A kind this version has never heard of.
+    bytes[bytes.count - place] = 250
+    var newer = WireReader(bytes)
+    guard case let .volumes(_, _, unknown) = try DiskReply(from: &newer) else { Issue.record("not volumes"); return }
+    #expect(unknown.isEmpty && newer.remaining == 0)
+}
+
+@Test func placesExistAndTheLargestComeFirst() throws {
+    let home = try makeFolder(), store = try makeFolder()
+    defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }
+    for name in [".gradle", ".npm", ".cargo"] { try write(1, home.appending(path: "\(name)/file")) }
+    let cache = DiskCache(directory: store.path)
+    let before = DiskPlaces.list(home: home.path, cache: cache).filter { $0.path.hasPrefix(home.path) }
+    #expect(before.map(\.kind) == [.gradle, .npm, .cargo] && before.allSatisfy { $0.allocated == nil })
+    // After a scan the sizes are known, and these are too small to mention.
+    cache.save(try #require(DiskScanner(home.path)?.run()))
+    let after = DiskPlaces.list(home: home.path, cache: cache).filter { $0.path.hasPrefix(home.path) }
+    #expect(after.map(\.kind) == [.home] && after[0].allocated ?? 0 > 0 && after[0].scannedAt > 0)
+    let arranged = DiskPlaces.arrange([.init(kind: .npm, path: "/a", allocated: nil), .init(kind: .go, path: "/b", allocated: 1 << 30),
+                                       .init(kind: .rust, path: "/c", allocated: 1 << 40), .init(kind: .bun, path: "/d", allocated: 1)])
+    #expect(arranged.map(\.path) == ["/c", "/b", "/a"])
+}
+
+/// Everything an update must notice, compared with a scan from nothing.
+private func change(_ root: URL) throws {
+    let files = FileManager.default
+    try write(3, root.appending(path: "same/deep/new"))
+    try files.removeItem(at: root.appending(path: "gone"))
+    try files.moveItem(at: root.appending(path: "moved"), to: root.appending(path: "same/arrived"))
+    try write(5, root.appending(path: "added/one/two/file"))
+    try files.removeItem(at: root.appending(path: "links/a"))
+    try write(4, root.appending(path: "small/x/y/file"))
+}
+
+private func makeTree() throws -> URL {
+    let root = URL(fileURLWithPath: try #require(realpath(try makeFolder().path, nil).map { String(cString: $0) }))
+    for (size, name) in [(2, "same/deep/file"), (2, "gone/inside/file"), (3, "moved/inside/file"), (2, "moved/inside/more"), (2, "links/a"), (6, "untouched/file"), (2, "links/other/b")] {
+        try write(size, root.appending(path: name))
+    }
+    try FileManager.default.createDirectory(at: root.appending(path: "small/x/y"), withIntermediateDirectories: true)
+    try FileManager.default.linkItem(at: root.appending(path: "moved/inside/file"), to: root.appending(path: "links/other/same"))
+    return root
+}
+
+private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
+    var paths = [root], result: [String: [UInt64]] = [:]
+    for index in tree.folders.indices {
+        if index > 0 { paths.append(paths[Int(tree.folders[index].parent)] + "/" + String(decoding: tree.name(index), as: UTF8.self)) }
+        // Which of its folders a file with two names counts for depends on the order.
+        result[paths[index]] = [tree.folders[index].allocated, UInt64(tree.folders[index].files)]
+    }
+    return result
+}
+
+@Test func anUpdateEqualsAFullScan() throws {
+    let root = try makeTree()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let old = try #require(DiskScanner(root.path)?.run())
+    try change(root)
+    let changed = Set(["", "/same", "/same/deep", "/gone", "/gone/inside", "/moved", "/added", "/added/one/two", "/links", "/small/x/y"].map { root.path + $0 })
+    let new = try #require(DiskScanner(root.path)?.update(old, changed: changed, whole: []))
+    let full = try #require(DiskScanner(root.path)?.run())
+    #expect(new.allocated == full.allocated && new.files == full.files)
+    let (left, right) = (summary(new, root.path), summary(full, root.path))
+    #expect(Set(left.keys) == Set(right.keys))
+    for name in ["/same/deep", "/added", "/small", "/untouched"] { #expect(left[root.path + name] == right[root.path + name]) }
+    // Again without any change.
+    let again = try #require(DiskScanner(root.path)?.update(new, changed: [], whole: []))
+    #expect(summary(again, root.path) == left)
+}
+
+@Test func oneFolderCanBeCountedAgain() throws {
+    let root = try makeTree(), store = try makeFolder()
+    defer { [root, store].forEach { try? FileManager.default.removeItem(at: $0) } }
+    var old = try #require(DiskScanner(root.path)?.run())
+    old.scannedAt = 1000
+    try change(root)
+    let new = try #require(DiskScanner(root.path)?.recount(root.path + "/same", in: old))
+    let same = try #require(new.index(of: root.path + "/same"))
+    #expect(new.folders[same].allocated >= 5 << 20 && new.time(of: same) > 1000 && new.time(of: 0) == 1000)
+    // The others stay as they were, even those that are gone.
+    #expect(new.index(of: root.path + "/gone") != nil && new.index(of: root.path + "/added") == nil)
+    let cache = DiskCache(directory: store.path)
+    cache.save(new)
+    let loaded = try #require(cache.load(covering: root.path))
+    #expect(loaded.recounted == new.recounted && loaded.origin == new.origin && summary(loaded, root.path) == summary(new, root.path))
+    #expect(Set(loaded.links.map(\.inode)) == Set(new.links.map(\.inode)))
+}
+
+#if os(macOS)
+@Test func theJournalTellsWhatChanged() async throws {
+    let root = try makeTree()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try await Task.sleep(for: .seconds(2))
+    let old = try #require(DiskScanner(root.path)?.run())
+    try #require(old.origin != nil)
+    try change(root)
+    try await Task.sleep(for: .seconds(2))
+    let new = try #require(DiskScanner(root.path)?.update(old))
+    let full = try #require(DiskScanner(root.path)?.run())
+    #expect(new.allocated == full.allocated && new.files == full.files)
+    #expect(new.origin?.fullScanAt == old.origin?.fullScanAt)
+}
+#endif

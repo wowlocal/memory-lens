@@ -25,26 +25,12 @@ extension DiskKind {
 /// A folder's contents as areas, colored by the kind of data. Big folders show what is inside
 /// them. A click goes in, and the tile grows to fill the map.
 final class TreemapView: NSView {
-    private struct Tile {
-        var title: String
-        var path: String
-        var bytes: UInt64
-        var isFolder: Bool
-        var kind: DiskKind
-        /// Row of the list next to the map.
-        var row: Int?
-        var frame = NSRect.zero
-        var level = 0
-        var hasInside = false
-    }
-
     var onOpen: ((String) -> Void)?
     var onHover: ((Int?) -> Void)?
     private var folder: DiskReply.Folder?
     private var kinds: [DiskKind] = []
-    private var tiles: [Tile] = []
+    private var tiles: [TreemapTile] = []
     private var hovered: Int?
-    private static let header: CGFloat = 24
 
     override var isFlipped: Bool { true }
 
@@ -61,20 +47,6 @@ final class TreemapView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    /// Folder kinds by row, from the names and, for a folder whose name says nothing, from the
-    /// largest part inside it.
-    static func kinds(of folder: DiskReply.Folder) -> [DiskKind] {
-        let base = folder.path == "/" ? "" : folder.path
-        return folder.items.map { item in
-            let path = "\(base)/\(item.name)", kind = DiskKind.of(path, isFolder: item.isFolder)
-            guard kind == .other || kind == .system, !item.inside.isEmpty else { return kind }
-            var sums: [DiskKind: UInt64] = [:]
-            for part in item.inside { sums[DiskKind.of("\(path)/\(part.name)", isFolder: part.isFolder), default: 0] += part.allocated }
-            guard let main = sums.max(by: { $0.value < $1.value }), main.value * 2 > item.allocated else { return kind }
-            return main.key == .other ? kind : main.key
-        }
-    }
 
     func show(_ folder: DiskReply.Folder?, kinds: [DiskKind]) {
         let previous = self.folder
@@ -105,85 +77,7 @@ final class TreemapView: NSView {
         tiles = []
         needsDisplay = true
         guard let folder, bounds.width > 1 else { return }
-        let base = folder.path == "/" ? "" : folder.path
-        // What is too small to see or hit is gathered into one tile.
-        let smallest = folder.allocated / 1500
-        var outer: [Tile] = [], rest = folder.omittedBytes
-        for (row, item) in folder.items.enumerated() where item.allocated > 0 {
-            guard item.allocated >= smallest, outer.count < 160 else {
-                rest += item.allocated
-                continue
-            }
-            outer.append(Tile(title: item.name, path: "\(base)/\(item.name)", bytes: item.allocated, isFolder: item.isFolder,
-                              kind: kinds.indices.contains(row) ? kinds[row] : .other, row: row))
-        }
-        if rest > 0 { outer.append(Tile(title: "Остальное", path: "", bytes: rest, isFolder: false, kind: .other, row: nil)) }
-        outer.sort { $0.bytes > $1.bytes }
-        for (tile, frame) in zip(outer, Self.squarify(outer.map { Double($0.bytes) }, in: bounds)) {
-            var tile = tile
-            tile.frame = frame
-            let inside = tile.row.map { folder.items[$0].inside } ?? []
-            let area = NSRect(x: frame.minX + 4, y: frame.minY + Self.header, width: frame.width - 8, height: frame.height - Self.header - 4)
-            tile.hasInside = !inside.isEmpty && area.width > 90 && area.height > 60
-            tiles.append(tile)
-            guard tile.hasInside else { continue }
-            var parts = inside.filter { $0.allocated * 200 >= tile.bytes }.map { part in
-                Tile(title: part.name, path: "\(tile.path)/\(part.name)", bytes: part.allocated, isFolder: part.isFolder,
-                     kind: DiskKind.of("\(tile.path)/\(part.name)", isFolder: part.isFolder), row: tile.row, level: 1)
-            }
-            let left = tile.bytes - min(tile.bytes, parts.reduce(0) { $0 + $1.bytes })
-            if left * 200 >= tile.bytes { parts.append(Tile(title: "Остальное", path: "", bytes: left, isFolder: false, kind: tile.kind, row: tile.row, level: 1)) }
-            parts.sort { $0.bytes > $1.bytes }
-            for (part, frame) in zip(parts, Self.squarify(parts.map { Double($0.bytes) }, in: area)) {
-                var part = part
-                part.frame = frame
-                if part.kind == .other || part.kind == .system { part.kind = tile.kind }
-                tiles.append(part)
-            }
-        }
-    }
-
-    /// Fills the rectangle row by row and keeps the tiles close to squares, after Bruls, Huizing
-    /// and van Wijk. `sizes` must fall.
-    static func squarify(_ sizes: [Double], in area: NSRect) -> [NSRect] {
-        let total = sizes.reduce(0, +)
-        guard total > 0, area.width > 0, area.height > 0 else { return sizes.map { _ in .zero } }
-        let scale = area.width * area.height / total
-        var result: [NSRect] = [], left = area, start = 0
-        func worst(_ sum: Double, _ smallest: Double, _ largest: Double, _ side: Double) -> Double {
-            max(side * side * largest / (sum * sum), sum * sum / (side * side * smallest))
-        }
-        while start < sizes.count {
-            let side = Double(min(left.width, left.height))
-            guard side > 0 else {
-                result += sizes[start...].map { _ in .zero }
-                break
-            }
-            let first = sizes[start] * scale
-            var end = start + 1, sum = first
-            while end < sizes.count {
-                let next = sizes[end] * scale
-                guard next > 0, worst(sum + next, next, first, side) <= worst(sum, sizes[end - 1] * scale, first, side) else { break }
-                sum += next
-                end += 1
-            }
-            let thickness = sum / side
-            var offset = 0.0
-            for index in start..<end {
-                let length = sizes[index] * scale / thickness
-                result.append(left.width >= left.height
-                    ? NSRect(x: left.minX, y: left.minY + offset, width: thickness, height: length)
-                    : NSRect(x: left.minX + offset, y: left.minY, width: length, height: thickness))
-                offset += length
-            }
-            if left.width >= left.height {
-                left = NSRect(x: left.minX + thickness, y: left.minY, width: max(0, left.width - thickness), height: left.height)
-            } else {
-                left = NSRect(x: left.minX, y: left.minY + thickness, width: left.width, height: max(0, left.height - thickness))
-            }
-            start = end
-        }
-        return result
+        tiles = TreemapTile.tiles(of: folder, kinds: kinds, in: bounds)
     }
 
     // MARK: Drawing
@@ -206,7 +100,7 @@ final class TreemapView: NSView {
         }
     }
 
-    private func drawLabel(_ tile: Tile, in frame: NSRect) {
+    private func drawLabel(_ tile: TreemapTile, in frame: NSRect) {
         let text = frame.insetBy(dx: 8, dy: 5)
         guard text.width > 44, text.height > 14 else { return }
         let isLarge = tile.level == 0 && frame.width > 220 && frame.height > 120 && !tile.hasInside

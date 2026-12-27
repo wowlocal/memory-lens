@@ -29,8 +29,8 @@ public struct DiskReport: Sendable {
     public init?(_ tree: DiskTree, path: String, limit: Int, depth: Int = 1, previews: Bool = false) {
         guard let index = tree.index(of: path) else { return nil }
         self.path = path
-        scannedAt = tree.scannedAt
-        unreadable = tree.unreadable
+        scannedAt = tree.time(of: index)
+        unreadable = Int(tree.folders[index].unreadable)
         isPartial = tree.isPartial
         allocated = tree.folders[index].allocated
         files = Int(tree.folders[index].files)

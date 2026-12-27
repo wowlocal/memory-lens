@@ -400,7 +400,7 @@ final class SwapCardView: NSView {
         if value.stringValue != text { value.stringValue = text }
         sparkline.update(history, uptime: uptime)
         placeholder.isHidden = !history.isEmpty
-        let latest = history.last.flatMap { uptime - $0.time < MemoryMonitor.systemInterval ? $0.rates : nil }
+        let latest = history.last.flatMap { uptime - $0.time < MemoryMonitor.interval ? $0.rates : nil }
         readRate.stringValue = latest.map { Format.rate($0.read) } ?? "—"
         writeRate.stringValue = latest.map { Format.rate($0.written) } ?? "—"
         setAccessibilityValue("\(text), чтение \(readRate.stringValue), запись \(writeRate.stringValue) страниц в секунду")

@@ -83,10 +83,35 @@ public enum DiskReply: Equatable, Sendable {
         }
     }
 
+    /// A folder that often grows large, such as a build cache, and is there on this machine.
+    public struct Place: Equatable, Sendable {
+        public enum Kind: UInt8, CaseIterable, Sendable {
+            case xcodeBuilds = 1, simulators, simulatorImages, deviceSupport, xcodeArchives, appCaches, toolCaches, gradle, maven, docker, orbstack,
+                 androidSDK, androidEmulators, npm, pnpm, bun, cargo, rust, go, homebrew, ollama, lmStudio, huggingFace, phoneBackups,
+                 downloads, trash, applications, serviceCaches, logs,
+                 // The main places too, when their size is known from an earlier scan.
+                 home, wholeDisk
+        }
+
+        public var kind: Kind
+        public var path: String
+        /// From the last scan. Nil when none covers the folder.
+        public var allocated: UInt64?
+        /// Unix seconds of that scan.
+        public var scannedAt: UInt64
+
+        public init(kind: Kind, path: String, allocated: UInt64?, scannedAt: UInt64 = 0) {
+            self.scannedAt = scannedAt
+            self.kind = kind
+            self.path = path
+            self.allocated = allocated
+        }
+    }
+
     case scanning(files: UInt64, allocated: UInt64)
     case folder(Folder)
     /// The home folder of the agent's user is where a look usually starts.
-    case volumes([Volume], home: String)
+    case volumes([Volume], home: String, places: [Place])
     case failed
 
     public func write(to writer: inout WireWriter) {
@@ -104,7 +129,7 @@ public enum DiskReply: Equatable, Sendable {
             writer.byte(folder.isPartial ? 1 : 0)
             writer.varint(folder.items.count)
             folder.items.forEach { $0.write(to: &writer) }
-        case let .volumes(volumes, home):
+        case let .volumes(volumes, home, places):
             writer.byte(2)
             writer.string(home)
             writer.varint(volumes.count)
@@ -113,6 +138,14 @@ public enum DiskReply: Equatable, Sendable {
                 writer.string(volume.name)
                 writer.varint(volume.total >> 12)
                 writer.varint(volume.free >> 12)
+            }
+            // Apps before 3.2 stop reading here.
+            writer.varint(places.count)
+            for place in places {
+                writer.byte(place.kind.rawValue)
+                writer.string(place.path.hasPrefix(home + "/") ? "~" + place.path.dropFirst(home.count) : place.path)
+                writer.varint(place.allocated.map { ($0 >> 12) + 1 } ?? 0)
+                if place.allocated != nil { writer.varint(place.scannedAt) }
             }
         case .failed: writer.byte(3)
         }
@@ -143,7 +176,17 @@ public enum DiskReply: Equatable, Sendable {
                 volumes.append(Volume(path: try reader.string(limit: 16_384), name: try reader.string(limit: 1024).singleLine(),
                                       total: try pages(&reader), free: try pages(&reader)))
             }
-            self = .volumes(volumes, home: home)
+            var places: [Place] = []
+            if reader.remaining > 0 {  // agents before 2.3 send no places
+                for _ in 0..<(try reader.count(minimumSize: 3)) {
+                    let kind = Place.Kind(rawValue: try reader.byte()), path = try reader.string(limit: 16_384), size = try pages(&reader)
+                    let scannedAt = size > 0 ? try reader.varint() : 0
+                    // A newer agent may know places this app has no name for.
+                    guard let kind else { continue }
+                    places.append(Place(kind: kind, path: path.hasPrefix("~") ? home + path.dropFirst() : path, allocated: size == 0 ? nil : size - 4096, scannedAt: scannedAt))
+                }
+            }
+            self = .volumes(volumes, home: home, places: places)
         default: self = .failed
         }
     }

@@ -71,5 +71,6 @@ private func averages(_ cpu: UInt16) -> HostAverages {
     #expect(averages.cpu != nil && averages.memory > 0)
     #expect(averages.topCPU.count <= History.topCount)
     #expect(ProgramNames.program("/Applications/Google Chrome.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper") == "Google Chrome")
+    #expect(ProgramNames.program("/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python") == "Python")
     #expect(ProgramNames.program("/usr/bin/python3") == "python3" && ProgramNames.program("kworker/0") == "kworker/0")
 }
