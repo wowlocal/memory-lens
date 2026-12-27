@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+import LensWire
 @testable import MemoryLensCore
 
 @Test func physicalMemoryRemovesSpeculativeOverlap() throws {
@@ -290,13 +291,19 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
 }
 
 @Test func diskKindsFollowTheNearestHint() {
-    #expect(DiskKind.of("/Users/x/Developer/app/node_modules", isFolder: true) == .code)
+    #expect(DiskKind.of("/Users/x/Developer/app/node_modules", isFolder: true) == .caches)
     #expect(DiskKind.of("/Users/x/Library/Caches/com.x", isFolder: true) == .caches)
     #expect(DiskKind.of("/Applications/Xcode.app/Contents", isFolder: true) == .apps)
     #expect(DiskKind.of("/Users/x/Movies/a.mov", isFolder: false) == .media)
     #expect(DiskKind.of("/Users/x/Downloads/big.dmg", isFolder: false) == .archives)
     #expect(DiskKind.of("/usr/share/misc", isFolder: true) == .system)
     #expect(DiskKind.of("/Users/x/stuff", isFolder: true) == .other)
+    func item(_ name: String, _ origin: DiskReply.Origin?) -> DiskReply.Item { .init(name: name, isFolder: true, allocated: 1, files: 1, origin: origin) }
+    #expect(DiskKind.of(item("out", .rebuildable), at: "/Users/x/Developer/app/out") == .caches)
+    #expect(DiskKind.of(item("data", .untracked), at: "/Users/x/Developer/app/data") == .other)
+    let list = DiskReply.Folder(path: DiskReply.Origin.rebuildable.prefix + "/Users/x", scannedAt: 0, allocated: 1, files: 1, unreadable: 0, isPartial: false,
+                                items: [item("Developer/app/target", .rebuildable)], omitted: 0, omittedBytes: 0)
+    #expect(list.path(of: list.items[0]) == "/Users/x/Developer/app/target" && list.shortName(of: list.items[0]) == "app/target")
 }
 
 @Test func loadNobodyOwnsGetsARow() throws {

@@ -5,6 +5,8 @@ public struct DiskTree: Sendable {
         var parent: Int32
         var nameStart: UInt32
         var nameLength: UInt16
+        /// What the folder is, in bits. See `ProjectBuilds.swift`.
+        var marks: UInt8 = 0
         /// Everything inside, however deep.
         var allocated: UInt64
         var files: UInt32
@@ -39,6 +41,8 @@ public struct DiskTree: Sendable {
     public internal(set) var scannedAt: UInt64
     /// Private folders were passed over.
     public internal(set) var isPartial = false
+    /// False for scans of agents before 2.4, which did not look for builds.
+    var knowsBuilds = true
     /// Parents come before their children.
     var folders: [Folder]
     var names: [UInt8]
@@ -67,6 +71,9 @@ public struct DiskTree: Sendable {
             folders[parent].allocated += folders[index].allocated
             folders[parent].files = folders[parent].files &+ folders[index].files
             folders[parent].unreadable = folders[parent].unreadable &+ folders[index].unreadable
+            if folders[index].allocated < Self.smallest, folders[index].marks & (Folder.isRepository | Folder.hadRepository) != 0 {
+                folders[parent].marks |= Folder.hadRepository
+            }
         }
         var place = [Int32](repeating: -1, count: folders.count), kept: [Folder] = [], text: [UInt8] = []
         for index in folders.indices where index == 0 || folders[index].allocated >= Self.smallest {
@@ -88,6 +95,7 @@ public struct DiskTree: Sendable {
         recounted = recounted.compactMap { place[Int($0.folder)] < 0 ? nil : .init(folder: place[Int($0.folder)], scannedAt: $0.scannedAt) }
         folders = kept
         names = text
+        findBuilds()
     }
 
     /// Turns the sums back into what each folder holds itself, with the small folders that were

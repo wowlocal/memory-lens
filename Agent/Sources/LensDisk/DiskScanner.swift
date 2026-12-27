@@ -234,7 +234,7 @@ public final class DiskScanner: @unchecked Sendable {
                 }
             }
             dirty = dirty.filter { !removed.contains(Int32($0)) }
-            for index in dirty { (tree.folders[index].allocated, tree.folders[index].files, tree.folders[index].unreadable) = (0, 0, 0) }
+            for index in dirty { (tree.folders[index].allocated, tree.folders[index].files, tree.folders[index].unreadable, tree.folders[index].marks) = (0, 0, 0, 0) }
             waiting = dirty.map(Int32.init)
             self.known = known
         }
@@ -249,7 +249,8 @@ public final class DiskScanner: @unchecked Sendable {
             known = nil
         }
         // Then everything inside the new ones. A folder that moved is new in its new place.
-        if locked({ !waiting.isEmpty && !isCancelled }) { walk(threads) }
+        // A thread left from the first walk may already have taken the only one.
+        if locked({ (!waiting.isEmpty || working > 0) && !isCancelled }) { walk(threads) }
         return locked {
             guard !isCancelled else { return nil }
             tree.links = links.map { .init(inode: $0.key, folder: $0.value) }
@@ -282,12 +283,13 @@ public final class DiskScanner: @unchecked Sendable {
         var path: [CChar] = []
         var found: [(name: [UInt8], entry: DiskEntry)] = [], linked: [DiskEntry] = []
         while let folder = next(&path, for: id) {
-            var allocated: UInt64 = 0, files: UInt32 = 0
+            var allocated: UInt64 = 0, files: UInt32 = 0, marks: UInt8 = 0
             found.removeAll(keepingCapacity: true)
             linked.removeAll(keepingCapacity: true)
             willRead?(path)
             // A folder with a million files takes its time, but answers.
             let isReadable = reader.read(path, progress: { self.locked { if self.reading[id] != nil { self.reading[id]?.since = self.second } } }) { entry in
+                marks |= DiskTree.Folder.mark(for: entry.name)
                 if entry.isDirectory {
                     allocated += entry.allocated
                     if !entry.isDataless, !entry.isMountPoint, devices.contains(entry.device & 0xFFFF_FFFF) { found.append((entry.name, entry)) }
@@ -299,7 +301,7 @@ public final class DiskScanner: @unchecked Sendable {
                 }
             }
             if !skipped.isEmpty, !found.isEmpty { skipPrivate(&found, in: path) }
-            guard finish(folder, for: id, isReadable: isReadable, allocated: allocated, files: files, found: found, linked: linked) else { return }
+            guard finish(folder, for: id, isReadable: isReadable, allocated: allocated, files: files, marks: marks, found: found, linked: linked) else { return }
         }
     }
 
@@ -338,7 +340,7 @@ public final class DiskScanner: @unchecked Sendable {
     }
 
     /// False when the folder was given up meanwhile, and this worker with it.
-    private func finish(_ folder: Int32, for id: Int, isReadable: Bool, allocated: UInt64, files: UInt32,
+    private func finish(_ folder: Int32, for id: Int, isReadable: Bool, allocated: UInt64, files: UInt32, marks: UInt8,
                         found: [(name: [UInt8], entry: DiskEntry)], linked: [DiskEntry]) -> Bool {
         locked {
             guard reading.removeValue(forKey: id) != nil else { return false }
@@ -356,6 +358,7 @@ public final class DiskScanner: @unchecked Sendable {
                 }
             }
             add(allocated, files: files, to: folder)
+            tree.folders[Int(folder)].marks = marks
             if !isReadable { tree.folders[Int(folder)].unreadable += 1 }
             for (name, _) in found {
                 if known == nil { waiting.append(Int32(tree.folders.count)) } else { fresh.append(Int32(tree.folders.count)) }

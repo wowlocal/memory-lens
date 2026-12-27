@@ -5,7 +5,17 @@ package enum DiskKind: Int, CaseIterable, Sendable {
     case code, archives, documents, caches, media, system, apps, other
 
     package var title: String {
-        ["Код и сборки", "Образы и архивы", "Документы", "Кэши", "Медиа", "Система", "Приложения", "Прочее"][rawValue]
+        ["Код и инструменты", "Образы и архивы", "Документы", "Сборки и кэши", "Медиа", "Система", "Приложения", "Прочее"][rawValue]
+    }
+
+    /// An agent that knows what builds left behind is right about it, whatever the name says.
+    package static func of(_ item: DiskReply.Item, at path: String) -> DiskKind {
+        switch item.origin {
+        case .rebuildable: .caches
+        // Recordings inside of a project are no code. Only the last name can tell what it is.
+        case .untracked: of("/x/" + (path.split(separator: "/").last ?? ""), isFolder: item.isFolder)
+        case nil: of(path, isFolder: item.isFolder)
+        }
     }
 
     /// `path` is absolute. The nearest telling part of it decides: a cache inside an app is a
@@ -28,12 +38,11 @@ package enum DiskKind: Int, CaseIterable, Sendable {
     /// Kinds of a folder's items by row, from the names and, for a folder whose name says nothing,
     /// from the largest part inside it.
     package static func all(in folder: DiskReply.Folder) -> [DiskKind] {
-        let base = folder.path == "/" ? "" : folder.path
         return folder.items.map { item in
-            let path = "\(base)/\(item.name)", kind = of(path, isFolder: item.isFolder)
+            let path = folder.path(of: item), kind = of(item, at: path)
             guard kind == .other || kind == .system, !item.inside.isEmpty else { return kind }
             var sums: [DiskKind: UInt64] = [:]
-            for part in item.inside { sums[of("\(path)/\(part.name)", isFolder: part.isFolder), default: 0] += part.allocated }
+            for part in item.inside { sums[of(part, at: "\(path)/\(part.name)"), default: 0] += part.allocated }
             guard let main = sums.max(by: { $0.value < $1.value }), main.value * 2 > item.allocated else { return kind }
             return main.key == .other ? kind : main.key
         }
@@ -52,11 +61,11 @@ package enum DiskKind: Int, CaseIterable, Sendable {
 
     private static let names: [String: DiskKind] = {
         let lists: [DiskKind: String] = [
-            .code: "developer projects src source repos code workspace node_modules .git .cargo .rustup .gradle .m2 .npm .pnpm-store .swiftpm .build build target deriveddata xcode toolchains platforms coresimulator go cellar homebrew android sdk venv .venv site-packages vendor pods pyenv .pyenv nvm .nvm",
+            .code: "developer projects src source repos code workspace .git .rustup xcode toolchains platforms coresimulator go cellar homebrew android sdk site-packages vendor pyenv .pyenv nvm .nvm",
             .archives: "docker orbstack containers.raw .orbstack .docker virtualmachines libvirt images backups mobilesync overlay2 containerd",
             .documents: "documents desktop mail messages notes books",
-            .caches: "caches .cache cache tmp temp logs log .trash trash journal diagnosticreports",
-            .media: "pictures photos movies music videos podcasts tv",
+            .caches: "builds: node_modules .cargo .gradle .m2 .npm .pnpm-store .swiftpm .build build target deriveddata venv .venv pods __pycache__ caches .cache cache tmp temp logs log .trash trash journal diagnosticreports",
+            .media: "pictures photos movies music videos podcasts tv recordings",
             .apps: "applications snap flatpak steamapps",
         ]
         return Dictionary(lists.flatMap { kind, list in list.split(separator: " ").map { (String($0), kind) } }, uniquingKeysWith: { first, _ in first })

@@ -1,4 +1,5 @@
 import LensSampling
+import LensWire
 
 /// `disk` of `memory-lens` and `memory-lens-agent`: the same words and output on every system.
 public enum DiskCommand {
@@ -9,17 +10,22 @@ public enum DiskCommand {
 
       -n, --limit N     Items per folder (default 20)
       -d, --depth N     Levels to show (default 1, at most 5)
+      -b, --builds      Instead of the items: all folders inside, however deep, that builds left behind
+      -u, --untracked   The same for other folders that git ignores
       -r, --refresh     Bring the last scan up to date. On macOS only folders that changed are read
       --full            Scan everything again
       --threads N       Threads to scan with (default \(DiskScanner.defaultThreads) here)
       --max-age MIN     Scan again if the last scan is older (default 1440)
       --json            One JSON object: path, bytes, files, scannedAt, ageSeconds, unreadableFolders,
-                        isPartial, omitted, omittedBytes, items [{name, type, bytes, files, items}]
+                        isPartial, omitted, omittedBytes, items [{name, type, bytes, files, origin, items}]
+
+    Origin tells where a folder comes from. "rebuildable" was made by a build tool, which can make it again.
+    "untracked" is ignored by git: often a build as well, but maybe the only copy. Look first.
     """
 
     public static func run(_ arguments: [String]) -> Int32 {
         var path = getenv("HOME").map { String(cString: $0) } ?? "/"
-        var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false, isFull = false
+        var limit = 20, depth = 1, threads = DiskScanner.defaultThreads, maximumAge: UInt64 = 1440, isJSON = false, refresh = false, isFull = false, all: DiskReply.Origin?
         var rest = arguments[...]
         func fail(_ text: String) -> Int32 {
             fputs("disk: \(text)\n", stderr)
@@ -29,6 +35,8 @@ public enum DiskCommand {
             switch argument {
             case "--json": isJSON = true
             case "-r", "--refresh": refresh = true
+            case "-b", "--builds": all = .rebuildable
+            case "-u", "--untracked": all = .untracked
             case "--full": (refresh, isFull) = (true, true)
             case "-h", "--help":
                 print(usage)
@@ -50,18 +58,21 @@ public enum DiskCommand {
         path = String(cString: resolved)
         free(resolved)
 
+        func report(_ tree: DiskTree, _ path: String) -> DiskReport? {
+            all.map { DiskReport(tree, all: $0, in: path, limit: limit) } ?? DiskReport(tree, path: path, limit: limit, depth: depth)
+        }
         let cache = DiskCache()
         if !refresh, let tree = cache?.load(covering: path), Clock.now() <= tree.scannedAt + maximumAge * 60,
-           let report = DiskReport(tree, path: path, limit: limit, depth: depth) {
+           let report = report(tree, path) {
             print(isJSON ? json(report) : text(report))
             return 0
         }
-        if !isFull, let tree = cache?.updated(covering: path, threads: threads), let report = DiskReport(tree, path: path, limit: limit, depth: depth) {
+        if !isFull, let tree = cache?.updated(covering: path, threads: threads), let report = report(tree, path) {
             print(isJSON ? json(report) : text(report))
             return 0
         }
         guard let scanner = DiskScanner(path) else { return fail("not a readable folder: \(path)") }
-        guard let tree = scanner.run(threads: threads), let report = DiskReport(tree, path: path, limit: limit, depth: depth) else { return fail("scan failed") }
+        guard let tree = scanner.run(threads: threads), let report = report(tree, path) else { return fail("scan failed") }
         cache?.save(tree)
         print(isJSON ? json(report) : text(report))
         return 0
@@ -83,19 +94,28 @@ public enum DiskCommand {
 
     static func text(_ report: DiskReport) -> String {
         let age = Clock.now() - min(Clock.now(), report.scannedAt)
-        var lines = ["\(report.path): \(size(report.allocated)) in \(report.files) files, scanned \(age < 60 ? "just now" : "\(age / 60) min ago")"]
-        func add(_ items: [DiskReport.Item], _ indent: Int) {
+        let list = DiskReply.Origin.list(report.path)
+        var lines = ["\(list.map { ($0.origin == .rebuildable ? "Builds in " : "Ignored by git in ") + $0.folder } ?? report.path): \(size(report.allocated)) in \(report.files) files, scanned \(age < 60 ? "just now" : "\(age / 60) min ago")"]
+        func add(_ items: [DiskReport.Item], _ indent: Int, _ parent: DiskReply.Origin? = nil) {
             for item in items {
                 let share = report.allocated > 0 ? item.allocated * 1000 / report.allocated : 0
-                lines.append("\(pad(size(item.allocated), 11)) \(pad("\(share / 10).\(share % 10)%", 7))  \(String(repeating: "  ", count: indent))\(clean(item.name))\(item.isFolder ? "/" : "")")
-                add(item.items, indent + 1)
+                lines.append("\(pad(size(item.allocated), 11)) \(pad("\(share / 10).\(share % 10)%", 7))  \(String(repeating: "  ", count: indent))\(clean(item.name))\(item.isFolder ? "/" : "")\(item.origin != parent ? note(item.origin) : "")")
+                add(item.items, indent + 1, item.origin)
             }
         }
-        add(report.items, 0)
+        add(report.items, 0, list?.origin)
         if report.omittedBytes > 0 { lines.append("\(pad(size(report.omittedBytes), 11))          everything else") }
         if report.unreadable > 0 { lines.append("\(report.unreadable) folders could not be read") }
         if report.isPartial { lines.append(partialNote) }
         return lines.joined(separator: "\n")
+    }
+
+    private static func note(_ origin: DiskReply.Origin?) -> String {
+        switch origin {
+        case .rebuildable: "  (can be rebuilt)"
+        case .untracked: "  (ignored by git)"
+        case nil: ""
+        }
     }
 
     /// File names may hold anything, including terminal commands.
@@ -122,11 +142,12 @@ public enum DiskCommand {
             "[" + items.map { item in
                 var fields = "\"name\":\(quote(item.name)),\"type\":\"\(item.isFolder ? "folder" : "file")\",\"bytes\":\(item.allocated)"
                 if item.isFolder { fields += ",\"files\":\(item.files)" }
+                if let origin = item.origin { fields += ",\"origin\":\"\(origin)\"" }
                 if !item.items.isEmpty { fields += ",\"items\":\(list(item.items))" }
                 return "{\(fields)}"
             }.joined(separator: ",") + "]"
         }
         let age = Clock.now() - min(Clock.now(), report.scannedAt)
-        return "{\"path\":\(quote(report.path)),\"bytes\":\(report.allocated),\"files\":\(report.files),\"scannedAt\":\(report.scannedAt),\"ageSeconds\":\(age),\"unreadableFolders\":\(report.unreadable),\"isPartial\":\(report.isPartial),\"omitted\":\(report.omitted),\"omittedBytes\":\(report.omittedBytes),\"items\":\(list(report.items))}"
+        return "{\"path\":\(quote(DiskReply.Origin.list(report.path)?.folder ?? report.path)),\"bytes\":\(report.allocated),\"files\":\(report.files),\"scannedAt\":\(report.scannedAt),\"ageSeconds\":\(age),\"unreadableFolders\":\(report.unreadable),\"isPartial\":\(report.isPartial),\"omitted\":\(report.omitted),\"omittedBytes\":\(report.omittedBytes),\"items\":\(list(report.items))}"
     }
 }

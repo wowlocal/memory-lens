@@ -32,7 +32,7 @@ public struct DiskCache {
 
     public func save(_ tree: DiskTree) {
         var writer = WireWriter(capacity: tree.names.count + tree.folders.count * 12)
-        writer.varint(4 as UInt64)
+        writer.varint(5 as UInt64)
         writer.string(tree.root)
         writer.varint(tree.scannedAt)
         writer.byte(tree.isPartial ? 1 : 0)
@@ -41,7 +41,8 @@ public struct DiskCache {
             let folder = tree.folders[index]
             writer.varint(UInt64(folder.parent + 1))
             writer.varint(folder.allocated)
-            writer.varint(UInt64(folder.files) << 1 | (folder.unreadable > 0 ? 1 : 0))
+            writer.varint(UInt64(folder.files) << 2 | (folder.marks != 0 ? 2 : 0) | (folder.unreadable > 0 ? 1 : 0))
+            if folder.marks != 0 { writer.byte(folder.marks) }
             if folder.unreadable > 0 { writer.varint(UInt64(folder.unreadable)) }
             writer.data(tree.name(index))
         }
@@ -98,20 +99,22 @@ public struct DiskCache {
     private static func decode(_ bytes: [UInt8], root: String) throws -> DiskTree? {
         var reader = WireReader(bytes)
         // Scans before version 4 on macOS could contain other volumes mounted inside the folder.
-        guard try reader.varint() == 4, try reader.string(limit: 1 << 16) == root else { return nil }
+        let version = try reader.varint()
+        guard version == 4 || version == 5, try reader.string(limit: 1 << 16) == root else { return nil }
         var tree = DiskTree(root: root, scannedAt: try reader.varint(), folders: [], names: [])
         tree.isPartial = try reader.byte() != 0
+        tree.knowsBuilds = version > 4
         let count = try reader.count(minimumSize: 4)
         tree.folders.reserveCapacity(count)
         for index in 0..<count {
             let parent = Int32(clamping: try reader.varint()) - 1
             guard index == 0 ? parent == -1 : parent >= 0 && parent < index else { return nil }
             let allocated = try reader.varint(), files = try reader.varint()
-            let isPlain = files & 1 == 0
+            let isPlain = files & 1 == 0, marks = version > 4 && files & 2 != 0 ? try reader.byte() : 0
             let unreadable: UInt32 = isPlain ? 0 : try reader.integer()
             let name = try reader.data(limit: 1 << 16 - 1)
-            tree.folders.append(.init(parent: parent, nameStart: UInt32(tree.names.count), nameLength: UInt16(name.count),
-                                      allocated: allocated, files: UInt32(truncatingIfNeeded: files >> 1), unreadable: unreadable))
+            tree.folders.append(.init(parent: parent, nameStart: UInt32(tree.names.count), nameLength: UInt16(name.count), marks: marks,
+                                      allocated: allocated, files: UInt32(truncatingIfNeeded: files >> (version > 4 ? 2 : 1)), unreadable: unreadable))
             tree.names.append(contentsOf: name)
         }
         guard count > 0 else { return nil }
@@ -138,4 +141,4 @@ public struct DiskCache {
     }
 }
 
-private func readBytes(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(descriptor, buffer, count) }
+func readBytes(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int { read(descriptor, buffer, count) }

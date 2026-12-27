@@ -35,12 +35,14 @@ extension DiskReply.Place {
         case .logs: "Журналы"
         case .home: "Домашняя папка"
         case .wholeDisk: "Весь диск"
+        case .projectBuilds: "Сборки и кэши проектов"
+        case .untracked: "Вне git"
         }
     }
 
     package var symbol: String {
         switch kind {
-        case .xcodeBuilds, .gradle, .maven: "hammer.fill"
+        case .xcodeBuilds, .gradle, .maven, .projectBuilds: "hammer.fill"
         case .simulators, .simulatorImages, .deviceSupport, .androidEmulators, .phoneBackups: "iphone"
         case .xcodeArchives: "archivebox.fill"
         case .appCaches, .toolCaches, .serviceCaches: "clock.arrow.circlepath"
@@ -53,14 +55,39 @@ extension DiskReply.Place {
         case .logs: "doc.text.fill"
         case .home: "house.fill"
         case .wholeDisk: "internaldrive.fill"
+        case .untracked: "questionmark.folder.fill"
         }
     }
 
     /// The path as people write it, with `~` for the home folder.
-    package func shortPath(home: String) -> String { path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path }
+    package func shortPath(home: String) -> String {
+        switch kind {
+        case .projectBuilds: return "target, node_modules, .build и другие, можно собрать заново"
+        case .untracked: return "Остальное из .gitignore: сборки, данные, записи"
+        default: break
+        }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
 }
 
 extension DiskReply.Folder {
+    /// Set for a list of folders from many places.
+    package var list: (origin: DiskReply.Origin, folder: String)? { DiskReply.Origin.list(path) }
+
+    package func path(of item: DiskReply.Item) -> String {
+        let base = list?.folder ?? path
+        return (base == "/" ? "" : base) + "/" + item.name
+    }
+
+    /// A name for a small place. In a list that is the project and the folder.
+    package func shortName(of item: DiskReply.Item) -> String { list != nil ? item.name.split(separator: "/").suffix(2).joined(separator: "/") : item.name }
+
+    /// What to know before deleting anything.
+    package var originNote: String? {
+        guard list?.origin == .untracked || items.contains(where: { $0.origin == .untracked }) else { return nil }
+        return "«Вне git» — то, что пропускает .gitignore. Это бывают и сборки, и данные в единственной копии."
+    }
+
     /// A folder that is still being counted, with what is known so far.
     package init(counting path: String, files: UInt64, allocated: UInt64, soFar: [DiskReply.Item]) {
         let shown = soFar.reduce(0) { $0 + $1.allocated }

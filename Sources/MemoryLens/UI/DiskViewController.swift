@@ -220,7 +220,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
                          symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill", path: volume.path,
                          used: volume.total > 0 ? Double(used) / Double(volume.total) : 0)
         }, folders: folders.filter { $0.kind != .home && $0.kind != .wholeDisk }.map { folder in
-            .init(title: folder.title, detail: folder.allocated.map(Format.bytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil)
+            .init(title: folder.title, detail: folder.allocated.map(Format.bytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil,
+                  hint: DiskReply.Origin.list(folder.path) == nil ? nil : folder.shortPath(home: home))
         }, counted: counted.map { "Размеры посчитаны \(Format.age(since: $0.scannedAt))" })
         places.lacksAccess = !lacksAccess.isEmpty
         display(places)
@@ -263,7 +264,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     #if DEBUG
     func openFolder(_ path: String) {
         root = path
-        rootName = path
+        rootName = folders.first { $0.path == path }?.title ?? path
         load(path, refresh: true)
     }
     #endif
@@ -441,7 +442,12 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             steps.append((String(part), path))
         }
         // Above the scanned folder a click would start another scan, so begin at the root.
-        let visible = steps.filter { root == "/" || $0.1 == root || $0.1.hasPrefix(root + "/") }.suffix(5)
+        var visible = steps.filter { root == "/" || $0.1 == root || $0.1.hasPrefix(root + "/") }.suffix(5)
+        if folder.list != nil {
+            visible = [(rootName, root)]
+        } else if let build = build(around: folder.path) {
+            visible = [(rootName, root), (build.name, build.path)] + steps.filter { $0.1.hasPrefix(build.path + "/") }.suffix(3)
+        }
         for (title, path) in visible {
             if !trail.arrangedSubviews.isEmpty { trail.addArrangedSubview(NSTextField.label("›", size: 14, color: .tertiaryLabelColor)) }
             let button = NSButton(title: title, target: self, action: #selector(openStep(_:)))
@@ -457,6 +463,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         } else if folder.unreadable > 0 {
             warning.isHidden = false
             warning.stringValue = "\(Format.plural(Int(folder.unreadable), "папка недоступна", "папки недоступны", "папок недоступны")) агенту, размер не учтён."
+        } else if let note = folder.originNote {
+            warning.isHidden = false
+            warning.stringValue = note
         }
         warning.toolTip = warning.stringValue
     }
@@ -478,7 +487,15 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc private func openStep(_ sender: NSButton) { if let path = sender.identifier?.rawValue { load(path) } }
 
-    private func path(of item: DiskReply.Item) -> String { ((folder?.path ?? "") == "/" ? "" : folder?.path ?? "") + "/" + item.name }
+    private func path(of item: DiskReply.Item) -> String { folder?.path(of: item) ?? "" }
+
+    /// The entry of the list of builds that a folder belongs to, by path and name.
+    private func build(around path: String) -> (path: String, name: String)? {
+        guard let base = DiskReply.Origin.list(root)?.folder else { return nil }
+        let known = seen[root].flatMap { list in list.items.first { path == list.path(of: $0) || path.hasPrefix(list.path(of: $0) + "/") }.map { (list.path(of: $0), $0.name) } }
+        // After a recount the list may be gone. The folder itself will do.
+        return known ?? (path, path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path)
+    }
 
     private func open(item index: Int) {
         guard let folder, folder.items.indices.contains(index), folder.items[index].isFolder else { return }
@@ -492,6 +509,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         guard let folder else { return }
         guard !isGrowing else { return cancelScan() }
         guard folder.path != root, let slash = folder.path.lastIndex(of: "/") else { return offer() }
+        if build(around: folder.path)?.path == folder.path { return load(root) }
         load(slash == folder.path.startIndex ? "/" : String(folder.path[..<slash]))
     }
 
@@ -549,6 +567,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 private final class DiskNameCell: NSTableCellView {
     private let icon = NSImageView()
     private let label = NSTextField.label(size: 13)
+    private let mark = NSTextField.label("вне git", size: 11, color: .secondaryLabelColor)
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -556,6 +575,7 @@ private final class DiskNameCell: NSTableCellView {
         label.lineBreakMode = .byTruncatingMiddle
         addSubview(icon)
         addSubview(label)
+        addSubview(mark)
         textField = label
     }
 
@@ -566,12 +586,15 @@ private final class DiskNameCell: NSTableCellView {
         icon.image = Icons.symbol(item.isFolder ? "folder.fill" : "doc.fill", size: item.isFolder ? 15 : 13)
         icon.contentTintColor = kind.color
         label.stringValue = item.name
-        toolTip = "\(item.name)\n\(kind.title)"
+        mark.isHidden = item.origin != .untracked
+        toolTip = "\(item.name)\n\(item.origin == .rebuildable ? "Можно собрать заново" : item.origin == .untracked ? "Вне git: возможно, единственная копия" : kind.title)"
+        needsLayout = true
     }
 
     override func layout() {
         super.layout()
         icon.frame = CGRect(x: 0, y: (bounds.height - 20) / 2, width: 22, height: 20)
-        label.frame = CGRect(x: 28, y: ((bounds.height - 18) / 2).rounded(), width: max(0, bounds.width - 30), height: 18)
+        label.frame = CGRect(x: 28, y: ((bounds.height - 18) / 2).rounded(), width: max(0, bounds.width - 30 - (mark.isHidden ? 0 : 52)), height: 18)
+        mark.frame = CGRect(x: bounds.width - 46, y: ((bounds.height - 15) / 2).rounded(), width: 46, height: 15)
     }
 }

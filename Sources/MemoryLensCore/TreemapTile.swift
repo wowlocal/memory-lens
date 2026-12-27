@@ -26,7 +26,6 @@ package struct TreemapTile: Sendable {
     package static func tiles(of folder: DiskReply.Folder, kinds: [DiskKind], in area: CGRect) -> [TreemapTile] {
         guard area.width > 1, area.height > 1 else { return [] }
         var tiles: [TreemapTile] = []
-        let base = folder.path == "/" ? "" : folder.path
         // What is too small to see or hit is gathered into one tile.
         let smallest = folder.allocated / 1500
         var outer: [TreemapTile] = [], rest = folder.omittedBytes
@@ -35,7 +34,7 @@ package struct TreemapTile: Sendable {
                 rest += item.allocated
                 continue
             }
-            outer.append(TreemapTile(title: item.name, path: "\(base)/\(item.name)", bytes: item.allocated, isFolder: item.isFolder,
+            outer.append(TreemapTile(title: folder.shortName(of: item), path: folder.path(of: item), bytes: item.allocated, isFolder: item.isFolder,
                               kind: kinds.indices.contains(row) ? kinds[row] : .other, row: row))
         }
         if rest > 0 { outer.append(TreemapTile(title: "Остальное", path: "", bytes: rest, isFolder: false, kind: .other, row: nil)) }
@@ -50,7 +49,7 @@ package struct TreemapTile: Sendable {
             guard tile.hasInside else { continue }
             var parts = inside.filter { $0.allocated * 200 >= tile.bytes }.map { part in
                 TreemapTile(title: part.name, path: "\(tile.path)/\(part.name)", bytes: part.allocated, isFolder: part.isFolder,
-                     kind: DiskKind.of("\(tile.path)/\(part.name)", isFolder: part.isFolder), row: tile.row, level: 1)
+                     kind: DiskKind.of(part, at: "\(tile.path)/\(part.name)"), row: tile.row, level: 1)
             }
             let left = tile.bytes - min(tile.bytes, parts.reduce(0) { $0 + $1.bytes })
             if left * 200 >= tile.bytes { parts.append(TreemapTile(title: "Остальное", path: "", bytes: left, isFolder: false, kind: tile.kind, row: tile.row, level: 1, owner: tile.path)) }

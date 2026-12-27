@@ -1,4 +1,5 @@
 import LensSampling
+import LensWire
 
 /// One level of a scan: what a folder holds, the largest first.
 public struct DiskReport: Sendable {
@@ -8,6 +9,8 @@ public struct DiskReport: Sendable {
         public var allocated: UInt64
         /// Files inside, for a folder.
         public var files: Int
+        /// Known for what builds left behind and what git ignores.
+        public var origin: DiskReply.Origin?
         /// Filled when more than one level was asked for.
         public var items: [Item] = []
     }
@@ -40,28 +43,56 @@ public struct DiskReport: Sendable {
         let level = Self.level(tree, index, path: path, limit: limit, depth: depth, children: depth > 1 ? children : nil)
         items = level.items
         omitted = level.omitted
-        if previews {
-            for place in items.indices.prefix(12) where items[place].isFolder && items[place].allocated * 40 >= allocated {
-                let inside = (path == "/" ? "" : path) + "/" + items[place].name
-                guard let child = tree.index(of: inside) else { continue }
-                items[place].items = Self.level(tree, child, path: inside, limit: 16, depth: 1, children: nil).items
-            }
-        }
+        omittedBytes = 0
+        if previews { preview(tree, in: path) }
         omittedBytes = allocated - min(allocated, items.reduce(0) { $0 + $1.allocated })
+    }
+
+    /// All folders of an origin below `path`, by their paths from there.
+    public init?(_ tree: DiskTree, all origin: DiskReply.Origin, in path: String, limit: Int, previews: Bool = false) {
+        guard tree.knowsBuilds, let index = tree.index(of: path) else { return nil }
+        let builds = tree.all(origin, in: index), depth = tree.parts(index).count
+        self.path = origin.prefix + path
+        scannedAt = tree.time(of: index)
+        isPartial = tree.isPartial
+        unreadable = 0
+        allocated = builds.reduce(0) { $0 + tree.folders[$1].allocated }
+        files = builds.reduce(0) { $0 + Int(tree.folders[$1].files) }
+        items = builds.prefix(limit).map { build in
+            Item(name: String(DiskTree.path(Array(tree.parts(build).dropFirst(depth))).dropFirst()), isFolder: true, allocated: tree.folders[build].allocated,
+                 files: Int(tree.folders[build].files), origin: origin)
+        }
+        omitted = builds.count - items.count
+        omittedBytes = 0
+        if previews { preview(tree, in: path) }
+        omittedBytes = allocated - min(allocated, items.reduce(0) { $0 + $1.allocated })
+    }
+
+    private mutating func preview(_ tree: DiskTree, in path: String) {
+        for place in items.indices.prefix(12) where items[place].isFolder && items[place].allocated * 40 >= allocated {
+            let inside = (path == "/" ? "" : path) + "/" + items[place].name
+            guard let child = tree.index(of: inside) else { continue }
+            items[place].items = Self.level(tree, child, path: inside, limit: 16, depth: 1, children: nil).items
+        }
     }
 
     private static func level(_ tree: DiskTree, _ index: Int, path: String, limit: Int, depth: Int,
                               children: [Int32: [Int]]?) -> (items: [Item], omitted: Int) {
         var items: [Item] = [], places: [String: Int] = [:]
+        let origin = tree.origin(of: index)
         for child in children.map({ $0[Int32(index)] ?? [] }) ?? tree.children(of: index) {
             let name = String(decoding: tree.name(child), as: UTF8.self)
             places[name] = child
-            items.append(Item(name: name, isFolder: true, allocated: tree.folders[child].allocated, files: Int(tree.folders[child].files)))
+            items.append(Item(name: name, isFolder: true, allocated: tree.folders[child].allocated, files: Int(tree.folders[child].files), origin: origin ?? tree.folders[child].origin))
         }
+        // Files are not part of the scan, so git's rules are read for the folder they are in.
+        let repository = origin == nil && tree.knowsBuilds ? Repository(around: path) : nil, parts = tree.parts(index)
         path.withCString { path in
             _ = DirectoryReader().read(path) { entry in
                 if !entry.isDirectory {
-                    items.append(Item(name: String(decoding: entry.name, as: UTF8.self), isFolder: false, allocated: entry.allocated, files: 0))
+                    var item = Item(name: String(decoding: entry.name, as: UTF8.self), isFolder: false, allocated: entry.allocated, files: 0, origin: origin)
+                    if let repository, entry.allocated >= DiskTree.smallest, repository.ignores(parts + [entry.name[...]], isFolder: false) { item.origin = .untracked }
+                    items.append(item)
                 }
             }
         }

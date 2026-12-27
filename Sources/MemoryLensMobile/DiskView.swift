@@ -163,7 +163,7 @@ struct FolderView: View {
             if let folder, width >= 640 { wide(folder) } else { narrow }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .navigationTitle(path == "/" ? "Весь диск" : String(path.split(separator: "/").last ?? ""))
+        .navigationTitle(path == "/" ? "Весь диск" : DiskReply.Origin.list(path).map { $0.origin == .rebuildable ? "Сборки и кэши проектов" : "Вне git" } ?? String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isRecounting || isGrowing {
@@ -233,14 +233,14 @@ struct FolderView: View {
         if folder.isPartial {
             return "Личные папки пропущены: «Документы», «Загрузки», «Рабочий стол», данные приложений. Как открыть их, написано в начале раздела «Диски»."
         }
-        return folder.unreadable > 0 ? "Недоступных агенту папок: \(folder.unreadable). Их размер не учтён." : nil
+        return folder.unreadable > 0 ? "Недоступных агенту папок: \(folder.unreadable). Их размер не учтён." : folder.originNote
     }
 
     @ViewBuilder private func rows(_ folder: DiskReply.Folder) -> some View {
         ForEach(Array(folder.items.enumerated()), id: \.element.name) { index, item in
             let kind = kinds.indices.contains(index) ? kinds[index] : .other
             if item.isFolder, !isGrowing {
-                NavigationLink(value: DiskPath(path: (folder.path == "/" ? "" : folder.path) + "/" + item.name)) { row(item, kind, folder) }
+                NavigationLink(value: DiskPath(path: folder.path(of: item))) { row(item, kind, folder) }
             } else {
                 row(item, kind, folder)
             }
@@ -292,6 +292,7 @@ struct FolderView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(item.name).lineLimit(1).truncationMode(.middle)
+                    if item.origin == .untracked { Text("вне git").font(.caption).foregroundStyle(.secondary).fixedSize() }
                     Spacer(minLength: 8)
                     Text(Format.bytes(item.allocated)).fontWeight(.medium).monospacedDigit()
                 }

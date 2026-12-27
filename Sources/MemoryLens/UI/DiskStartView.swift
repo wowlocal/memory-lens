@@ -11,6 +11,8 @@ final class DiskPlacesView: NSStackView {
         let path: String
         /// Part of the disk in use. Nil for a folder, whose size is not known before a scan.
         let used: Double?
+        /// Shown instead of the path.
+        var hint: String?
     }
 
     var onChoose: ((Place) -> Void)?
@@ -117,7 +119,7 @@ private final class DiskPlaceButton: NSButton {
         target = self
         action = #selector(clicked)
         setAccessibilityLabel("\(place.title). \(place.detail)")
-        toolTip = place.path
+        toolTip = place.hint ?? place.path
 
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
         guard !isCompact else {

@@ -60,7 +60,7 @@ extension AgentServer {
 
     private func run(path: String, limit: UInt32, refresh: Bool, for listeners: [DiskJob.Listener], now: UInt64) {
         func fail() { for listener in listeners { listener.connection.send(.disk(request: listener.request, .failed), now: now) } }
-        guard path.isEmpty || path.utf8.first == 47, let program = diskProgram ?? (try? Service.programPath()) ?? nil else { return fail() }
+        guard path.isEmpty || path.utf8.first == 47 || DiskReply.Origin.list(path) != nil, let program = diskProgram ?? (try? Service.programPath()) ?? nil else { return fail() }
         if diskJobs.count >= Self.maximumDiskJobs, let place = diskJobs.firstIndex(where: \.listeners.isEmpty) { diskJobs.remove(at: place) }
         let worker = Helper(path: program, arguments: DiskWorker.arguments(path: path, limit: limit, refresh: refresh), timeout: 3_600_000)
         worker.start(now: now)

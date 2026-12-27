@@ -13,26 +13,31 @@ public enum DiskWorker {
     public static func run(_ arguments: [String]) -> Never {
         if arguments == ["access"] { exit(ProtectedFolders.isLimited ? 1 : 0) }
         guard arguments.count == 3, let limit = Int(arguments[1]) else { exit(2) }
-        let path = arguments[0]
+        var path = arguments[0]
         if path.isEmpty {
             let home = getenv("HOME").map { String(cString: $0) } ?? "/"
             send(.volumes(DiskVolumes.list(), home: home, places: DiskPlaces.list(home: home, cache: DiskCache()),
                           lacksAccess: ProtectedFolders.isLimited ? program : ""))
             exit(0)
         }
+        let list = DiskReply.Origin.list(path)
+        if let list { path = list.folder }
+        func answer(_ tree: DiskTree, _ path: String) -> DiskReply? {
+            (list.map { DiskReport(tree, all: $0.origin, in: path, limit: limit, previews: true) } ?? DiskReport(tree, path: path, limit: limit, previews: true)).map { .folder($0.message) }
+        }
         let cache = DiskCache()
-        if arguments[2] != "1", let tree = cache?.load(covering: path), let report = DiskReport(tree, path: path, limit: limit, previews: true) {
-            send(.folder(report.message))
+        if arguments[2] != "1", let tree = cache?.load(covering: path), let reply = answer(tree, path) {
+            send(reply)
             exit(0)
         }
-        if let tree = cache?.updated(covering: path, started: startReporting), let report = DiskReport(tree, path: path, limit: limit, previews: true) {
-            finish(.folder(report.message))
+        if let tree = cache?.updated(covering: path, started: startReporting), let reply = answer(tree, path) {
+            finish(reply)
         }
         guard let scanner = DiskScanner(path) else { finish(.failed) }
         startReporting(scanner)
-        guard let tree = scanner.run(), let report = DiskReport(tree, path: tree.root, limit: limit, previews: true) else { finish(.failed) }
+        guard let tree = scanner.run(), let reply = answer(tree, tree.root) else { finish(.failed) }
         cache?.save(tree)
-        finish(.folder(report.message))
+        finish(reply)
     }
 
     /// This program's file, as System Settings wants to have it.
@@ -109,7 +114,7 @@ public enum DiskWorker {
 
 extension DiskReport.Item {
     var message: DiskReply.Item {
-        DiskReply.Item(name: name, isFolder: isFolder, allocated: allocated, files: UInt64(files), inside: items.map(\.message))
+        DiskReply.Item(name: name, isFolder: isFolder, allocated: allocated, files: UInt64(files), origin: origin, inside: items.map(\.message))
     }
 }
 

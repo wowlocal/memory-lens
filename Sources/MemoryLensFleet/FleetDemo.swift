@@ -184,7 +184,7 @@ extension RemoteMachine {
     func demoReply(_ path: String) -> DiskReply {
         guard !path.isEmpty else {
             let sizes: [(DiskReply.Place.Kind, String, Double)] = [
-                (.xcodeBuilds, "/Users/sam/Library/Developer/Xcode/DerivedData", 61), (.appCaches, "/Users/sam/Library/Caches", 41),
+                (.projectBuilds, "builds:/Users/sam", 150.6), (.untracked, "untracked:/Users/sam", 14), (.xcodeBuilds, "/Users/sam/Library/Developer/Xcode/DerivedData", 61), (.appCaches, "/Users/sam/Library/Caches", 41),
                 (.simulators, "/Users/sam/Library/Developer/CoreSimulator", 35), (.homebrew, "/opt/homebrew", 14),
                 (.gradle, "/Users/sam/.gradle", 9.4), (.toolCaches, "/Users/sam/.cache", 6.8), (.home, "/Users/sam", 1235),
             ]
@@ -201,7 +201,19 @@ extension RemoteMachine {
             .init(name: name, isFolder: files > 1, allocated: UInt64(size * gib), files: files,
                   inside: inside.map { .init(name: $0.0, isFolder: !$0.0.contains("."), allocated: UInt64($0.1 * gib), files: 900) })
         }
-        let items = [
+        let builds = [
+            item("Library/Developer/Xcode/DerivedData", 61, 402_000, [("ios-app", 38), ("website", 9), ("ModuleCache", 6)]),
+            item("Developer/server/target", 44, 118_400, [("debug", 31), ("release", 12)]),
+            item("Developer/experiments/data", 14, 2_310, [("train", 9), ("test", 4)]), item("Developer/website/node_modules", 13, 214_000),
+            item("Developer/ios-app/.build", 11, 46_200), item("Developer/server/fuzz/target", 8.2, 21_800), item(".cargo/registry", 6.1, 88_000),
+            item("Developer/website/.next", 4.4, 9_100), item("Developer/experiments/.venv", 2.9, 41_300),
+        ].map { build in
+            var build = build
+            build.origin = build.name.hasSuffix("data") ? .untracked : .rebuildable
+            for place in build.inside.indices { build.inside[place].origin = build.origin }
+            return build
+        }
+        let items = DiskReply.Origin.list(path).map { list in builds.filter { $0.origin == list.origin } } ?? [
             item("Movies", 412, 1_840, [("Final Cut Pro", 236), ("Отпуск.mov", 88), ("Интервью", 61)]),
             item("Pictures", 268, 94_310, [("Photos Library.photoslibrary", 231), ("Сканы", 24)]),
             item("Library", 187, 812_400, [("Developer", 96), ("Caches", 41), ("Containers", 28), ("Application Support", 17)]),

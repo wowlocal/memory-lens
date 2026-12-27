@@ -1,15 +1,35 @@
 /// The answer to a disk request. A long scan first sends some progress.
 public enum DiskReply: Equatable, Sendable {
+    /// Where the contents of a folder or file come from, when that is known.
+    public enum Origin: UInt8, Sendable {
+        /// Made by a build tool, which can make it again.
+        case rebuildable = 1
+        /// Ignored by git. Often made by a build as well, but maybe the only copy.
+        case untracked
+
+        /// Before the path of a folder, asks for everything of this origin inside it, however
+        /// deep. The items of the answer are named by their paths from that folder.
+        public var prefix: String { self == .rebuildable ? "builds:" : "untracked:" }
+
+        /// Takes such a request apart. Nil for the path of a folder.
+        public static func list(_ path: String) -> (origin: Origin, folder: String)? {
+            for origin in [rebuildable, untracked] where path.hasPrefix(origin.prefix + "/") { return (origin, String(path.dropFirst(origin.prefix.count))) }
+            return nil
+        }
+    }
+
     public struct Item: Equatable, Sendable {
         public var name: String
         public var isFolder: Bool
         /// Bytes on the disk.
         public var allocated: UInt64
         public var files: UInt64
+        public var origin: Origin?
         /// The largest things inside, for the few folders big enough to show them.
         public var inside: [Item]
 
-        public init(name: String, isFolder: Bool, allocated: UInt64, files: UInt64, inside: [Item] = []) {
+        public init(name: String, isFolder: Bool, allocated: UInt64, files: UInt64, origin: Origin? = nil, inside: [Item] = []) {
+            self.origin = origin
             self.name = name
             self.isFolder = isFolder
             self.allocated = allocated
@@ -36,6 +56,16 @@ public enum DiskReply: Equatable, Sendable {
             files = isFolder ? try reader.varint() : 0
             inside = []
             if isFolder { for _ in 0..<(try reader.count(minimumSize: 3)) { inside.append(try Item(from: &reader, depth: depth + 1)) } }
+        }
+    }
+
+    /// Items one after the other, each followed by what is inside it.
+    private static func origins(_ items: [Item]) -> [UInt8] { items.flatMap { [$0.origin?.rawValue ?? 0] + origins($0.inside) } }
+
+    private static func setOrigins(_ items: inout [Item], from bytes: inout ArraySlice<UInt8>) {
+        for index in items.indices {
+            items[index].origin = bytes.popFirst().flatMap(Origin.init)
+            setOrigins(&items[index].inside, from: &bytes)
         }
     }
 
@@ -90,7 +120,9 @@ public enum DiskReply: Equatable, Sendable {
                  androidSDK, androidEmulators, npm, pnpm, bun, cargo, rust, go, homebrew, ollama, lmStudio, huggingFace, phoneBackups,
                  downloads, trash, applications, serviceCaches, logs,
                  // The main places too, when their size is known from an earlier scan.
-                 home, wholeDisk
+                 home, wholeDisk,
+                 // Not one folder but many: see `Origin.prefix`.
+                 projectBuilds, untracked
         }
 
         public var kind: Kind
@@ -135,6 +167,9 @@ public enum DiskReply: Equatable, Sendable {
             writer.byte(folder.isPartial ? 1 : 0)
             writer.varint(folder.items.count)
             folder.items.forEach { $0.write(to: &writer) }
+            // Apps before 3.3 stop reading here.
+            let origins = Self.origins(folder.items)
+            if origins.contains(where: { $0 != 0 }) { writer.data(origins) }
         case let .volumes(volumes, home, places, lacksAccess):
             writer.byte(2)
             writer.string(home)
@@ -177,6 +212,10 @@ public enum DiskReply: Equatable, Sendable {
             var items: [Item] = []
             for _ in 0..<(try reader.count(minimumSize: 3)) {
                 items.append(try Item(from: &reader))
+            }
+            if reader.remaining > 0 {
+                var origins = try reader.data(limit: 1 << 20)[...]
+                Self.setOrigins(&items, from: &origins)
             }
             self = .folder(Folder(path: path, scannedAt: values[0], allocated: values[1], files: values[2], unreadable: values[3],
                                   isPartial: isPartial, items: items, omitted: values[4], omittedBytes: values[5]))

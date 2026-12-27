@@ -46,7 +46,18 @@ enum DiskPlaces {
             }
             return .init(kind: kind, path: path, allocated: nil)
         }
-        return arrange(found.map(place)) + [place(.home, home), place(.wholeDisk, "/")].filter { $0.allocated != nil }
+        return [all(.rebuildable, home, scans), all(.untracked, home, scans)].compactMap { $0 } + arrange(found.map(place)) + [place(.home, home), place(.wholeDisk, "/")].filter { $0.allocated != nil }
+    }
+
+    /// The sum of many folders. While it is unknown, builds are offered to be counted.
+    private static func all(_ origin: DiskReply.Origin, _ home: String, _ scans: [DiskTree]) -> DiskReply.Place? {
+        let kind: Kind = origin == .rebuildable ? .projectBuilds : .untracked
+        for scan in scans where scan.knowsBuilds {
+            guard let index = scan.index(of: home) else { continue }
+            let sum = scan.all(origin, in: index).reduce(0) { $0 + scan.folders[$1].allocated }
+            return sum < smallest ? nil : .init(kind: kind, path: origin.prefix + home, allocated: sum, scannedAt: scan.time(of: index))
+        }
+        return origin == .rebuildable ? .init(kind: kind, path: origin.prefix + home, allocated: nil) : nil
     }
 
     /// The largest first, then those of unknown size. What is known to be small is not worth a look.
