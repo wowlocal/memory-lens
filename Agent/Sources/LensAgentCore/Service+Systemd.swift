@@ -49,7 +49,6 @@ extension Service {
         Restart=always
         RestartSec=5
         NoNewPrivileges=yes
-        Nice=5
         MemoryMax=256M
         TasksMax=32
         \(isRoot ? hardening : "")

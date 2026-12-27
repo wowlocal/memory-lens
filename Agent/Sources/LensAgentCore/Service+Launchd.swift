@@ -25,6 +25,8 @@ extension Service {
 
         let user = location.isDaemon ? "<key>UserName</key><string>\(escape(location.user.name))</string>" : ""
         let program = ([location.program] + arguments(options)).map { "<string>\(escape($0))</string>" }.joined()
+        // Not a background job: those get next to no time on an overloaded Mac, which is exactly
+        // when somebody wants to look at it. The agent uses too little for this to matter otherwise.
         let plist = """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -35,7 +37,7 @@ extension Service {
         <key>RunAtLoad</key><true/>
         <key>KeepAlive</key><true/>
         <key>ThrottleInterval</key><integer>10</integer>
-        <key>ProcessType</key><string>Background</string>
+        <key>ProcessType</key><string>Interactive</string>
         <key>StandardErrorPath</key><string>\(escape(location.log))</string>
         </dict></plist>
 
