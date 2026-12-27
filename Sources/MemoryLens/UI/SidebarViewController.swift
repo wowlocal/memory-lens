@@ -396,7 +396,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let group = group(at: tableView.clickedRow) else { return }
+        guard let group = group(at: tableView.clickedRow), !group.processes.isEmpty else { return }
         switch group.kind {
         case let .app(path) where isLocal, let .executable(path?) where isLocal:
             let item = menu.addItem(withTitle: "Показать в Finder", action: #selector(revealInFinder(_:)), keyEquivalent: "")
@@ -414,8 +414,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         copy.representedObject = group.processes.map { String($0.id) }.joined(separator: " ")
         copy.target = self
         let list = menu.addItem(withTitle: "Скопировать список процессов", action: #selector(copyText(_:)), keyEquivalent: "")
-        list.representedObject = group.listing
+        // Formatting a long list belongs to the copy action, not opening the menu.
+        list.representedObject = group
         list.target = self
+        let name = menu.addItem(withTitle: "Скопировать название", action: #selector(copyText(_:)), keyEquivalent: "")
+        name.representedObject = group.name
+        name.target = self
         guard isLocal else { return }
         menu.addItem(.separator())
         let processes = Format.processes(group.processes.count)
@@ -443,7 +447,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func copyText(_ sender: NSMenuItem) {
-        guard let text = sender.representedObject as? String else { return }
+        guard let text = (sender.representedObject as? String) ?? (sender.representedObject as? ProcessGroup)?.listing else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }

@@ -57,6 +57,7 @@ struct DiskSection: View {
                 NavigationLink(value: DiskPath(path: home)) {
                     LabeledContent { size(places.first { $0.kind == .home }) } label: { Label("Домашняя папка", systemImage: "house.fill") }
                 }
+                .contextMenu { CopyButton(title: "Скопировать путь") { home } }
                 ForEach(volumes, id: \.path) { volume in
                     NavigationLink(value: DiskPath(path: volume.path)) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -65,6 +66,7 @@ struct DiskSection: View {
                             Text("свободно \(Format.bytes(volume.free)) из \(Format.bytes(volume.total))").font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .contextMenu { CopyButton(title: "Скопировать путь") { volume.path } }
                 }
             }
         } footer: {
@@ -93,6 +95,9 @@ struct DiskSection: View {
                             size(place)
                         }
                         .accessibilityElement(children: .combine)
+                    }
+                    .contextMenu {
+                        if DiskReply.Origin.list(place.path) == nil { CopyButton(title: "Скопировать путь") { place.path } }
                     }
                 }
                 if let progress {

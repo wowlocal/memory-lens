@@ -37,6 +37,8 @@ package struct ProcessRecord: Sendable {
 package struct ProcessMemory: Identifiable, Sendable {
     package let id: Int32
     package let name: String
+    /// Keep the path from this reading, even if the process exits while its menu is open.
+    package let executablePath: String?
     package let parentPID: Int32?
     package let parentName: String?
     package let footprint: UInt64?
@@ -235,7 +237,7 @@ package struct ProcessSnapshot: Sendable {
             footprintTotal += record.footprint ?? 0
             let parent = record.parent > 0 && record.parent != record.pid ? record.parent : nil
             let row = ProcessMemory(
-                id: record.pid, name: record.name,
+                id: record.pid, name: record.name, executablePath: record.path,
                 parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
                 footprint: record.footprint, compressed: record.compressed, cpu: record.cpu, gpu: record.gpu, physical: nil, packed: nil
             )

@@ -103,8 +103,13 @@ extension ProcessGroup {
     /// Every process of the group with its PID, RAM and CPU, the largest first: to paste into a
     /// message, a table or a question to an agent.
     @MainActor package var listing: String {
-        ([name + (kind.path.map { " · " + $0 } ?? "")] + MemoryQuery.processes(in: self, sort: .physical).map { process in
-            [process.name, "PID \(process.id)", Format.bytes(process.physical ?? process.footprint), process.cpu.map { "CPU " + Format.percent($0) }].compactMap { $0 }.joined(separator: "\t")
-        }).joined(separator: "\n")
+        ([name + (kind.path.map { " · " + $0 } ?? "")] + MemoryQuery.processes(in: self, sort: .physical).map { $0.listing }).joined(separator: "\n")
+    }
+}
+
+extension ProcessMemory {
+    @MainActor package var listing: String {
+        [name, "PID \(id)", Format.bytes(physical ?? footprint), cpu.map { "CPU " + Format.percent($0) },
+         gpu.map { "GPU " + Format.percent($0) }, executablePath].compactMap { $0 }.joined(separator: "\t")
     }
 }

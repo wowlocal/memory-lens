@@ -472,6 +472,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         }
         menu.addItem(withTitle: "Скопировать", action: #selector(copy(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Скопировать PID", action: #selector(copyPID(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: selectedProcesses.count == 1 ? "Скопировать название" : "Скопировать названия", action: #selector(copyNames(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: selectedProcesses.count == 1 ? "Скопировать путь" : "Скопировать пути", action: #selector(copyPaths(_:)), keyEquivalent: "").target = self
         if selectedProcesses.count == 1 {
             menu.addItem(withTitle: "Сведения о процессе", action: #selector(inspectSelection(_:)),
@@ -512,13 +513,19 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         write(selectedProcesses.map { String($0.id) }.joined(separator: " "))
     }
 
-    /// Paths are read only when wanted, here or by the agent.
+    @objc private func copyNames(_ sender: Any?) {
+        write(selectedProcesses.map(\.name).joined(separator: "\n"))
+    }
+
+    /// Ask the computer only about paths missing from this reading.
     @objc private func copyPaths(_ sender: Any?) {
         let read = inspector.read, processes = selectedProcesses
         Task {
-            var paths: [String] = []
+            var paths: [String] = [], seen: Set<String> = []
             for process in processes {
-                if let path = await read(process.id)?.executablePath, !paths.contains(path) { paths.append(path) }
+                var path = process.executablePath
+                if path == nil { path = await read(process.id)?.executablePath }
+                if let path, seen.insert(path).inserted { paths.append(path) }
             }
             paths.isEmpty ? NSSound.beep() : write(paths.joined(separator: "\n"))
         }

@@ -93,9 +93,12 @@ struct CopyProcessButtons: View {
     let process: ProcessMemory
 
     var body: some View {
-        // The list of processes does without paths to stay small, so the agent is asked for this one.
-        CopyButton(title: "Скопировать путь") { await machine.inspect(process.id)?.path }
+        CopyButton(title: "Скопировать путь") {
+            if let path = process.executablePath { return path }
+            return await machine.inspect(process.id)?.path
+        }
         CopyButton(title: "Скопировать PID", symbol: "number") { String(process.id) }
+        CopyButton(title: "Скопировать сведения", symbol: "list.bullet") { process.listing }
         CopyButton(title: "Скопировать название", symbol: "textformat") { process.name }
     }
 }

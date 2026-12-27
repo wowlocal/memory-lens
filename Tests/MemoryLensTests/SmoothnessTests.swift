@@ -1,5 +1,7 @@
 import Foundation
+import LensWire
 @testable import MemoryLensCore
+@testable import MemoryLensFleet
 import Testing
 
 /// What keeps lists smooth: less work, and none of it under a finger.
@@ -39,6 +41,33 @@ import Testing
         #expect(seen == [11, 12])
     }
 
+    @Test func aReadingCanArriveBeforeTheLoopResumes() {
+        let gate = StillGate()
+        var tracking = true, seen: [String] = []
+        gate.isTracking = { tracking }
+        gate.perform { seen.append("history 1") }
+        gate.perform(key: "rows") { seen.append("old") }
+        tracking = false
+        gate.perform(key: "rows") { seen.append("new") }
+        gate.perform { seen.append("history 2") }
+        #expect(seen == ["history 1", "new", "history 2"] && !gate.isHolding)
+    }
+
+    @Test func peaksSurviveCoalescedReadings() throws {
+        let machine = RemoteMachine(host: HostRecord(key: [1], name: "test", port: 1, addresses: []))
+        let memory = try #require(PhysicalMemory(total: 1000, anonymous: 800, compressed: 0, wired: 100, files: 50, free: 50))
+        let gate = StillGate()
+        gate.isMoving = true
+        for size in [UInt64(300), 700, 200] {
+            let record = ProcessRecord(pid: 8, parent: 1, path: "/bin/tool", name: "tool", footprint: size, compressed: 0)
+            machine.record(try ProcessSnapshot.build([record]).reconciled(with: memory), gate: gate)
+        }
+        #expect(machine.snapshot == nil)
+        gate.isMoving = false
+        #expect(machine.snapshot?.groups.first { $0.id == "/bin/tool" }?.physical == 200)
+        #expect(machine.peaks["/bin/tool"] == 700)
+    }
+
     private func snapshot() throws -> ProcessSnapshot {
         let records = (1...600).map { (number: Int) -> ProcessRecord in
             let name = "Program \(number)", cpu: Double = number % 100 == 0 ? Double(number) / 1000 : 0
@@ -65,5 +94,19 @@ import Testing
         #expect(lines.count == 2)
         #expect(lines[0] == "Program 300 · /Applications/Program 300.app")
         #expect(lines[1].hasPrefix("Program 300\tPID 400\t300,0 МиБ\tCPU 30"))
+        #expect(lines[1].hasSuffix("\t/Applications/Program 300.app/Contents/MacOS/Program"))
+    }
+
+    @Test func aHelperKeepsItsOwnPathWhenCopiedWithItsGroup() throws {
+        let path = "/Applications/Example App.app/Contents/MacOS/Example"
+        let snapshot = try ProcessSnapshot.build([
+            ProcessRecord(pid: 8, parent: 1, path: path, name: "Example", footprint: 2000, compressed: 0),
+            ProcessRecord(pid: 9, parent: 8, path: "/usr/bin/helper", name: "helper", footprint: 1024, compressed: 0, cpu: 0.1, gpu: 0.21)
+        ])
+        let group = try #require(snapshot.groups.first { $0.name == "Example App" })
+        let helper = try #require(group.processes.first { $0.id == 9 })
+        #expect(helper.executablePath == "/usr/bin/helper")
+        #expect(helper.listing.contains("GPU 21"))
+        #expect(group.listing.contains(helper.listing) && group.listing.contains(path))
     }
 }
