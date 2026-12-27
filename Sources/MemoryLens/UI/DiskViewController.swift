@@ -127,6 +127,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
         legend.spacing = 16
         map.onOpen = { [weak self] in self?.load($0) }
+        map.menuForItem = { [weak self] path, isFolder in
+            let menu = NSMenu()
+            self?.populate(menu, path: path, isFolder: isFolder)
+            return menu
+        }
         map.onHover = { [weak self] index in
             guard let self, let index else { return }
             table.selectRowIndexes([index], byExtendingSelection: false)
@@ -536,14 +541,18 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard let folder, folder.items.indices.contains(table.clickedRow) else { return }
-        guard !isGrowing else { return }
         let item = folder.items[table.clickedRow]
+        populate(menu, path: path(of: item), isFolder: item.isFolder)
+    }
+
+    private func populate(_ menu: NSMenu, path: String, isFolder: Bool) {
+        guard !path.isEmpty else { return }
         func add(_ title: String, _ action: Selector) {
             let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             entry.target = self
-            entry.representedObject = path(of: item)
+            entry.representedObject = path
         }
-        if item.isFolder {
+        if isFolder, !isGrowing {
             add("Открыть", #selector(openFromMenu(_:)))
             add("Пересчитать", #selector(recountFromMenu(_:)))
         }

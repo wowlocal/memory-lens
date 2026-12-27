@@ -26,6 +26,7 @@ extension DiskKind {
 /// them. A click goes in, and the tile grows to fill the map.
 final class TreemapView: NSView {
     var onOpen: ((String) -> Void)?
+    var menuForItem: ((String, Bool) -> NSMenu?)?
     var onHover: ((Int?) -> Void)?
     private var folder: DiskReply.Folder?
     private var kinds: [DiskKind] = []
@@ -240,6 +241,11 @@ final class TreemapView: NSView {
         needsDisplay = true
         toolTip = index.map { "\(tiles[$0].title)\n\(Format.bytes(tiles[$0].bytes)) · \(tiles[$0].kind.title)" }
         onHover?(index.flatMap { tiles[$0].row })
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let index = tile(at: event), let path = tiles[index].copyPath else { return nil }
+        return menuForItem?(path, tiles[index].isFolder)
     }
 
     override func mouseUp(with event: NSEvent) {

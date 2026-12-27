@@ -17,6 +17,8 @@ package struct TreemapTile: Sendable {
     var owner = ""
     /// The same for the same thing after its size changed.
     package var identity: String { path.isEmpty ? owner + "/…" : path }
+    /// A rectangle gathering small entries has no single path to put on the clipboard.
+    package var copyPath: String? { path.isEmpty ? nil : path }
 
     /// Height of the line above the parts of a folder.
     package static let header: CGFloat = 24

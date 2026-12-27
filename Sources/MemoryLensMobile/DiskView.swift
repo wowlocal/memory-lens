@@ -325,8 +325,17 @@ struct FolderView: View {
             ForEach(sums, id: \.key) { kind, bytes in
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 3).fill(kind.color).frame(width: 10, height: 10)
-                    Text(kind.title).font(.caption)
-                    Text(Format.bytes(bytes)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text(kind.title)
+                            Text(Format.bytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
+                        }.fixedSize()
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(kind.title)
+                            Text(Format.bytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                    .font(.caption)
                 }
             }
         }
@@ -352,7 +361,9 @@ private struct FolderMap: View {
                             TileView(tile: tile)
                         }
                     }
-                    .contextMenu { CopyButton(title: "Скопировать путь") { tile.path } }
+                    .contextMenu {
+                        if let path = tile.copyPath { CopyButton(title: "Скопировать путь") { path } }
+                    }
                     .frame(width: max(0, tile.frame.width - 2), height: max(0, tile.frame.height - 2))
                     .offset(x: tile.frame.minX + 1, y: tile.frame.minY + 1)
                 }

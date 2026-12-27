@@ -298,6 +298,17 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } == memory.total - memory.free)
 }
 
+@Test func mapCopiesOnlyRealPathsIncludingNestedBuildItems() throws {
+    let child = DiskReply.Item(name: "Debug", isFolder: true, allocated: 500, files: 14)
+    let item = DiskReply.Item(name: "My App/.build", isFolder: true, allocated: 800, files: 23, inside: [child])
+    let folder = DiskReply.Folder(path: "builds:/Users/sam", scannedAt: 1, allocated: 1000, files: 26,
+                                  unreadable: 0, isPartial: false, items: [item], omitted: 3, omittedBytes: 200)
+    let tiles = TreemapTile.tiles(of: folder, kinds: [.code], in: CGRect(x: 0, y: 0, width: 900, height: 600))
+    #expect(Set(tiles.compactMap(\.copyPath)) == ["/Users/sam/My App/.build", "/Users/sam/My App/.build/Debug"])
+    let rest = tiles.filter { $0.title == "Остальное" }
+    #expect(rest.count == 2 && rest.allSatisfy { $0.copyPath == nil })
+}
+
 @Test func diskKindsFollowTheNearestHint() {
     #expect(DiskKind.of("/Users/x/Developer/app/node_modules", isFolder: true) == .caches)
     #expect(DiskKind.of("/Users/x/Library/Caches/com.x", isFolder: true) == .caches)
