@@ -23,6 +23,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let warning = NSTextField.label(size: 12, color: .secondaryLabelColor)
 
     private var volumes: [DiskReply.Volume] = []
+    private var folders: [DiskReply.Place] = []
     private var home = "/"
     private var root = ""
     private var rootName = ""
@@ -33,7 +34,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let legend = NSStackView()
     /// Folders already seen, so that going back is instant.
     private var seen: [String: DiskReply.Folder] = [:]
-    private var pending: String?
+    private var pending: String? { didSet { if pending == nil { isRecounting = false } } }
+    /// The folder on screen is an old count, and a new one is under way.
+    private var isRecounting = false
 
     init(monitor: any MachineMonitor) {
         self.monitor = monitor
@@ -52,6 +55,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         placesButton.target = self
         placesButton.action = #selector(choosePlace)
         places.onChoose = { [weak self] in self?.choose($0) }
+        places.onRecount = { [weak self] in self?.recountAll() }
         progress.onCancel = { [weak self] in self?.cancelScan() }
         trail.spacing = 2
         trail.setHuggingPriority(.defaultLow, for: .horizontal)
@@ -163,8 +167,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         wait("Узнаём, какие есть диски…")
         monitor.browse("", refresh: false) { [weak self] reply in
             guard let self else { return }
-            guard case let .volumes(volumes, home) = reply else { return fail() }
+            guard case let .volumes(volumes, home, folders) = reply else { return fail() }
             self.volumes = volumes
+            self.folders = folders
             self.home = home
             offer()
         }
@@ -183,13 +188,18 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         pending = nil
         folder = nil
         show()
-        places.show([.init(title: "Домашняя папка", detail: home, symbol: "house.fill", path: home, used: nil)] + volumes.map { volume in
+        func known(_ kind: DiskReply.Place.Kind) -> DiskReply.Place? { folders.first { $0.kind == kind } }
+        let main = known(.home).map { "\(home) · \(Format.bytes($0.allocated ?? 0)), посчитано \(Format.age(since: $0.scannedAt))" } ?? home
+        let counted = known(.wholeDisk) ?? known(.home)
+        places.show([.init(title: "Домашняя папка", detail: main, symbol: "house.fill", path: home, used: nil)] + volumes.map { volume in
             let used = volume.total - min(volume.free, volume.total)
             return .init(title: volume.name.isEmpty ? "Весь диск" : volume.name,
                          detail: "Занято \(Format.bytes(used)) из \(Format.bytes(volume.total)) · свободно \(Format.bytes(volume.free))",
                          symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill", path: volume.path,
                          used: volume.total > 0 ? Double(used) / Double(volume.total) : 0)
-        })
+        }, folders: folders.filter { $0.kind != .home && $0.kind != .wholeDisk }.map { folder in
+            .init(title: folder.title, detail: folder.allocated.map(Format.bytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil)
+        }, counted: counted.map { "Размеры посчитаны \(Format.age(since: $0.scannedAt))" })
         display(places)
     }
 
@@ -219,12 +229,47 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     @objc func rescan() {
         guard let folder else {
-            guard progress.isHidden else { return }
-            volumes = []
-            return activate()
+            if progress.isHidden { recountAll() }
+            return
         }
-        seen = [:]
-        load(folder.path, refresh: true)
+        recount(folder.path)
+    }
+
+    /// From the start screen: everything an earlier scan covered, or the home folder.
+    private func recountAll() {
+        guard !volumes.isEmpty else { return activate() }
+        let whole = folders.contains { $0.kind == .wholeDisk }
+        root = whole ? "/" : home
+        rootName = whole ? "Весь диск" : "Домашняя папка"
+        expected = whole ? volumes.first { $0.path == "/" }.map { $0.total - min($0.free, $0.total) } : nil
+        recount(root)
+    }
+
+    /// Counts a folder again. The old sizes stay on screen until the new ones are there.
+    private func recount(_ path: String) {
+        let shown = folder?.path
+        report(path, files: 0, allocated: 0)
+        pending = path
+        monitor.browse(path, refresh: true) { [weak self] reply in
+            guard let self, pending == path, folder?.path == shown else { return }
+            switch reply {
+            case let .scanning(files, allocated): report(path, files: files, allocated: allocated)
+            case .folder:
+                pending = nil
+                // Sizes above and below may have changed as well.
+                seen = [:]
+                guard let shown else {
+                    volumes = []
+                    return activate()
+                }
+                load(shown)
+            default:
+                pending = nil
+                guard folder != nil else { return fail() }
+                show()
+                summary.stringValue += " · не удалось пересчитать"
+            }
+        }
     }
 
     private func wait(_ text: String) {
@@ -255,6 +300,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             folder = known
             return show()
         }
+        isRecounting = false
         pending = path
         // A folder of a finished scan comes at once. Do not flash a spinner for it.
         Task {
@@ -280,6 +326,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func report(_ path: String, files: UInt64, allocated: UInt64) {
         let name = path == root ? rootName : String(path.split(separator: "/").last ?? "/")
+        if folder != nil, places.isHidden, progress.isHidden, overlay.isHidden, pending == nil || isRecounting {
+            isRecounting = true
+            summary.stringValue = files == 0 ? "Пересчитываем «\(name)»…" : "Пересчитываем «\(name)»: прочитано \(Format.plural(Int(files), "файл", "файла", "файлов"))"
+            return
+        }
         progress.show(name, files: files, allocated: allocated, expected: path == root ? expected : nil)
         display(progress)
     }
@@ -289,7 +340,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private func show() {
         spinner.stopAnimation(nil)
         if folder != nil { display(nil) }
-        kinds = folder.map(TreemapView.kinds) ?? []
+        kinds = folder.map(DiskKind.all) ?? []
         map.show(folder, kinds: kinds)
         showLegend()
         table.reloadData()
@@ -303,9 +354,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             summary.stringValue = ""
             return
         }
-        let age = max(0, Int(Date().timeIntervalSince1970) - Int(folder.scannedAt)) / 60
-        let when = age < 1 ? "только что" : age < 60 ? "\(age) мин назад" : age < 1440 ? "\(age / 60) ч назад" : "\(age / 1440) дн назад"
-        summary.stringValue = "\(Format.bytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(when)"
+        summary.stringValue = "\(Format.bytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
 
         var path = "", steps: [(String, String)] = [("/", "/")]
         for part in folder.path.split(separator: "/") {
@@ -395,12 +444,16 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             entry.target = self
             entry.representedObject = path(of: item)
         }
-        if item.isFolder { add("Открыть", #selector(openFromMenu(_:))) }
+        if item.isFolder {
+            add("Открыть", #selector(openFromMenu(_:)))
+            add("Пересчитать", #selector(recountFromMenu(_:)))
+        }
         if monitor.isLocal { add("Показать в Finder", #selector(reveal(_:))) }
         add("Скопировать путь", #selector(copyPath(_:)))
     }
 
     @objc private func openFromMenu(_ sender: NSMenuItem) { if let path = sender.representedObject as? String { load(path) } }
+    @objc private func recountFromMenu(_ sender: NSMenuItem) { if let path = sender.representedObject as? String { recount(path) } }
     @objc private func reveal(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
     }

@@ -298,3 +298,22 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(DiskKind.of("/usr/share/misc", isFolder: true) == .system)
     #expect(DiskKind.of("/Users/x/stuff", isFolder: true) == .other)
 }
+
+@Test func loadNobodyOwnsGetsARow() throws {
+    func process(_ pid: Int32, _ parent: Int32, _ path: String, _ cpu: Double?) -> ProcessRecord {
+        ProcessRecord(pid: pid, parent: parent, path: path, name: (path as NSString).lastPathComponent, footprint: 1 << 20, compressed: 0, cpu: cpu)
+    }
+    let python = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    let raw = try ProcessSnapshot.build([process(10, 1, python, 0.4), process(11, 10, "/bin/child", 0.1), process(12, 1, "/usr/sbin/daemon", nil)])
+    // Python inside Xcode is not Xcode.
+    #expect(!raw.groups.contains { $0.name == "Xcode" })
+    let memory = try #require(SystemMemory.read()).physical
+    let snapshot = raw.reconciled(with: memory, load: 2)
+    let rest = try #require(snapshot.groups.first { $0.id == "cpu.rest" }?.cpu)
+    #expect(abs(rest - 1.5) < 0.001)
+    #expect(MemoryQuery.groups(in: snapshot, metric: .cpu, search: "").first?.id == "cpu.rest")
+    #expect(!MemoryQuery.groups(in: snapshot, metric: .physical, search: "").contains { $0.id == "cpu.rest" })
+    // Reconciling again replaces the row, and a load below the sum leaves nothing over.
+    let again = snapshot.reconciled(with: memory, load: 0.1).groups.filter { $0.id == "cpu.rest" }
+    #expect(again.count == 1 && again[0].cpu == 0)
+}

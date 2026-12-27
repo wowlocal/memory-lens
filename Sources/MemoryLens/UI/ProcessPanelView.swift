@@ -270,7 +270,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, peak: UInt64?,
               privilegedError: String?) {
         if group.processes.isEmpty {
-            showStatus(terms.about(group.kind, Format.bytes(group.physical)), loading: false)
+            showStatus(metric == .cpu
+                ? "\(group.name) — \(metric.format(metric.value(group)))\n\nНагрузка, которую нельзя отнести к программам из списка: ядро, процессы других пользователей, например вывод окон на экран, и программы, которые быстро завершились."
+                : terms.about(group.kind, Format.bytes(group.physical)), loading: false)
             return
         }
         let groupChanged = group.id != self.group?.id
@@ -367,7 +369,13 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let origin = preservePosition ? scrollView.contentView.bounds.origin : .zero
         let selectedPIDs = preservePosition ? Set(selectedProcesses.map(\.id)) : []
         rows = updated
-        tableView.reloadData()
+        tableView.refreshRows { [self] row in
+            for (place, column) in tableView.tableColumns.enumerated() {
+                guard let column = Column(rawValue: column.identifier.rawValue),
+                      let cell = tableView.view(atColumn: place, row: row, makeIfNecessary: false) as? TextCellView else { continue }
+                fill(cell, column, rows[row])
+            }
+        }
         let selection = IndexSet(rows.indices.filter { selectedPIDs.contains(rows[$0].id) })
         if tableView.selectedRowIndexes != selection {
             tableView.selectRowIndexes(selection, byExtendingSelection: false)
@@ -426,8 +434,12 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? TextCellView
             ?? TextCellView(identifier: identifier, alignment: isNumeric ? .right : .left,
                             monospaced: isNumeric, secondary: column == .pid || column == .parent)
+        fill(cell, column, rows[row])
+        return cell
+    }
+
+    private func fill(_ cell: TextCellView, _ column: Column, _ process: ProcessMemory) {
         cell.toolTip = nil
-        let process = rows[row]
         switch column {
         case .name: cell.text = process.name
         case .pid: cell.text = String(process.id)
@@ -443,7 +455,6 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             cell.toolTip = "\(terms.isLinux ? "Вместе с тем, что в swap" : "След, как в «Мониторинге системы», со сжатыми данными до сжатия"): \(Format.bytes(process.footprint))"
         case .compressed: cell.text = Format.bytes(terms.secondary.value(process))
         }
-        return cell
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {

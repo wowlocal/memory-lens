@@ -1,3 +1,5 @@
+import LensWire
+
 /// What sort of data a file or folder holds, judged by its name and place. It only picks a color.
 package enum DiskKind: Int, CaseIterable, Sendable {
     case code, archives, documents, caches, media, system, apps, other
@@ -21,6 +23,20 @@ package enum DiskKind: Int, CaseIterable, Sendable {
             if index == 0, let kind = roots[String(part)] { return kind }
         }
         return .other
+    }
+
+    /// Kinds of a folder's items by row, from the names and, for a folder whose name says nothing,
+    /// from the largest part inside it.
+    package static func all(in folder: DiskReply.Folder) -> [DiskKind] {
+        let base = folder.path == "/" ? "" : folder.path
+        return folder.items.map { item in
+            let path = "\(base)/\(item.name)", kind = of(path, isFolder: item.isFolder)
+            guard kind == .other || kind == .system, !item.inside.isEmpty else { return kind }
+            var sums: [DiskKind: UInt64] = [:]
+            for part in item.inside { sums[of("\(path)/\(part.name)", isFolder: part.isFolder), default: 0] += part.allocated }
+            guard let main = sums.max(by: { $0.value < $1.value }), main.value * 2 > item.allocated else { return kind }
+            return main.key == .other ? kind : main.key
+        }
     }
 
     private static let extensions: [String: DiskKind] = {

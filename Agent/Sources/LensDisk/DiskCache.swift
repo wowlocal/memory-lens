@@ -32,18 +32,39 @@ public struct DiskCache {
 
     public func save(_ tree: DiskTree) {
         var writer = WireWriter(capacity: tree.names.count + tree.folders.count * 12)
-        writer.varint(2 as UInt64)
+        writer.varint(3 as UInt64)
         writer.string(tree.root)
         writer.varint(tree.scannedAt)
-        writer.varint(tree.unreadable)
         writer.byte(tree.isPartial ? 1 : 0)
         writer.varint(tree.folders.count)
         for index in tree.folders.indices {
             let folder = tree.folders[index]
             writer.varint(UInt64(folder.parent + 1))
             writer.varint(folder.allocated)
-            writer.varint(UInt64(folder.files))
+            writer.varint(UInt64(folder.files) << 1 | (folder.unreadable > 0 ? 1 : 0))
+            if folder.unreadable > 0 { writer.varint(UInt64(folder.unreadable)) }
             writer.data(tree.name(index))
+        }
+        writer.varint(tree.recounted.count)
+        for entry in tree.recounted {
+            writer.varint(UInt64(entry.folder))
+            writer.varint(entry.scannedAt)
+        }
+        writer.byte(tree.origin == nil ? 0 : 1)
+        if let origin = tree.origin {
+            writer.varint(origin.event)
+            writer.string(origin.journal)
+            writer.varint(origin.fullScanAt)
+            writer.byte(origin.hadAccess ? 1 : 0)
+        }
+        writer.varint(tree.links.count)
+        do {
+            var last: UInt64 = 0
+            for link in tree.links.sorted(by: { $0.inode < $1.inode }) {
+                writer.varint(link.inode - last)
+                writer.varint(UInt64(link.folder))
+                last = link.inode
+            }
         }
         mkdir(directory, 0o700)
         let temporary = "\(file(tree.root)).\(getpid())"
@@ -76,21 +97,50 @@ public struct DiskCache {
 
     private static func decode(_ bytes: [UInt8], root: String) throws -> DiskTree? {
         var reader = WireReader(bytes)
-        guard try reader.varint() == 2, try reader.string(limit: 1 << 16) == root else { return nil }
-        var tree = DiskTree(root: root, scannedAt: try reader.varint(), unreadable: try reader.integer(), folders: [], names: [])
+        // Version 2 knew less: enough to show the old sizes, not to bring them up to date.
+        let version = try reader.varint()
+        guard version == 2 || version == 3, try reader.string(limit: 1 << 16) == root else { return nil }
+        var tree = DiskTree(root: root, scannedAt: try reader.varint(), folders: [], names: [])
+        let unreadable = version == 2 ? try reader.varint() : 0
         tree.isPartial = try reader.byte() != 0
         let count = try reader.count(minimumSize: 4)
         tree.folders.reserveCapacity(count)
         for index in 0..<count {
             let parent = Int32(clamping: try reader.varint()) - 1
             guard index == 0 ? parent == -1 : parent >= 0 && parent < index else { return nil }
-            let allocated = try reader.varint(), files: UInt32 = try reader.integer()
+            let allocated = try reader.varint(), files = try reader.varint()
+            let isPlain = version == 2 || files & 1 == 0
+            let unreadable: UInt32 = isPlain ? 0 : try reader.integer()
             let name = try reader.data(limit: 1 << 16 - 1)
             tree.folders.append(.init(parent: parent, nameStart: UInt32(tree.names.count), nameLength: UInt16(name.count),
-                                      allocated: allocated, files: files))
+                                      allocated: allocated, files: UInt32(truncatingIfNeeded: version == 2 ? files : files >> 1), unreadable: unreadable))
             tree.names.append(contentsOf: name)
         }
-        return count > 0 ? tree : nil
+        guard count > 0 else { return nil }
+        if version == 2 {
+            tree.folders[0].unreadable = UInt32(clamping: unreadable)
+            return tree
+        }
+        for _ in 0..<(try reader.count(minimumSize: 2)) {
+            let folder = try reader.varint()
+            guard folder < UInt64(count) else { return nil }
+            tree.recounted.append(.init(folder: Int32(folder), scannedAt: try reader.varint()))
+        }
+        if try reader.byte() == 1 {
+            tree.origin = .init(event: try reader.varint(), journal: try reader.string(limit: 256), fullScanAt: try reader.varint(), hadAccess: try reader.byte() != 0)
+        }
+        do {
+            let links = try reader.count(minimumSize: 2)
+            tree.links.reserveCapacity(links)
+            var inode: UInt64 = 0
+            for _ in 0..<links {
+                inode &+= try reader.varint()
+                let folder = try reader.varint()
+                guard folder < UInt64(count) else { return nil }
+                tree.links.append(.init(inode: inode, folder: Int32(folder)))
+            }
+        }
+        return tree
     }
 }
 

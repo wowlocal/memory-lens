@@ -3,6 +3,12 @@ import Foundation
 /// Russian number and size formatting shared by the apps.
 @MainActor
 package enum Format {
+    /// How long ago, such as "5 мин назад". Takes Unix seconds.
+    package static func age(since time: UInt64) -> String {
+        let minutes = max(0, Int(Date().timeIntervalSince1970) - Int(clamping: time)) / 60
+        return minutes < 1 ? "только что" : minutes < 60 ? "\(minutes) мин назад" : minutes < 1440 ? "\(minutes / 60) ч назад" : "\(minutes / 1440) дн назад"
+    }
+
     private static let locale = Locale(identifier: "ru_RU")
 
     private static let decimal: NumberFormatter = {

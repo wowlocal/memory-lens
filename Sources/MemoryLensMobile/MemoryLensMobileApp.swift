@@ -11,7 +11,7 @@ public struct MemoryLensMobileApp: App {
 
     public var body: some Scene {
         WindowGroup {
-            RootView()
+            StartView()
                 .environment(model)
                 // The app speaks Russian whatever the phone does, so its dates should too.
                 .environment(\.locale, Locale(identifier: "ru_RU"))
@@ -19,6 +19,27 @@ public struct MemoryLensMobileApp: App {
                 // Nothing runs in the background: no connections, no traffic.
                 .onChange(of: phase, initial: true) { model.fleet?.isActive = phase != .background }
         }
+    }
+}
+
+private struct StartView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        #if DEBUG
+        // `MEMORY_LENS_FOLDER` opens a folder of the first machine, or with "" the machine itself,
+        // so that a script can take pictures without touching the screen.
+        if let path = ProcessInfo.processInfo.environment["MEMORY_LENS_FOLDER"], let fleet = model.fleet, let machine = fleet.machines.first {
+            NavigationSplitView { Text(machine.name) } detail: {
+                NavigationStack { if path.isEmpty { MachineView(machine: machine) } else { FolderView(machine: machine, path: path) } }
+            }
+            .environment(fleet)
+        } else {
+            RootView()
+        }
+        #else
+        RootView()
+        #endif
     }
 }
 

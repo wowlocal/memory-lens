@@ -124,7 +124,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             applyTerms()
             detail.update(system: sample, latest: monitor.system, history: history)
-            reconcileRAM()
+            // Here processes always follow a moment later. An agent sends them only when they changed,
+            // and then in the same packet.
+            if !monitor.isLocal { DispatchQueue.main.async { self.reconcileRAM() } }
             if sample != nil { detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot) }
             refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
@@ -135,7 +137,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             case let .success(raw):
                 // The list on the left adds up to the RAM card above.
                 reconciledWith = monitor.system?.physical
-                let snapshot = reconciledWith.map(raw.reconciled) ?? raw
+                let snapshot = reconciledWith.map { raw.reconciled(with: $0, load: monitor.coresUsed) } ?? raw
                 self.snapshot = snapshot
                 for group in snapshot.groups {
                     if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }

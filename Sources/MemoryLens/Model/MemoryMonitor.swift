@@ -21,6 +21,8 @@ protocol MachineMonitor: AnyObject {
     var sample: SystemSample? { get }
     /// Percent by core, while the CPU section is open.
     var cores: [UInt8] { get }
+    /// Load of the whole processor in cores.
+    var coresUsed: Double? { get }
     var isActive: Bool { get set }
     /// What is on screen. Only its readings are taken.
     var section: MachineSection { get set }
@@ -49,7 +51,7 @@ struct SwapHistory {
             let elapsed = sample.uptime - previous.uptime
             if elapsed >= 1 {
                 // After a stall, start a new interval instead of averaging across the gap.
-                if elapsed <= 3 * MemoryMonitor.systemInterval,
+                if elapsed <= 3 * MemoryMonitor.interval,
                    let rates = SwapActivity(previous: previous, current: sample) {
                     points.append(SwapPoint(startTime: previous.uptime, time: sample.uptime, rates: rates))
                 }
@@ -69,8 +71,8 @@ struct SwapHistory {
 /// process sampling runs on a background queue. Everything stops while the window is hidden.
 @MainActor
 final class MemoryMonitor: MachineMonitor {
-    static let systemInterval: TimeInterval = 2
-    static let processInterval: TimeInterval = 3
+    /// Counters and processes are read together, so that the Mac wakes up once for both.
+    static let interval: TimeInterval = 3
     static let privilegedInterval: TimeInterval = 20
     static let swapHistoryDuration: TimeInterval = 120
 
@@ -80,6 +82,7 @@ final class MemoryMonitor: MachineMonitor {
     private(set) var system: SystemMemory?
     private(set) var sample: SystemSample?
     var cores: [UInt8] { host.cores }
+    var coresUsed: Double? { sample?.cpu.map { Double($0) / 1000 * Double(ProcessInfo.processInfo.activeProcessorCount) } }
     private let host = HostSampler()
     private var swapHistory = SwapHistory()
     let terms = MemoryTerms.mac
@@ -116,16 +119,18 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private func start() {
+        var isFirst = true
         timers = [
-            makeTimer(queue: .main, interval: Self.systemInterval, leeway: .milliseconds(150)) { [weak self] in
-                MainActor.assumeIsolated { self?.sampleSystem() }
-            },
-            makeTimer(queue: .main, interval: Self.processInterval, leeway: .milliseconds(400), delay: Self.processInterval) { [weak self] in
-                MainActor.assumeIsolated { if self?.section != .disk { self?.sampleProcesses(everything: false) } }
+            makeTimer(queue: .main, interval: Self.interval, leeway: .milliseconds(300)) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sampleSystem()
+                    // What was on screen before may be old, so begin with a complete sample.
+                    if isFirst || self.section != .disk { self.sampleProcesses(everything: isFirst) }
+                    isFirst = false
+                }
             },
         ]
-        // What was on screen before may be old, so begin with a complete sample.
-        sampleProcesses()
         // Privileged data changes slowly; only re-read it when it is stale.
         let sincePrivileged = Date().timeIntervalSince(lastPrivilegedRun)
         let firstPrivileged = max(0, Self.privilegedInterval - sincePrivileged)

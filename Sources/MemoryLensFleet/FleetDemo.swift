@@ -138,8 +138,18 @@ extension RemoteMachine {
     /// Volumes and one made-up home folder.
     func demoReply(_ path: String) -> DiskReply {
         guard !path.isEmpty else {
-            return .volumes([.init(path: "/", name: "", total: sample?.diskTotal ?? 0, free: sample?.diskFree ?? 0),
-                             .init(path: "/Volumes/Archive", name: "Archive", total: 4_000_000_000_000, free: 1_460_000_000_000)], home: "/Users/sam")
+            let sizes: [(DiskReply.Place.Kind, String, Double)] = [
+                (.xcodeBuilds, "/Users/sam/Library/Developer/Xcode/DerivedData", 61), (.appCaches, "/Users/sam/Library/Caches", 41),
+                (.simulators, "/Users/sam/Library/Developer/CoreSimulator", 35), (.homebrew, "/opt/homebrew", 14),
+                (.gradle, "/Users/sam/.gradle", 9.4), (.toolCaches, "/Users/sam/.cache", 6.8), (.home, "/Users/sam", 1235),
+            ]
+            let scannedAt = UInt64(Date.now.timeIntervalSince1970) - 7300
+            let places = sizes.map { DiskReply.Place(kind: $0.0, path: $0.1, allocated: UInt64($0.2 * gib), scannedAt: scannedAt) }
+            let volumes: [DiskReply.Volume] = [
+                .init(path: "/", name: "", total: sample?.diskTotal ?? 0, free: sample?.diskFree ?? 0),
+                .init(path: "/Volumes/Archive", name: "Archive", total: 4_000_000_000_000, free: 1_460_000_000_000),
+            ]
+            return .volumes(volumes, home: "/Users/sam", places: places)
         }
         func item(_ name: String, _ size: Double, _ files: UInt64, _ inside: [(String, Double)] = []) -> DiskReply.Item {
             .init(name: name, isFolder: files > 1, allocated: UInt64(size * gib), files: files,

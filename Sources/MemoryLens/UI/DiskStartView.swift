@@ -15,6 +15,11 @@ final class DiskPlacesView: NSStackView {
 
     var onChoose: ((Place) -> Void)?
     private let list = NSStackView()
+    private let folderTitle = NSTextField.label("Часто занимают место", size: 14, weight: .semibold)
+    private let folderList = NSStackView()
+    private let age = NSTextField.label(size: 13, color: .secondaryLabelColor)
+    private let recount = NSButton()
+    var onRecount: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -25,16 +30,49 @@ final class DiskPlacesView: NSStackView {
         let detail = NSTextField.label("Выберите папку или диск", size: 14, color: .secondaryLabelColor)
         list.orientation = .vertical
         list.spacing = 10
-        [title, detail, list].forEach(addArrangedSubview)
+        folderList.orientation = .vertical
+        folderList.spacing = 8
+        recount.title = "Пересчитать всё"
+        recount.bezelStyle = .glass
+        recount.target = self
+        recount.action = #selector(recountAll)
+        let footer = NSStackView(views: [age, NSView(), recount])
+        [title, detail, list, folderTitle, folderList, footer].forEach(addArrangedSubview)
+        setCustomSpacing(16, after: folderList)
+        footer.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         setCustomSpacing(22, after: detail)
+        setCustomSpacing(22, after: list)
+        setCustomSpacing(10, after: folderTitle)
+        folderList.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         list.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ places: [Place]) {
-        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    @objc private func recountAll() { onRecount?() }
+
+    /// `folders` go below in two columns: caches and other places that grow large unnoticed.
+    /// `counted` says how old the sizes are, or is nil before the first scan.
+    func show(_ places: [Place], folders: [Place], counted: String?) {
+        age.stringValue = counted ?? "Размеры папок ещё не посчитаны"
+        recount.title = counted == nil ? "Посчитать" : "Пересчитать всё"
+        (list.arrangedSubviews + folderList.arrangedSubviews).forEach { $0.removeFromSuperview() }
+        folderTitle.isHidden = folders.isEmpty
+        folderList.isHidden = folders.isEmpty
+        for start in stride(from: 0, to: folders.count, by: 2) {
+            let row = NSStackView()
+            row.spacing = 8
+            row.distribution = .fillEqually
+            for place in folders[start..<min(start + 2, folders.count)] {
+                let button = DiskPlaceButton(place, isCompact: true)
+                button.onClick = { [weak self] in self?.onChoose?(place) }
+                row.addArrangedSubview(button)
+            }
+            if row.arrangedSubviews.count == 1 { row.addArrangedSubview(NSView()) }
+            folderList.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: folderList.widthAnchor).isActive = true
+        }
         for place in places {
             let card = DiskPlaceButton(place)
             card.onClick = { [weak self] in self?.onChoose?(place) }
@@ -48,7 +86,10 @@ private final class DiskPlaceButton: NSButton {
     var onClick: (() -> Void)?
     private var isHovered = false { didSet { needsDisplay = true } }
 
-    init(_ place: DiskPlacesView.Place) {
+    private let radius: CGFloat
+
+    init(_ place: DiskPlacesView.Place, isCompact: Bool = false) {
+        radius = isCompact ? 10 : 14
         super.init(frame: .zero)
         title = ""
         isBordered = false
@@ -58,6 +99,11 @@ private final class DiskPlaceButton: NSButton {
         setAccessibilityLabel("\(place.title). \(place.detail)")
         toolTip = place.path
 
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        guard !isCompact else {
+            arrangeCompact(place)
+            return
+        }
         let icon = NSImageView(image: Icons.symbol(place.symbol, size: 24))
         icon.contentTintColor = Palette.anonymous
         let name = NSTextField.label(place.title, size: 16, weight: .medium)
@@ -90,7 +136,27 @@ private final class DiskPlaceButton: NSButton {
             text.topAnchor.constraint(equalTo: topAnchor, constant: 14), text.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
             arrow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18), arrow.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    /// One line: the symbol, the name and, when it is known, the size.
+    private func arrangeCompact(_ place: DiskPlacesView.Place) {
+        let icon = NSImageView(image: Icons.symbol(place.symbol, size: 14))
+        icon.contentTintColor = DiskKind.of(place.path, isFolder: true).color
+        let name = NSTextField.label(place.title, size: 13, weight: .medium)
+        let size = NSTextField.label(place.detail, size: 13, color: .secondaryLabelColor, monospacedDigits: true)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for view in [icon, name, size] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 38),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), icon.widthAnchor.constraint(equalToConstant: 22),
+            name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: size.leadingAnchor, constant: -8),
+            size.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+        ])
     }
 
     @available(*, unavailable)
@@ -103,7 +169,7 @@ private final class DiskPlaceButton: NSButton {
     override func mouseExited(with event: NSEvent) { isHovered = false }
     @objc private func clicked() { onClick?() }
 
-    private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14) }
+    private var shape: NSBezierPath { NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius) }
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { shape.fill() }
 

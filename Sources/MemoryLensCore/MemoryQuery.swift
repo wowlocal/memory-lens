@@ -40,7 +40,7 @@ package enum Metric: Int, CaseIterable, Sendable {
             "Размер страниц до сжатия, привязанный к процессам. В RAM компрессор занимает меньше."
         case .footprint:
             "Показатель macOS для процессов. Уже учитывает сжатые страницы. Сумма по группам может отличаться от физической RAM."
-        case .cpu: "Доля одного ядра. У программы, которая занимает несколько ядер, больше 100 %."
+        case .cpu: "Доля одного ядра. У программы, которая занимает несколько ядер, больше 100 %. «Система и прочее» — нагрузка, которую нельзя отнести к программам из списка: ядро, процессы других пользователей и те, что быстро завершились."
         case .gpu: "Доля времени GPU, которое заняла программа, по данным драйвера."
         case .physical:
             "Сколько RAM занимает программа: несжатые данные и её доля в компрессоре. Вместе со строками «Файловый кэш» и «Ядро и система» сумма равна занятой RAM."
@@ -185,7 +185,8 @@ package enum MemoryQuery {
     /// Groups matching the search, largest first by the metric, then by name.
     package static func groups(in snapshot: ProcessSnapshot, metric: Metric, search: String? = nil) -> [ProcessGroup] {
         let term = normalized(search)
-        return snapshot.groups.filter { matches($0, term) }.sorted { lhs, rhs in
+        // Rows that stand for no program belong only to the resource they explain.
+        return snapshot.groups.filter { matches($0, term) && (!$0.processes.isEmpty || metric.value($0) != nil) }.sorted { lhs, rhs in
             let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
             if a != b { return a > b }
             let order = lhs.name.localizedStandardCompare(rhs.name)
