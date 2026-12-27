@@ -184,6 +184,10 @@ private let expected: [String: DiskReply.Origin] = [
     #expect(!index.isWork(in: [root.path + "/app/worktrees/fix"], on: root.path + "/app/target"))
     #expect(index.isWork(in: [root.path + "/app/src"], on: root.path + "/app"))
 
+    // A folder named by an agent is its with everything inside.
+    #expect(Set(index.builds(around: [], inside: [root.path + "/app/worktrees"]).map(\.path)).isSuperset(of: [root.path + "/app/worktrees/fix/target"]))
+    #expect(index.isWork(in: [], inside: [root.path + "/plain"], on: root.path + "/plain/lib/b.js") && !index.isWork(in: [], inside: [root.path + "/plain"], on: root.path + "/elsewhere"))
+
     // What was deleted since the scan is not listed any more.
     try FileManager.default.removeItem(at: root.appendingPathComponent("app/target"))
     #expect(found("/app/src") == ["/Library/DerivedData/App-abc"])

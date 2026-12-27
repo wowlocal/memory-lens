@@ -90,6 +90,19 @@ public struct Claim: Equatable, Sendable {
     public var expiresAt: UInt64
     /// Who took it away.
     public var revokedBy: String
+    /// What the agent says belongs to this task: processes, with everything they start, and folders.
+    public var processes: [ProcessKey] = []
+    public var folders: [String] = []
+    /// What the folders took on the disk when they were marked. Zero when that is unknown.
+    public var folderBytes: UInt64 = 0
+    /// Unix seconds.
+    public var measuredAt: UInt64 = 0
+
+    /// A task named after the request of the person, not by the agent.
+    public var isSuggested = false
+
+    /// It marks work and takes nothing.
+    public var isMark: Bool { resources.isEmpty && !(processes.isEmpty && folders.isEmpty) }
 
     public init(id: UInt64, state: State = .held, resources: [ResourceName], task: String, limit: UInt64 = 1, owner: ProcessKey, isCommand: Bool = false,
                 agent: ProcessKey? = nil, agentKind: String = "", folder: String = "", since: UInt64, expiresAt: UInt64, revokedBy: String = "") {
@@ -122,7 +135,7 @@ public struct Claim: Equatable, Sendable {
         record.varint(limit)
         record.varint(UInt64(UInt32(bitPattern: owner.pid)))
         record.varint(owner.started)
-        record.byte(isCommand ? 1 : 0)
+        record.byte((isCommand ? 1 : 0) | (isSuggested ? 2 : 0))
         record.varint(UInt64(UInt32(bitPattern: agent?.pid ?? 0)))
         record.varint(agent?.started ?? 0)
         record.string(agentKind)
@@ -130,6 +143,15 @@ public struct Claim: Equatable, Sendable {
         record.varint(since)
         record.varint(expiresAt)
         record.string(revokedBy)
+        record.varint(processes.count)
+        for process in processes {
+            record.varint(UInt64(UInt32(bitPattern: process.pid)))
+            record.varint(process.started)
+        }
+        record.varint(folders.count)
+        folders.forEach { record.string($0) }
+        record.varint(folderBytes)
+        record.varint(measuredAt)
         writer.data(record.bytes)
     }
 
@@ -143,11 +165,20 @@ public struct Claim: Equatable, Sendable {
         func process(_ record: inout WireReader) throws -> ProcessKey {
             ProcessKey(pid: Int32(bitPattern: try record.integer(UInt32.self)), started: try record.varint())
         }
-        let owner = try process(&record), isCommand = try record.byte() != 0, agent = try process(&record)
+        let owner = try process(&record), flags = try record.byte(), agent = try process(&record)
         let kind = try record.string().singleLine(limit: 64), folder = try record.string(limit: 16_384).singleLine(limit: 4096)
         let since = try record.varint(), expiresAt = try record.varint(), revokedBy = try record.string().singleLine(limit: 300)
+        var processes: [ProcessKey] = [], folders: [String] = [], folderBytes: UInt64 = 0, measuredAt: UInt64 = 0
+        if record.remaining > 0 {
+            for _ in 0..<(try record.count(minimumSize: 2)) { processes.append(try process(&record)) }
+            for _ in 0..<(try record.count()) { folders.append(try record.string(limit: 16_384).singleLine(limit: 4096)) }
+            (folderBytes, measuredAt) = (try record.varint(), try record.varint())
+        }
         guard let state else { return nil }
-        return Claim(id: id, state: state, resources: resources, task: task, limit: limit, owner: owner, isCommand: isCommand,
+        var claim = Claim(id: id, state: state, resources: resources, task: task, limit: limit, owner: owner, isCommand: flags & 1 != 0,
                      agent: agent.pid > 0 ? agent : nil, agentKind: kind, folder: folder, since: since, expiresAt: expiresAt, revokedBy: revokedBy)
+        (claim.processes, claim.folders, claim.folderBytes, claim.measuredAt) = (processes, folders, folderBytes, measuredAt)
+        claim.isSuggested = flags & 2 != 0
+        return claim
     }
 }

@@ -41,6 +41,14 @@ private let mib = UInt64(1 << 20)
         #expect(board.resources.last?.title == "Pixel" && board.resources.last?.users.isEmpty == true)
     }
 
+    @Test func aBoardShowsEachMarkedTask() throws {
+        var mark = Claim(id: 5, resources: [], task: "Index", owner: key, agent: key, agentKind: "codex", since: 1, expiresAt: .max)
+        (mark.processes, mark.folders) = ([ProcessKey(pid: 30, started: 1)], ["~/index"])
+        let report = WorkReport(sessions: [.init(kind: "codex", pid: 10, startedAt: 1, folder: "~/shop", detached: [30])], claims: [mark])
+        let agent = try #require(try board(report, [(10, 1, "codex", 100), (30, 1, "python3", 300), (31, 30, "node", 50)]).agents.first)
+        #expect(agent.memory == 450 * mib && agent.parts.map(\.task) == ["Index"] && agent.parts[0].detail.hasPrefix("350,0 МиБ") && agent.parts[0].detail.hasSuffix("~/index"))
+    }
+
     @Test func placesHoldStillWhileSizesChangeALittle() throws {
         let report = WorkReport(sessions: [.init(kind: "codex", pid: 10, startedAt: 1, folder: "~/a"), .init(kind: "codex", pid: 20, startedAt: 2, folder: "~/b")])
         #expect(try board(report, [(10, 1, "codex", 100), (20, 1, "codex", 120)]).agents.map(\.title) == ["a", "b"])

@@ -117,21 +117,23 @@ public final class BuildIndex {
         return folders
     }
 
-    /// Builds of the projects around some folders in which somebody works, the largest first.
-    public func builds(around places: Set<String>) -> [BuildFolder] {
+    /// Builds of the projects around some folders in which somebody works, and of all inside the
+    /// folders somebody named as theirs, the largest first.
+    public func builds(around places: Set<String>, inside scopes: [String] = []) -> [BuildFolder] {
         let all = all()
         guard !all.isEmpty else { return [] }
-        let roots = roots(places)
+        let roots = roots(places.union(scopes))
         return all.filter { build in
-            (roots.contains(build.project) || places.contains { Projects.isInside($0, build.path) }) && SmallFile.exists(build.path)
+            (roots.contains(build.project) || places.contains { Projects.isInside($0, build.path) } || scopes.contains { Projects.isInside(build.path, $0) || Projects.isInside($0, build.path) }) && SmallFile.exists(build.path)
         }.sorted { ($1.allocated, $0.path) < ($0.allocated, $1.path) }
     }
 
     /// Whether somebody who works in some folders works on what is at a path: on the project it
     /// belongs to, or on something inside it.
-    public func isWork(in places: Set<String>, on path: String) -> Bool {
+    public func isWork(in places: Set<String>, inside scopes: [String] = [], on path: String) -> Bool {
+        if scopes.contains(where: { Projects.isInside(path, $0) || Projects.isInside($0, path) }) { return true }
         if places.contains(where: { Projects.isInside($0, path) && $0 != "/" && !Projects.isInside(projects.home, $0) }) { return true }
-        return project(of: path).map { roots(places).contains($0) } ?? false
+        return project(of: path).map { roots(places.union(scopes)).contains($0) } ?? false
     }
 
     private func project(of path: String) -> String? {

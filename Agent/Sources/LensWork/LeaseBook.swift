@@ -113,9 +113,48 @@ public struct LeaseTable: Sendable {
 
     /// Says what the agent works on, without taking anything. An empty text takes it back.
     public mutating func announce(_ task: String, for claimant: Claimant, duration: UInt64, now: UInt64, id: UInt64) {
-        claims.removeAll { $0.resources.isEmpty && claimant.owns($0) }
+        claims.removeAll { $0.resources.isEmpty && !$0.isMark && claimant.owns($0) }
         guard !task.isEmpty else { return }
         claims.append(Self.claim(LeaseRequest([], task: task, duration: duration), [], claimant, now: now, until: now + duration, id: id))
+    }
+
+    /// Names the task after a request. What the agent said itself counts more, and a few words such
+    /// as "go on" do not replace a name.
+    public mutating func suggest(_ task: String, for claimant: Claimant, duration: UInt64, now: UInt64, id: UInt64) {
+        let index = claims.firstIndex { $0.resources.isEmpty && !$0.isMark && claimant.owns($0) }
+        if let index, !claims[index].isSuggested { return }
+        if let index, task.count < 16 { return claims[index].expiresAt = now + duration }
+        announce(task, for: claimant, duration: duration, now: now, id: id)
+        claims[claims.endIndex - 1].isSuggested = true
+    }
+
+    /// Adds processes and folders to what the claimant works on for a task. Each process belongs to
+    /// one task: what others marked is returned, and then nothing is changed.
+    public mutating func mark(_ processes: [ProcessKey], _ folders: [String], task: String, for claimant: Claimant, duration: UInt64, now: UInt64, id: UInt64) -> [Claim] {
+        let others = claims.filter { !claimant.owns($0) && $0.processes.contains(where: processes.contains) }
+        guard others.isEmpty else { return others }
+        // A process that goes over to another task leaves the first, and a mark of nothing goes away.
+        claims = claims.compactMap { claim in
+            guard claim.isMark, claimant.owns(claim), claim.task != task else { return claim }
+            var rest = claim
+            rest.processes.removeAll(where: processes.contains)
+            return rest.isMark ? rest : nil
+        }
+        let index = claims.firstIndex { $0.isMark && $0.task == task && claimant.owns($0) } ?? {
+            claims.append(Self.claim(LeaseRequest([], task: task, duration: duration), [], claimant, now: now, until: now + duration, id: id))
+            return claims.endIndex - 1
+        }()
+        claims[index].processes += processes.filter { !claims[index].processes.contains($0) }
+        claims[index].folders += folders.filter { !claims[index].folders.contains($0) }
+        claims[index].expiresAt = max(claims[index].expiresAt, now + duration)
+        return []
+    }
+
+    /// Takes marks back: those of one task, or all.
+    public mutating func unmark(task: String?, for claimant: Claimant) -> [Claim] {
+        let gone = claims.filter { $0.isMark && claimant.owns($0) && (task == nil || $0.task == task) }
+        claims.removeAll(where: gone.contains)
+        return gone
     }
 
     private static func claim(_ request: LeaseRequest, _ names: [ResourceName], _ claimant: Claimant, now: UInt64, until: UInt64, id: UInt64) -> Claim {

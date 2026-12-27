@@ -41,6 +41,14 @@ package struct WorkBoard: Equatable, Sendable {
         package let programs: [Program]
         package let ports: [UInt16]
         package let holds: [Holding]
+        /// Tasks the agent told apart, by marking processes or by running a command for one.
+        package let parts: [Part]
+    }
+
+    package struct Part: Identifiable, Equatable, Sendable {
+        package let id: UInt64
+        package let task: String
+        package let detail: String
     }
 
     package struct Program: Equatable, Sendable {
@@ -119,7 +127,8 @@ package struct WorkBoard: Equatable, Sendable {
                          disk: session.diskRead.map { $0 + (session.diskWritten ?? 0) }, processes: load.processes,
                          programs: load.programs.map { Program(name: $0.key, memory: $0.value) }
                              .sorted { ($1.memory, $0.name) < ($0.memory, $1.name) }.prefix(3).map { $0 },
-                         ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds)
+                         ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds,
+                         parts: report.claims.filter { $0.state == .held && report.session(of: $0) == index && ($0.isMark || $0.isCommand) }.compactMap { Self.part($0, usage.claims[$0.id], report.traffic[$0.id]) })
         }
         agents = Self.steady(all.filter { $0.state == .running })
         leftovers = Self.steady(all.filter { $0.state != .running && $0.processes > 0 })
@@ -157,6 +166,14 @@ package struct WorkBoard: Equatable, Sendable {
     private static func steady(_ agents: [Agent]) -> [Agent] {
         func size(_ agent: Agent) -> Int { UInt64.bitWidth - agent.memory.leadingZeroBitCount }
         return agents.enumerated().sorted { (size($1.element), $0.offset) < (size($0.element), $1.offset) }.map(\.element)
+    }
+
+    /// "Поиск", "1,2 ГиБ · CPU 93 % · GPU 21 % · диск 14 МиБ/с · ~/search 12 ГиБ"
+    @MainActor private static func part(_ claim: Claim, _ load: WorkUsage.Load?, _ traffic: WorkReport.Traffic?) -> Part? {
+        guard load != nil || !claim.folders.isEmpty else { return nil }
+        let size = load.map { [Format.bytes($0.memory)] + Self.load($0.cpu, $0.gpu, traffic.map { $0.read + $0.written }) } ?? []
+        let folders = claim.folders.isEmpty ? [] : [claim.folders.joined(separator: ", ") + (claim.folderBytes > 0 ? " \(Format.bytes(claim.folderBytes))" : "")]
+        return Part(id: claim.id, task: claim.task, detail: (size + folders).joined(separator: " · "))
     }
 
     /// The folders behind the sum: they are taken while the agent works on their project.

@@ -119,6 +119,12 @@ private struct AgentRow: View {
         WorkRow(symbol: CodingAgent.symbol(of: agent.kind), color: CodingAgent.color(of: agent.kind), title: agent.title, subtitle: agent.subtitle,
                 memory: agent.memory, load: agent.load, isDim: agent.state != .running) {
             if !agent.details.isEmpty { Text(agent.details).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+            ForEach(agent.parts) { part in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "scope").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 16).accessibilityHidden(true)
+                    Text("\(Text(part.task).fontWeight(.medium))  \(Text(part.detail).foregroundStyle(.secondary))").font(.caption).monospacedDigit()
+                }
+            }
             if !agent.holds.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) { tags }

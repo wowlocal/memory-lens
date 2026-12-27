@@ -76,6 +76,19 @@ enum SkillText {
     agents that work in that repository or worktree. Before you delete one that is not yours, ask
     `memory-lens who PATH`, and leave it alone while somebody works there.
 
+    ## Mark what belongs to a task
+
+    What you start is counted as yours by itself. Mark the rest: servers or training runs started elsewhere,
+    and folders outside of your project. With several tasks at once, give each its own mark.
+
+    ```sh
+    memory-lens lease mark 4123 5177 --task "Fix login" --folder /tmp/login-build
+    memory-lens lease unmark --task "Fix login"
+    ```
+
+    The person sees memory, CPU, GPU and disk traffic of each task, and what its folders take on the disk. Run
+    the same command again after the folders have grown. A process has one task; a mark ends with your session.
+
     `agents` also finds agents that take no leases, by their process trees. `task` or `usedBy` that is
     null or empty means unknown, not free: ask before you stop something you did not start.
 

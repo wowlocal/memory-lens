@@ -262,6 +262,42 @@ private extension LeaseTable {
         kill(claim.owner.pid, SIGTERM)
     }
 
+    /// A program started by nobody we know becomes the work of the agent that marks it.
+    @Test func anAgentMarksWhatItDidNotStart() throws {
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        server.arguments = ["60"]
+        try server.run()
+        defer { server.terminate() }
+        let base = try #require(realpath(folder, nil).map { String(cString: $0) })
+        let pid = server.processIdentifier, work = base + "/work", agent = folder + "/codex"
+        try FileManager.default.createDirectory(atPath: work + "/inside", withIntermediateDirectories: true)
+        try Data(repeating: 7, count: 3 << 20).write(to: URL(fileURLWithPath: work + "/inside/data"))
+        try FileManager.default.createSymbolicLink(atPath: agent, withDestinationPath: "/bin/bash")
+        let session = try start(["-c", "'\(program)' lease mark \(pid) --task Search --folder '\(work)'; '\(program)' lease mark $$ --task Self; '\(program)' lease mark --task Home --folder ~; sleep 60; exit"], program: agent)
+        defer { session.process.terminate() }
+        #expect(wait { book.read().contains(where: \.isMark) })
+        usleep(500_000)
+        let marks = book.read().filter(\.isMark)
+        #expect(marks.map(\.task) == ["Search"] && marks[0].processes.map(\.pid) == [pid])
+        #expect((3 << 20...4 << 20).contains(marks[0].folderBytes) && marks[0].measuredAt > 0)
+
+        let watch = WorkWatch(book: book), report = watch.report()
+        let index = try #require(report.sessions.firstIndex { $0.pid == session.process.processIdentifier })
+        #expect(report.sessions[index].detached == [pid])
+        #expect(report.task(of: index) == "Search")
+        #expect(watch.sessions(workingOn: work + "/inside").contains(index) && watch.sessions(workingOn: work).contains(index))
+        // The hook of an agent names its task, unless the agent did.
+        let hook = try start(["-c", "echo '{\"prompt\":\"Make the search faster please\"}' | '\(program)' hook prompt; sleep 60; exit"], program: agent)
+        defer { hook.process.terminate() }
+        #expect(wait { book.read().contains { $0.isSuggested && $0.task == "Make the search faster please" && $0.agent?.pid == hook.process.processIdentifier } })
+
+        // Nobody else may have it, and without an agent there is nobody to mark it for.
+        let other = Claimant(owner: process(5), agent: process(5), agentKind: "codex")
+        let refused = try book.change { table, now in table.mark(marks[0].processes, [], task: "x", for: other, duration: 60, now: now, id: 9) }
+        #expect(refused.map(\.task) == ["Search"])
+    }
+
     @Test func leasesRunOut() throws {
         #expect(try run(["lease", "take", "a", "--task", "x", "--for", "1s"]).status == 0)
         #expect(book.read().count == 1)
@@ -369,6 +405,26 @@ private func facts(_ arguments: [String], program: String? = nil, marks: [String
     #expect(usage.claims[1]?.memory == 2 && usage.claims[2]?.memory == 505)
 }
 
+@Test func marksTellTasksApart() {
+    var table = LeaseTable()
+    func mark(_ pids: [Int32], _ task: String, _ folders: [String] = []) { _ = table.mark(pids.map(process), folders, task: task, for: agent(1), duration: 50, now: 100, id: .random(in: 1...1000)) }
+    mark([10], "one", ["/a"])
+    mark([11], "one", ["/a", "/b"])
+    #expect(table.claims.count == 1 && table.claims[0].processes == [process(10), process(11)] && table.claims[0].folders == ["/a", "/b"])
+    // Saying the task leaves marks alone. A process goes over to the task that named it last.
+    table.announce("Both", for: agent(1), duration: 50, now: 100, id: 1)
+    mark([12], "two")
+    mark([12, 11], "three")
+    #expect(table.claims.filter(\.isMark).map(\.task) == ["one", "three"] && table.claims[0].processes == [process(10)])
+    let report = WorkReport(sessions: [.init(kind: "codex", pid: 1)], claims: table.claims)
+    #expect(report.task(of: 0) == "Both")
+    // A marked process below another marked one counts once.
+    let usage = WorkUsage(report, processes: [(1, 0), (10, 1), (12, 1), (11, 12), (20, 11)].map { .init(pid: $0.0, parent: $0.1, name: "p", memory: 5, cpu: nil) })
+    #expect(table.claims.filter(\.isMark).map { usage.claims[$0.id]?.memory } == [5, 15])
+    #expect(table.unmark(task: "one", for: agent(1)).count == 1 && table.unmark(task: nil, for: agent(2)).isEmpty)
+    #expect(table.unmark(task: nil, for: agent(1)).map(\.task) == ["three"] && table.claims.count == 1)
+}
+
 // MARK: Wire
 
 private let builder: WorkReport.Session = {
@@ -378,16 +434,25 @@ private let builder: WorkReport.Session = {
     return session
 }()
 
+private let marked: Claim = {
+    var claim = Claim(id: 3, resources: [], task: "Поиск", owner: ProcessKey(pid: 4123, started: 1 << 60), agent: ProcessKey(pid: 4123, started: 1 << 60), since: 5, expiresAt: 10)
+    (claim.processes, claim.folders) = ([ProcessKey(pid: 77, started: 9)], ["~/search"])
+    (claim.folderBytes, claim.measuredAt) = (3 << 30, 1_800_000_000)
+    return claim
+}()
+
 private let sample = WorkReport(
     sessions: [builder,
                .init(kind: "codex", state: .ended, detached: [9])],
     devices: [.init(resource: ResourceName("simulator:ABC")!, name: "iPhone 17 Pro · iOS 27.1", pid: 900, users: [0])],
     claims: [Claim(id: 1 << 62, resources: names("simulator:ABC", "build"), task: "Экран входа", limit: 2, owner: ProcessKey(pid: 4123, started: 1 << 60),
                    agent: ProcessKey(pid: 4123, started: 1 << 60), agentKind: "claude-code", folder: "~/shop", since: 5, expiresAt: 10),
-             Claim(id: 2, state: .waiting, resources: names("build"), task: "", owner: ProcessKey(pid: 1, started: 1), since: 5, expiresAt: 10)],
+             Claim(id: 2, state: .waiting, resources: names("build"), task: "", owner: ProcessKey(pid: 1, started: 1), since: 5, expiresAt: 10), marked],
     isLimited: true)
 
 @Test func workReportsSurviveARoundTrip() throws {
+    var sample = sample
+    sample.traffic = [3: .init(read: 1 << 20, written: 0)]
     let bytes = AgentMessage.work(sample).encoded()
     guard case let .work(report) = try AgentMessage(bytes) else { Issue.record("not a report"); return }
     #expect(report == sample)

@@ -29,7 +29,8 @@ struct WorkRow: Equatable {
 extension WorkRow {
     init(_ agent: WorkBoard.Agent) {
         self.init(id: agent.id, symbol: CodingAgent.symbol(of: agent.kind), color: CodingAgent.color(of: agent.kind), title: agent.title, subtitle: agent.subtitle,
-                  value: Format.bytes(agent.memory), load: agent.load, details: agent.details, tags: agent.holds, isDim: agent.state != .running)
+                  value: Format.bytes(agent.memory), load: agent.load, details: agent.details, tags: agent.holds,
+                  lines: agent.parts.map { Line(symbol: "scope", color: .secondaryLabelColor, text: $0.task, detail: $0.detail) }, isDim: agent.state != .running)
     }
 
     init(_ resource: WorkBoard.Resource) {

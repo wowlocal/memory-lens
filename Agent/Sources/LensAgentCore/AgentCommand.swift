@@ -25,6 +25,7 @@ public enum AgentCommand {
       lease       Take turns over shared resources; see lease --help
       skill       Teach the coding agents here to do so; see skill --help
       mcp         Offer the same to them as an MCP server; see mcp --help
+      hook        Let them name their task after each request; see hook --help
       run         Run in the foreground
       connect     Join standard input and output with the agent. Memory Lens runs this over ssh
 

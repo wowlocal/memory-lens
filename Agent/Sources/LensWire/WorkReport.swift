@@ -43,6 +43,17 @@ public struct WorkReport: Equatable, Sendable {
         }
     }
 
+    /// Bytes per second.
+    public struct Traffic: Equatable, Sendable {
+        public var read: UInt64
+        public var written: UInt64
+
+        public init(read: UInt64, written: UInt64) {
+            self.read = read
+            self.written = written
+        }
+    }
+
     public struct Build: Equatable, Sendable {
         public var path: String
         public var allocated: UInt64
@@ -75,6 +86,8 @@ public struct WorkReport: Equatable, Sendable {
     public var sessions: [Session]
     public var devices: [Device]
     public var claims: [Claim]
+    /// Disk traffic of commands and marked processes, by the number of the claim.
+    public var traffic: [UInt64: Traffic] = [:]
     /// Some agents belong to another user of the machine, so their folders and leases are hidden.
     public var isLimited: Bool
 
@@ -91,7 +104,7 @@ public struct WorkReport: Equatable, Sendable {
     /// What the agent of a session says it is doing: the name it gave, else its newest lease.
     public func task(of session: Int) -> String? {
         let own = claims.filter { $0.state == .held && self.session(of: $0) == session && !$0.task.isEmpty }
-        return (own.last { $0.resources.isEmpty } ?? own.max { $0.since < $1.since })?.task
+        return (own.last { $0.resources.isEmpty && !$0.isMark } ?? own.last(where: \.isMark) ?? own.max { $0.since < $1.since })?.task
     }
 
     // MARK: Wire
@@ -133,6 +146,8 @@ public struct WorkReport: Equatable, Sendable {
         }
         writer.varint(claims.count)
         claims.forEach { $0.write(to: &writer) }
+        writer.varint(traffic.count)
+        for (id, rate) in traffic.sorted(by: { $0.key < $1.key }) { [id, rate.read, rate.written].forEach { writer.varint($0) } }
     }
 
     public init(from reader: inout WireReader) throws {
@@ -167,6 +182,10 @@ public struct WorkReport: Equatable, Sendable {
             devices.append(Device(resource: resource, name: name, pid: root, users: users.filter(sessions.indices.contains)))
         }
         for _ in 0..<(try reader.count()) { if let claim = try Claim.read(from: &reader) { claims.append(claim) } }
+        for _ in 0..<(try reader.count(minimumSize: 3)) {
+            let id = try reader.varint()
+            traffic[id] = Traffic(read: try reader.varint(), written: try reader.varint())
+        }
     }
 }
 
@@ -201,6 +220,8 @@ public struct WorkUsage: Equatable, Sendable {
         /// Memory by program name.
         public var programs: [String: UInt64] = [:]
 
+        public init() {}
+
         mutating func add(_ process: Process) {
             processes += 1
             memory += process.memory
@@ -212,7 +233,7 @@ public struct WorkUsage: Equatable, Sendable {
 
     public var sessions: [Load]
     public var devices: [Load]
-    /// Only for leases with something to measure: a command, or a running simulator.
+    /// Only for leases with something to measure: a command, marked processes, or a running simulator.
     public var claims: [UInt64: Load] = [:]
 
     private enum Root { case session(Int), device(Int) }
@@ -225,11 +246,13 @@ public struct WorkUsage: Equatable, Sendable {
             for pid in session.detached + (session.pid > 0 ? [session.pid] : []) { roots[pid] = .session(index) }
         }
         for (index, device) in report.devices.enumerated() { roots[device.pid] = .device(index) }
-        for claim in report.claims where claim.isCommand && claim.state == .held { commands[claim.owner.pid, default: []].append(claim.id) }
+        for claim in report.claims where claim.state == .held {
+            for pid in (claim.isCommand ? [claim.owner.pid] : []) + claim.processes.map(\.pid) { commands[pid, default: []].append(claim.id) }
+        }
 
         let parents = Dictionary(processes.map { ($0.pid, $0.parent) }) { first, _ in first }
         for process in processes {
-            var current = process.pid, isSettled = false, hops = 0
+            var current = process.pid, isSettled = false, hops = 0, counted: [UInt64] = []
             while current > 1, hops < 64 {
                 hops += 1
                 if !isSettled, let root = roots[current] {
@@ -239,12 +262,15 @@ public struct WorkUsage: Equatable, Sendable {
                     case let .device(index): devices[index].add(process)
                     }
                 }
-                for id in commands[current] ?? [] { claims[id, default: Load()].add(process) }
+                for id in commands[current] ?? [] where !counted.contains(id) {
+                    counted.append(id)
+                    claims[id, default: Load()].add(process)
+                }
                 guard let parent = parents[current], parent != current else { break }
                 current = parent
             }
         }
-        for claim in report.claims where claim.state == .held && !claim.isCommand {
+        for claim in report.claims where claim.state == .held && !claim.isCommand && claims[claim.id] == nil {
             if let index = report.devices.firstIndex(where: { claim.resources.contains($0.resource) }) { claims[claim.id] = devices[index] }
         }
     }

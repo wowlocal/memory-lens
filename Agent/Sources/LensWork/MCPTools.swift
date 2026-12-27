@@ -65,6 +65,21 @@ struct MCPTool: Sendable {
             guard let task = input["task"]?.string, !task.isEmpty else { throw UsageProblem("say what it is for in task") }
             return ["lease", "take"] + (try names(input)) + ["--task", task, "--for", count(input["minutes"], 30, 1440) + "m", "--wait", "\(min(50, input["wait_seconds"]?.unsigned ?? 0))s", "--json"]
         },
+        MCPTool(name: "mark_work", title: "Mark processes and folders as work",
+                description: "Say that running processes, with everything they start, and folders belong to one task of this agent. The person then sees memory, CPU, GPU, disk traffic and the size of the folders of that task by itself, and other agents see that the folders are in use. Use it for servers, builds, training runs and simulators' helpers that were started elsewhere, or to tell several tasks apart. Marking the same task again adds to it and measures the folders again. Marks end with this session.",
+                properties: #""task":{"type":"string","description":"What it is for, in a few words"},"pids":{"type":"array","maxItems":32,"items":{"type":"integer","minimum":2}},"folders":{"type":"array","maxItems":32,"items":{"type":"string"},"description":"Absolute paths"}"#,
+                required: ["task"], isReadOnly: false) { input in
+            guard let task = input["task"]?.string, !task.isEmpty else { throw UsageProblem("say what it is for in task") }
+            let folders = try (input["folders"]?.items ?? []).compactMap(text)
+            guard folders.allSatisfy({ $0.hasPrefix("/") }) else { throw UsageProblem("folders have to be absolute paths") }
+            return ["lease", "mark", "--task", task, "--json"] + (input["pids"]?.items ?? []).compactMap(\.unsigned).map(String.init) + folders.flatMap { ["--folder", $0] }
+        },
+        MCPTool(name: "unmark_work", title: "Take marks back",
+                description: "Take back what mark_work marked, for one task or for all.",
+                properties: #""task":{"type":"string","description":"Leave out for all tasks"}"#, isReadOnly: false) { input in
+            guard let task = input["task"]?.string, !task.isEmpty else { return ["lease", "unmark", "--all", "--json"] }
+            return ["lease", "unmark", "--task", task, "--json"]
+        },
         MCPTool(name: "release_lease", title: "Give resources back",
                 description: "Give back leases of this agent session: those named, or all of them.",
                 properties: #""resources":{"type":"array","items":{"type":"string"},"description":"Leave out to give back everything"}"#, isReadOnly: false) { input in

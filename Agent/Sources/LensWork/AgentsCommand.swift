@@ -52,30 +52,51 @@ enum AgentsCommand {
         return WorkExit.success
     }
 
+    private static func number(_ value: UInt64?) -> JSONText { value.map { .number($0) } ?? .null }
+    private static func texts(_ values: [String]) -> JSONText { .list(values.map { .text($0) }) }
+
+    private static func json(_ load: WorkUsage.Load) -> [(String, JSONText)] {
+        [("processes", .number(UInt64(load.processes))), ("footprintBytes", .number(load.memory)), ("cpuCores", load.cpu.map { .decimal($0) } ?? .null),
+         ("gpuShare", load.gpu.map { .decimal($0) } ?? .null)]
+    }
+
+    private static func traffic(_ read: UInt64?, _ written: UInt64?) -> [(String, JSONText)] {
+        [("diskReadBytesPerSecond", number(read)), ("diskWrittenBytesPerSecond", number(written))]
+    }
+
+    private static func mark(_ claim: Claim, _ report: WorkReport, _ usage: WorkUsage) -> JSONText {
+        let rate = report.traffic[claim.id]
+        var fields: [(String, JSONText)] = [("task", .text(claim.task)), ("pids", .list(claim.processes.map { .number(UInt64($0.pid)) })), ("folders", texts(claim.folders))]
+        fields.append(("folderBytes", claim.measuredAt > 0 ? .number(claim.folderBytes) : .null))
+        fields.append(("foldersMeasuredAt", claim.measuredAt > 0 ? .number(claim.measuredAt) : .null))
+        return .object(fields + json(usage.claims[claim.id] ?? .init()) + traffic(rate?.read, rate?.written))
+    }
+
+    private static func agent(_ index: Int, _ report: WorkReport, _ usage: WorkUsage) -> JSONText {
+        let session = report.sessions[index], load = usage.sessions[index]
+        let state = switch session.state { case .running: "running"; case .ended: "ended"; case .unknown: "unknown" }
+        let own = report.claims.filter { $0.state == .held && report.session(of: $0) == index }
+        var fields: [(String, JSONText)] = [
+            ("agent", .optional(session.kind)), ("state", .text(state)), ("pid", session.pid > 0 ? .number(UInt64(session.pid)) : .null),
+            ("folder", .optional(session.folder)), ("task", .optional(report.task(of: index))), ("startedAt", session.startedAt > 0 ? .number(session.startedAt) : .null),
+        ]
+        fields += json(load) + traffic(session.diskRead, session.diskWritten)
+        fields.append(("topPrograms", .list(top(load).map { .object([("name", .text($0.key)), ("footprintBytes", .number($0.value))]) })))
+        fields.append(("buildBytes", .number(session.buildBytes)))
+        fields.append(("largestBuilds", .list(session.builds.map { .object([("path", .text($0.path)), ("bytes", .number($0.allocated)), ("scannedAt", .number($0.scannedAt))]) })))
+        fields.append(("marks", .list(own.filter(\.isMark).map { mark($0, report, usage) })))
+        fields.append(("ports", .list(session.ports.map { .number(UInt64($0)) })))
+        fields.append(("detachedPids", .list(session.detached.map { .number(UInt64($0)) })))
+        fields.append(("resources", texts(own.flatMap(\.resources).map(\.text))))
+        return .object(fields)
+    }
+
     static func json(_ report: WorkReport, _ usage: WorkUsage) -> JSONText {
-        func load(_ load: WorkUsage.Load) -> [(String, JSONText)] {
-            [("processes", .number(UInt64(load.processes))), ("footprintBytes", .number(load.memory)), ("cpuCores", load.cpu.map { .decimal($0) } ?? .null),
-             ("gpuShare", load.gpu.map { .decimal($0) } ?? .null)]
-        }
         return .object([
-            ("agents", .list(report.sessions.indices.map { index in
-                let session = report.sessions[index]
-                let state = switch session.state { case .running: "running"; case .ended: "ended"; case .unknown: "unknown" }
-                return .object([
-                    ("agent", .optional(session.kind)), ("state", .text(state)), ("pid", session.pid > 0 ? .number(UInt64(session.pid)) : .null),
-                    ("folder", .optional(session.folder)), ("task", .optional(report.task(of: index))), ("startedAt", session.startedAt > 0 ? .number(session.startedAt) : .null),
-                ] + load(usage.sessions[index]) + [
-                    ("diskReadBytesPerSecond", session.diskRead.map { .number($0) } ?? .null), ("diskWrittenBytesPerSecond", session.diskWritten.map { .number($0) } ?? .null),
-                    ("buildBytes", .number(session.buildBytes)),
-                    ("largestBuilds", .list(session.builds.map { .object([("path", .text($0.path)), ("bytes", .number($0.allocated)), ("scannedAt", .number($0.scannedAt))]) })),
-                    ("topPrograms", .list(top(usage.sessions[index]).map { .object([("name", .text($0.key)), ("footprintBytes", .number($0.value))]) })),
-                    ("ports", .list(session.ports.map { .number(UInt64($0)) })), ("detachedPids", .list(session.detached.map { .number(UInt64($0)) })),
-                    ("resources", .list(report.claims.filter { $0.state == .held && report.session(of: $0) == index }.flatMap(\.resources).map { .text($0.text) })),
-                ])
-            })),
+            ("agents", .list(report.sessions.indices.map { agent($0, report, usage) })),
             ("devices", .list(report.devices.indices.map { index in
                 let device = report.devices[index]
-                return .object([("resource", .text(device.resource.text)), ("name", .text(device.name)), ("pid", .number(UInt64(device.pid)))] + load(usage.devices[index])
+                return .object([("resource", .text(device.resource.text)), ("name", .text(device.name)), ("pid", .number(UInt64(device.pid)))] + json(usage.devices[index])
                     + [("usedBy", .list(users(of: device.resource, in: report).map(\.json)))])
             })),
             ("leases", .list(report.claims.filter { !$0.resources.isEmpty }.map(LeaseCommand.json))),
@@ -101,6 +122,13 @@ enum AgentsCommand {
             }
             lines.append(line)
             lines.append("    \(describe(load)): \(top(load).map { "\($0.key) \(Words.size($0.value))" }.joined(separator: ", "))")
+            for mark in report.claims where mark.isMark && report.session(of: mark) == index {
+                let moved = report.traffic[mark.id].map { $0.read + $0.written } ?? 0
+                var parts = [usage.claims[mark.id].map(describe) ?? "no processes"]
+                if moved > 0 { parts.append("disk \(Words.size(moved))/s") }
+                if !mark.folders.isEmpty { parts.append(mark.folders.joined(separator: ", ") + (mark.folderBytes > 0 ? " (\(Words.size(mark.folderBytes)))" : "")) }
+                lines.append("    “\(mark.task)”: \(parts.joined(separator: "; "))")
+            }
             let traffic = [("reads", session.diskRead), ("writes", session.diskWritten)].compactMap { word, rate in rate.flatMap { $0 > 0 ? "\(word) \(Words.size($0))/s" : nil } }
             if !traffic.isEmpty { lines.append("    disk: \(traffic.joined(separator: ", "))") }
             if session.buildBytes > 0 { lines.append("    builds \(Words.size(session.buildBytes)): \(session.builds.prefix(3).map { "\($0.path) \(Words.size($0.allocated))" }.joined(separator: ", "))") }
@@ -207,7 +235,7 @@ enum AgentsCommand {
 
 /// The commands about coding agents, with the same words and output on every system.
 public enum WorkCommand {
-    public static let names: Set<String> = ["agents", "who", "lease", "skill", "mcp"]
+    public static let names: Set<String> = ["agents", "who", "lease", "skill", "mcp", "hook"]
 
     /// Agents that work on the projects of some builds, by path.
     public static func builders(_ paths: [String]) -> [String: [DiskCommand.User]] { AgentsCommand.builders(paths) }
@@ -221,6 +249,7 @@ public enum WorkCommand {
             case "who": return try AgentsCommand.who(rest)
             case "lease": return try LeaseCommand.run(rest)
             case "skill": return try SkillCommand.run(rest, isApp: isApp)
+            case "hook": return try HookCommand.run(rest)
             case "mcp": return try MCPCommand.run(rest, isApp: isApp, version: version)
             default: throw UsageProblem("unknown command")
             }

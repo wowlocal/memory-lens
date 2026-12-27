@@ -2,13 +2,13 @@ import AppKit
 import LensWork
 import MemoryLensCore
 
-/// What coding agents on this Mac can be given: two skills and the MCP server. One click adds
+/// What coding agents on this Mac can be given: two skills, the MCP server and a hook. One click adds
 /// each of them, another takes it away.
 @MainActor
 final class AgentSetupView: NSStackView {
     var onProblem: ((String) -> Void)?
 
-    private enum Kind: CaseIterable { case leases, inspection, server }
+    private enum Kind: CaseIterable { case leases, inspection, server, hook }
 
     /// What a tile shows, gathered away from the main thread: it reads the settings of the agents.
     private struct Status: Sendable {
@@ -21,6 +21,8 @@ final class AgentSetupView: NSStackView {
         var foreign: [String] = []
         /// Cursor adds a server only by itself.
         var link: String?
+        /// Codex runs a new hook only when the person allowed it.
+        var isWaiting = false
     }
 
     /// The CLI inside the app. It is what agents are told to run.
@@ -32,6 +34,8 @@ final class AgentSetupView: NSStackView {
                                hint: "Агенты сами узнают, что занимает память и диск, через команду memory-lens"),
         .server: SetupTile(symbol: "powerplug", title: "MCP-сервер",
                            hint: "Память, диски, агенты и аренда как инструменты MCP. Работает, только пока агент открыт"),
+        .hook: SetupTile(symbol: "text.bubble", title: "Названия задач",
+                         hint: "Задача называется по первым словам вашего запроса в Claude Code и Codex. Слова остаются на этом компьютере и видны только в Memory Lens"),
     ]
     private var isBusy = false
 
@@ -69,7 +73,9 @@ final class AgentSetupView: NSStackView {
         let tile = tiles[kind]
         if status.agents.isEmpty { return tile?.show("Агентов не нашлось", nil) ?? () }
         let agents = status.agents.joined(separator: ", ")
-        if status.missing.isEmpty {
+        if status.isWaiting {
+            tile?.show("Codex: разрешите в /hooks", .added)
+        } else if status.missing.isEmpty {
             tile?.show(agents, status.canRemove ? .added : .foreign)
         } else {
             tile?.show(status.missing.count < status.agents.count ? "Нет у \(status.missing.joined(separator: ", "))" : agents, status.isOutdated ? .outdated : .missing)
@@ -96,6 +102,14 @@ final class AgentSetupView: NSStackView {
                 status.isOutdated = status.isOutdated || target.state == .outdated
                 status.canRemove = status.canRemove || !target.needsLink && (target.state == .current || target.state == .outdated)
             }
+        } else if kind == .hook {
+            for target in HookInstaller(program: program).targets() {
+                status.agents.append(target.title)
+                if target.state == .missing || target.state == .outdated { status.missing.append(target.title) } else { status.canRemove = true }
+                status.isOutdated = status.isOutdated || target.state == .outdated
+                status.isWaiting = status.isWaiting || target.state == .waiting
+            }
+            status.isWaiting = status.isWaiting && status.missing.isEmpty
         } else {
             for target in skill(kind).targets() {
                 status.agents += target.agents
@@ -114,6 +128,9 @@ final class AgentSetupView: NSStackView {
     private nonisolated static func change(_ kind: Kind, isAdding: Bool) throws {
         if kind == .server {
             let installer = MCPInstaller(program: program)
+            _ = try isAdding ? installer.install() : installer.remove()
+        } else if kind == .hook {
+            let installer = HookInstaller(program: program)
             _ = try isAdding ? installer.install() : installer.remove()
         } else {
             _ = try isAdding ? skill(kind).install() : skill(kind).remove()
@@ -158,6 +175,9 @@ final class AgentSetupView: NSStackView {
         if kind == .server {
             add("Скопировать настройку для другого агента") { Self.copy(MCPInstaller(program: Self.program).settings) }
             add("Скопировать команду для Claude Code") { Self.copy("claude mcp add --scope user memory-lens -- \"\(Self.program)\" mcp") }
+        } else if kind == .hook {
+            let files = HookInstaller(program: Self.program).targets().filter { $0.state != .missing }.map { URL(fileURLWithPath: $0.file) }
+            add("Показать настройки в Finder", isEnabled: !files.isEmpty) { NSWorkspace.shared.activateFileViewerSelecting(files) }
         } else {
             let files = Self.skill(kind).targets().filter { $0.state != .missing }.map { URL(fileURLWithPath: $0.file) }
             add("Показать в Finder", isEnabled: !files.isEmpty) { NSWorkspace.shared.activateFileViewerSelecting(files) }

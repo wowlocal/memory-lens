@@ -27,6 +27,8 @@ private func json(_ text: String) -> JSONText? { JSONText(parsing: Array(text.ut
     #expect(try command("disk_usage", #"{"path":"/tmp","show":"builds","limit":5000}"#) == ["disk", "/tmp", "--json", "-n", "200", "-d", "1", "--builds"])
     #expect(try command("take_lease", #"{"resources":["build"],"task":"--force","minutes":5}"#)
         == ["lease", "take", "build", "--task", "--force", "--for", "5m", "--wait", "0s", "--json"])
+    #expect(try command("mark_work", #"{"task":"-x","pids":[12,13],"folders":["/a b"]}"#) == ["lease", "mark", "--task", "-x", "--json", "12", "13", "--folder", "/a b"])
+    #expect(try command("unmark_work", "{}") == ["lease", "unmark", "--all", "--json"])
     #expect(try command("release_lease", "{}") == ["lease", "release", "--all", "--json"])
     // Nothing an agent writes becomes an option of the command.
     for (name, input) in [("release_lease", #"{"resources":["--force","build"]}"#), ("who_uses", #"{"resource":"--help"}"#), ("disk_usage", #"{"path":"--full"}"#),

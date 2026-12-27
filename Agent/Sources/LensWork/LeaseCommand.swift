@@ -1,3 +1,4 @@
+import LensDisk
 import LensSampling
 import LensWire
 
@@ -12,10 +13,16 @@ enum LeaseCommand {
                                         status is that of the command
     lease release [NAME]... | --all     Give back leases of this agent
     lease task TEXT                     Say what this agent is working on, without taking anything
+    lease mark --task TEXT [PID]... [--folder PATH]...
+                                        Say that running processes, with all they start, and folders belong
+                                        to that task of this agent. One mark for each task, and marking
+                                        again adds to it. Their memory, CPU, GPU and disk traffic
+                                        count for it, and the folders are measured (again each time)
+    lease unmark [--task TEXT] | --all  Take marks back
     lease list                          Leases in force, and who waits
 
       -t, --task TEXT   What it is for, in a few words. People and other agents see it
-          --for TIME    Longest time to hold it: 90s, 30m, 2h (take 30m, run 4h, task 8h; at most 24h)
+          --for TIME    Longest time to hold it: 90s, 30m, 2h (take 30m, run 4h, task and mark 8h; at most 24h)
       -w, --wait TIME   Wait for a busy resource, first come first served (default 0, at most 1h)
           --slots N     Let up to N hold it at once, if the others agree (default 1)
           --shared      Let any number hold it, but nobody who wants it alone
@@ -35,6 +42,7 @@ enum LeaseCommand {
         var patience: UInt64 = 0
         var limit: UInt64 = 1
         var command: [String] = []
+        var folders: [String] = []
         var isJSON = false, isForced = false, isAll = false
 
         init(_ arguments: ArraySlice<String>, takesNames: Bool) throws {
@@ -50,6 +58,7 @@ enum LeaseCommand {
             while let argument = rest.popFirst() {
                 switch argument {
                 case "-t", "--task": task = try value(argument).singleLine(limit: 200)
+                case "--folder": folders.append(try value(argument))
                 case "--for": duration = max(1, try time(argument, limit: 86_400))
                 case "-w", "--wait": patience = try time(argument, limit: 3600)
                 case "--slots":
@@ -80,12 +89,14 @@ enum LeaseCommand {
             print(usage)
             return arguments.isEmpty ? WorkExit.usage : WorkExit.success
         }
-        let options = try Options(arguments.dropFirst(), takesNames: action != "task"), book = LeaseBook()
+        let options = try Options(arguments.dropFirst(), takesNames: !["task", "mark", "unmark"].contains(action)), book = LeaseBook()
         switch action {
         case "take": return try take(options, book)
         case "run": return try start(options, book)
         case "release": return try release(options, book)
         case "task": return try announce(options, book)
+        case "mark": return try mark(options, book)
+        case "unmark": return try unmark(options, book)
         case "list": return list(options, book)
         default: throw UsageProblem("unknown lease command \(action)")
         }
@@ -221,6 +232,63 @@ enum LeaseCommand {
         return WorkExit.success
     }
 
+    // MARK: Marking work
+
+    private static func mark(_ options: Options, _ book: LeaseBook) throws -> Int32 {
+        guard let task = options.task, !task.isEmpty else { throw UsageProblem("say which task it belongs to: --task \"Fix the login screen\"") }
+        guard !(options.words.isEmpty && options.folders.isEmpty) else { throw UsageProblem("name processes by PID, or a --folder") }
+        guard options.words.count <= 32, options.folders.count <= 32 else { throw UsageProblem("at most 32 processes and 32 folders at once") }
+        let claimant = try claimant()
+        guard let agent = claimant.agent else { throw WorkError("No coding agent runs this command, so there is nobody to mark the work for") }
+        let above = Set(Processes.chain(from: agent.pid).map(\.key.pid)), report = WorkWatch(book: book).report()
+        let processes = try options.words.map { word -> ProcessKey in
+            guard let pid = Int32(word), pid > 1 else { throw UsageProblem("\(word) is not a PID") }
+            guard let entry = Processes.entry(pid) else { throw WorkError("No process \(pid)") }
+            guard entry.user == getuid() else { throw WorkError("Process \(pid) belongs to another user") }
+            guard !above.contains(pid) else { throw WorkError("Process \(pid) is this agent or runs it, so it is not the work of one task") }
+            if let device = report.devices.first(where: { $0.pid == pid }) { throw WorkError("Process \(pid) is \(device.name): use lease take \(device.resource.text)") }
+            if let other = report.sessions.first(where: { $0.pid == pid }) { throw WorkError("Process \(pid) is another agent, \(CodingAgent.title(of: other.kind))") }
+            return entry.key
+        }
+        let folders = try options.folders.map { folder -> String in
+            guard let resolved = realpath(folder, nil) else { throw WorkError("No such folder: \(folder)") }
+            defer { free(resolved) }
+            let path = String(cString: resolved), found = getenv("HOME").flatMap { realpath($0, nil) }, home = found.map { String(cString: $0) } ?? "/"
+            free(found)
+            guard path != "/", home != path, !home.hasPrefix(path + "/") else { throw WorkError("\(path) is more than the work of one task") }
+            return path
+        }
+        var (others, mark) = try book.change { table, now in
+            (table.mark(processes, folders, task: task, for: claimant, duration: options.duration ?? 28_800, now: now, id: LeaseBook.newID()),
+             table.claims.last { $0.isMark && $0.task == task && claimant.owns($0) })
+        }
+        if let other = others.first {
+            if options.isJSON { print(JSONText.object([("marked", .flag(false)), ("blockedBy", .list(others.map(json)))]).encoded) }
+            say("already marked by \(Words.holder(other))")
+            return WorkExit.busy
+        }
+        if let id = mark?.id, let all = mark?.folders, !all.isEmpty {
+            // The mark stands already, so that others see it while the folders are counted.
+            let bytes = FolderSize.measure(all, seconds: 20), measuredAt = Clock.now()
+            mark = try book.change { table, _ in
+                guard let index = table.claims.firstIndex(where: { $0.id == id }) else { return nil }
+                (table.claims[index].folderBytes, table.claims[index].measuredAt) = (bytes ?? 0, bytes == nil ? 0 : measuredAt)
+                return table.claims[index]
+            }
+        }
+        if options.isJSON { print(JSONText.object([("marked", .flag(true)), ("mark", mark.map(json) ?? .null)]).encoded) }
+        else { print("marked for “\(task)”: \(mark?.processes.count ?? 0) processes, \(mark?.folders.count ?? 0) folders\(mark.flatMap { $0.folderBytes > 0 ? ", \(Words.size($0.folderBytes))" : nil } ?? "")") }
+        return WorkExit.success
+    }
+
+    private static func unmark(_ options: Options, _ book: LeaseBook) throws -> Int32 {
+        guard options.words.isEmpty, (options.task == nil) == options.isAll else { throw UsageProblem("name a --task, or use --all") }
+        let claimant = try claimant(), gone = try book.change { table, _ in table.unmark(task: options.task, for: claimant) }
+        if options.isJSON { print(JSONText.object([("unmarked", .list(gone.map(json)))]).encoded) }
+        else { print(gone.isEmpty ? "nothing to unmark" : gone.map { "unmarked: \($0.task)" }.joined(separator: "\n")) }
+        return WorkExit.success
+    }
+
     // MARK: Reading
 
     private static func list(_ options: Options, _ book: LeaseBook) -> Int32 {
@@ -250,6 +318,7 @@ enum LeaseCommand {
             ("folder", .optional(claim.folder)), ("since", .number(claim.since)), ("expiresAt", .number(claim.expiresAt)),
         ]
         if claim.limit != 1 { fields.append(claim.limit == Claim.shared ? ("shared", .flag(true)) : ("slots", .number(claim.limit))) }
+        if claim.isMark { fields += [("pids", .list(claim.processes.map { .number(UInt64($0.pid)) })), ("folders", .list(claim.folders.map { .text($0) })), ("folderBytes", claim.measuredAt > 0 ? .number(claim.folderBytes) : .null)] }
         if !claim.revokedBy.isEmpty { fields.append(("revokedBy", .text(claim.revokedBy))) }
         return .object(fields)
     }

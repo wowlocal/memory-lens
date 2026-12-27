@@ -19,7 +19,7 @@ extension JSONText {
     var items: [JSONText]? { if case let .list(items) = self { items } else { nil } }
 }
 
-private struct JSONReader {
+struct JSONReader {
     let bytes: [UInt8]
     var position = 0
 

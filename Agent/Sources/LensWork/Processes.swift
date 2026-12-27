@@ -34,7 +34,11 @@ struct ProcessFacts {
 
 enum Processes {
     /// Bytes from and to the disk since the process started.
-    struct Transfer { var read: UInt64, written: UInt64 }
+    struct Transfer {
+        var read: UInt64, written: UInt64
+
+        static func + (lhs: Self, rhs: Self) -> Self { .init(read: lhs.read + rhs.read, written: lhs.written + rhs.written) }
+    }
 
     static func isAlive(_ key: ProcessKey) -> Bool { entry(key.pid)?.key == key }
     static func key(_ pid: Int32) -> ProcessKey? { entry(pid)?.key }

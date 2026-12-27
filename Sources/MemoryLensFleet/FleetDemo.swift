@@ -211,7 +211,13 @@ extension RemoteMachine {
         report.claims = [
             claim(1, 0, ["simulator:7C1A2F40-0000-4000-8000-00000000A001"], "Экран входа", 24), claim(2, 0, ["build"], "Экран входа", 6),
             claim(3, 1, ["port:3000"], "Медленный поиск", 41), claim(4, 1, ["build"], "Медленный поиск", 2, .waiting),
+            claim(5, 1, [], "Медленный поиск", 400), claim(6, 1, [], "Обучение модели", 400), claim(7, 1, [], "Сервер", 400),
         ]
+        report.claims[5].processes = [ProcessKey(pid: 5102, started: 1)]
+        report.claims[5].folders = ["~/Developer/ranking"]
+        (report.claims[5].folderBytes, report.claims[5].measuredAt) = (UInt64(12.4 * 1_073_741_824), now - 600)
+        report.traffic = [6: .init(read: 2 << 20, written: 0)]
+        report.claims[6].processes = [ProcessKey(pid: 5103, started: 1)]
         return (report, workers)
     }
 

@@ -144,6 +144,7 @@ COORDINATING CODING AGENTS
   skill ...               Teach the coding agents on this computer to do so and to read memory and
                           disks with this program (`memory-lens skill --help`)
   mcp ...                 Offer the same to them as an MCP server (`memory-lens mcp --help`)
+  hook ...                Let them name their task after each request (`memory-lens hook --help`)
 
 ACTING
   kill <pid|query>...     End processes. Numbers are PIDs; anything else names a group (all its
