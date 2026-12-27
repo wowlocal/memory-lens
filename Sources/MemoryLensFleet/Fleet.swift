@@ -35,7 +35,7 @@ package final class Fleet {
 
     /// Seconds between updates of the overview.
     package var overviewInterval = 5 { didSet { if overviewInterval != oldValue { updateDemand() } } }
-    /// Whether to look for agents on the tailnet. Only the Mac can: iOS does not reveal the list.
+    /// Whether to look for agents on the tailnet.
     package var discoversMachines = true
     /// Whether the app is on screen. Everything disconnects while it is not.
     package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
@@ -59,6 +59,11 @@ package final class Fleet {
         sharing = Set(archive.hosts.filter(\.isShared).map(\.key))
         machines = archive.hosts.compactMap { saved in saved.record.map { RemoteMachine(host: $0, address: saved.lastAddress) } }
         sort()
+        #if DEBUG
+        // A test machine must never reach the person's real list.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["MEMORY_LENS_FLEET"] != nil || environment["MEMORY_LENS_PAIR"] != nil { discoversMachines = false }
+        #endif
     }
 
     package var publicKey: [UInt8] { identity.publicKey }
@@ -77,20 +82,28 @@ package final class Fleet {
             Task { @MainActor in
                 guard let self else { return }
                 // The first report describes the network we already started on.
-                if self.knowsPath { self.reconnect() }
+                if self.knowsPath {
+                    self.reconnect()
+                    // Tailscale may have just been turned on.
+                    if self.home == nil { self.discover(retryingAll: true) }
+                }
                 self.knowsPath = true
             }
         }
         monitor.start(queue: .main)
         self.monitor = monitor
-        #if os(macOS)
         search = Task { [weak self] in
             while !Task.isCancelled {
                 if self?.showsOverview == true { self?.discover() }
+                #if os(macOS)
                 try? await Task.sleep(for: .seconds(300))
+                #else
+                // Reads the keychain on this device, and only until there is a home.
+                guard self?.home == nil else { return }
+                try? await Task.sleep(for: .seconds(5))
+                #endif
             }
         }
-        #endif
     }
 
     private func suspend() {
@@ -117,9 +130,7 @@ package final class Fleet {
     package func refresh() {
         machines.filter(\.isOnline).forEach { $0.refresh() }
         reconnect()
-        #if os(macOS)
         discover(retryingAll: true)
-        #endif
     }
 
     private func start(_ machine: RemoteMachine) {
@@ -185,6 +196,14 @@ package final class Fleet {
         do {
             try storage.save(archive)
             storageError = nil
+            #if os(iOS)
+            if home != nil {
+                storage.publish(archive.hosts.map { host in
+                    // Only what is the same on every device, so that they do not overwrite each other.
+                    FleetArchive.Host(key: host.key, name: host.name, port: host.port, addresses: host.addresses.filter(Introduction.isTailnet))
+                }.filter { !$0.addresses.isEmpty }.sorted { $0.key < $1.key })
+            }
+            #endif
         } catch {
             storageError = "Не удалось сохранить список компьютеров: \(error.localizedDescription)"
         }

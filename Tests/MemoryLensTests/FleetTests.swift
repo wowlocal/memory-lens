@@ -221,3 +221,10 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     try await Task.sleep(for: .seconds(Double(fields[2])!))
     #expect(machine.isOnline)
 }
+
+@MainActor @Test func anotherDeviceTellsWhereToKnock() {
+    func host(_ key: String, _ addresses: [String]) -> FleetArchive.Host { .init(key: key, name: key, port: 7717, addresses: addresses) }
+    let hosts = [host("a", ["192.168.0.5", "fd7a:115c:a1e0::1", "100.64.0.1"]), host("b", ["100.64.0.2"]), host("c", ["100.64.0.3"]), host("d", ["192.168.0.9"])]
+    // Known and removed machines are left out, and so is one that is not on the tailnet.
+    #expect(Fleet.candidates(hosts, known: ["b"], ignored: ["c"]) == [.init(address: "100.64.0.1", port: 7717)])
+}

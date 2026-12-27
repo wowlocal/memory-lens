@@ -43,7 +43,7 @@ struct SettingsView: View {
                 NavigationLink {
                     MachineSettingsView(machine: machine)
                 } label: {
-                    LabeledContent(machine.name, value: machine.id == fleet.home ? "Дом" : "")
+                    LabeledContent(machine.name) { if machine.id == fleet.home { Text("Дом") } }
                 }
             }
         } header: {
@@ -57,7 +57,7 @@ struct SettingsView: View {
         Section {
             ForEach(fleet.devices, id: \.key) { device in
                 let isOwn = device.key == fleet.publicKey
-                LabeledContent(device.name, value: isOwn ? "Это устройство" : "")
+                LabeledContent(device.name) { if isOwn { Text("Это устройство") } }
                     .swipeActions { if !isOwn { Button("Закрыть доступ", role: .destructive) { revoked = device } } }
             }
             if fleet.devices.isEmpty { Text("Список появится, когда дом ответит").foregroundStyle(.secondary) }

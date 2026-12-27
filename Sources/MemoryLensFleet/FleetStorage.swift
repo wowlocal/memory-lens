@@ -104,5 +104,32 @@ package struct FleetStorage: Sendable {
         guard added == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(added)) }
         return key
     }
+
+    // MARK: Other devices of the same person
+
+    /// iOS does not tell an app what is on the tailnet. So the addresses of the machines go to
+    /// the person's other iPhones and iPads through iCloud Keychain, encrypted end to end. They
+    /// only say where to knock: each machine still asks Tailscale who is calling.
+    private static var shared: [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "memory-lens", kSecAttrAccount: "machines", kSecAttrSynchronizable: true]
+    }
+
+    func publish(_ hosts: [FleetArchive.Host]) {
+        guard usesKeychain, !hosts.isEmpty, hosts != published() else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(hosts) else { return }
+        let status = SecItemUpdate(Self.shared as CFDictionary, [kSecValueData: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return }
+        SecItemAdd(Self.shared.merging([kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock]) { $1 } as CFDictionary, nil)
+    }
+
+    func published() -> [FleetArchive.Host] {
+        guard usesKeychain else { return [] }
+        var result: CFTypeRef?
+        let query = Self.shared.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return [] }
+        return (try? JSONDecoder().decode([FleetArchive.Host].self, from: data)) ?? []
+    }
     #endif
 }

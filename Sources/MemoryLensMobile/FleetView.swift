@@ -67,7 +67,7 @@ struct FleetView: View {
             ContentUnavailableView {
                 Label("Пока нет компьютеров", systemImage: "desktopcomputer.and.macbook")
             } description: {
-                Text("Установите агент на компьютер и откройте его ссылку здесь. Или наведите камеру на QR-код в Memory Lens на Mac.")
+                Text("Если Memory Lens уже работает на другом вашем iPhone или iPad, компьютеры появятся сами: нужны Tailscale и «Связка ключей iCloud».\n\nНа первом устройстве добавьте один компьютер по имени из Tailscale или Headscale, остальные подтянутся.")
             } actions: {
                 Button("Добавить компьютер") { sheet = .pair }.buttonStyle(.borderedProminent)
             }

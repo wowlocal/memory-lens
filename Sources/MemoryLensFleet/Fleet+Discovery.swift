@@ -29,27 +29,49 @@ extension Fleet {
         }
     }
 
-    #if os(macOS)
-    /// Asks Tailscale for the devices of this account and tries those not in the list yet. An
-    /// address without an agent is left alone for a while, so a large tailnet stays quiet.
+    /// An address on the tailnet where an agent may answer.
+    struct Candidate: Equatable, Sendable {
+        let address: String
+        let port: UInt16
+    }
+
+    /// Machines another device of this person uses, without those already here or removed here.
+    static func candidates(_ hosts: [FleetArchive.Host], known: Set<MachineID>, ignored: Set<MachineID>) -> [Candidate] {
+        hosts.filter { !known.contains($0.key) && !ignored.contains($0.key) }.compactMap { host in
+            let addresses = host.addresses.filter(Introduction.isTailnet)
+            return (addresses.first { !$0.contains(":") } ?? addresses.first).map { Candidate(address: $0, port: host.port) }
+        }
+    }
+
+    private func candidates() async -> [Candidate] {
+        #if os(macOS)
+        let known = Set(machines.flatMap(\.host.addresses))
+        return await TailnetDirectory.devices().filter { known.isDisjoint(with: $0.addresses) }
+            .map { Candidate(address: $0.addresses[0], port: Wire.defaultPort) }
+        #else
+        // With a home its list says everything.
+        guard home == nil else { return [] }
+        return Self.candidates(storage.published(), known: Set(machines.map(\.id)), ignored: archive.ignored ?? [])
+        #endif
+    }
+
+    /// Tries the computers of this account that are not in the list yet. A Mac asks Tailscale
+    /// for them, an iPhone or iPad the person's other devices. An address without an agent is
+    /// left alone for a while, so a large tailnet stays quiet.
     package func discover(retryingAll: Bool = false) {
         guard isActive, discoversMachines, discovery == nil else { return }
         if retryingAll { unanswered = [:] }
         discovery = Task {
             defer { discovery = nil }
-            let known = Set(machines.flatMap(\.host.addresses))
-            let candidates = await TailnetDirectory.devices().filter { device in
-                known.isDisjoint(with: device.addresses) && unanswered[device.addresses[0], default: .distantPast] < .now
-            }
+            let candidates = await candidates().filter { unanswered[$0.address, default: .distantPast] < .now }
             guard !Task.isCancelled, !candidates.isEmpty else { return }
             // On a new Mac some machine may already keep the list of the other devices. Decide
             // only after meeting them all, and share nothing until then.
             isChoosingHome = home == nil
             defer { isChoosingHome = false }
             await withTaskGroup(of: (String, PairingLink?).self) { group in
-                for device in candidates {
-                    let address = device.addresses[0]
-                    group.addTask { (address, try? await Introducer.introduce(to: address, port: Wire.defaultPort)) }
+                for candidate in candidates {
+                    group.addTask { (candidate.address, try? await Introducer.introduce(to: candidate.address, port: candidate.port)) }
                 }
                 // Pair with each as it answers: a silent computer must not hold up the others.
                 for await (address, link) in group {
@@ -83,7 +105,6 @@ extension Fleet {
         guard let best = lists.max(by: { $0.hosts < $1.hosts }), best.hosts > current else { return home }
         return best.id
     }
-    #endif
 }
 
 #if os(macOS)
