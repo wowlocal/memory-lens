@@ -1,5 +1,4 @@
 #if os(iOS)
-import Charts
 import LensWire
 import MemoryLensCore
 import MemoryLensFleet
@@ -41,26 +40,10 @@ struct HistoryRow: View {
                 }
             }
             .monospacedDigit()
-            Chart {
-                ForEach(series, id: \.time) { point in
-                    AreaMark(x: .value("Время", point.time), y: .value(title, point.value))
-                        .foregroundStyle(Palette.meter.opacity(0.14))
-                    LineMark(x: .value("Время", point.time), y: .value(title, point.value))
-                        .foregroundStyle(Palette.meter).lineStyle(StrokeStyle(lineWidth: 2))
-                }
-                if let picked {
-                    RuleMark(x: .value("Время", picked.time)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1))
-                }
-            }
-            .chartYScale(domain: 0...1)
-            // The scale grows with the session, from two minutes up to ten.
-            .chartXScale(domain: min(points.first?.time ?? end, end - 120)...end)
-            .chartXAxis(.hidden)
-            .chartYAxis { AxisMarks(values: [0, 1]) { AxisGridLine() } }
-            .chartXSelection(value: $selected)
-            .frame(height: 40)
-            .accessibilityLabel("\(title), последние 10 минут")
-            .accessibilityValue(value)
+            UsagePlot(points: series.map { .init(time: $0.time, value: $0.value) },
+                      range: min(points.first?.time ?? end, end - 120)...end, scale: .compact,
+                      color: Palette.meter, label: title + ", последние 10 минут", selected: $selected)
+                .frame(height: 40)
         }
     }
 

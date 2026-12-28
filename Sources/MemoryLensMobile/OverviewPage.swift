@@ -10,14 +10,25 @@ struct OverviewPage: View {
     @Environment(Fleet.self) private var fleet
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var isStill
-    @State private var width: CGFloat = 0
 
     /// Leaves room for a picture in the wide column, on an 11-inch iPad held upright too.
     private static let tableWidth: CGFloat = 820
-    private var isTable: Bool { width >= Self.tableWidth && !textSize.isAccessibilitySize }
 
     var body: some View {
-        ScrollView {
+        // Pick the layout from the first proposal. Starting at zero would build
+        // every phone card first and immediately replace them with a tablet table.
+        GeometryReader { area in
+            page(width: area.size.width)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("Сводка")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func page(width: CGFloat) -> some View {
+        let isTable = width >= Self.tableWidth && !textSize.isAccessibilitySize
+        let nameWidth = min(230, width * 0.24)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     Text("Подробно:").font(.subheadline).foregroundStyle(.secondary).accessibilityHidden(true)
@@ -26,7 +37,7 @@ struct OverviewPage: View {
                 if fleet.machines.count > 1 || isTable {
                     Group {
                         if isTable {
-                            row(.all(fleet, fleet.totals)) { TotalsTitle(fleet: fleet, isColumn: true) }
+                            row(.all(fleet, fleet.totals), nameWidth: nameWidth) { TotalsTitle(fleet: fleet, isColumn: true) }
                         } else {
                             FleetSummary(fleet: fleet, focus: focus)
                         }
@@ -39,7 +50,7 @@ struct OverviewPage: View {
                     Card {
                         ForEach(fleet.machines) { machine in
                             if machine.id != fleet.machines.first?.id { Divider() }
-                            button(machine) { tableRow(machine) }
+                            button(machine) { tableRow(machine, nameWidth: nameWidth) }
                         }
                     }
                 } else {
@@ -51,20 +62,17 @@ struct OverviewPage: View {
             .padding(.horizontal, 20).padding(.bottom, 20)
             .animation(isStill ? nil : .smooth(duration: 0.3), value: focus)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .background(Color(.systemGroupedBackground))
+        .holdReadingsWhileScrolling()
         .refreshable { fleet.refresh() }
-        .navigationTitle("Сводка")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func button(_ machine: RemoteMachine, @ViewBuilder label: () -> some View) -> some View {
         Button { open(machine.id) } label: { label().contentShape(.rect) }.buttonStyle(.plain).hoverEffect(.highlight)
     }
 
-    @ViewBuilder private func tableRow(_ machine: RemoteMachine) -> some View {
+    @ViewBuilder private func tableRow(_ machine: RemoteMachine, nameWidth: CGFloat) -> some View {
         if machine.sample != nil {
-            row(.machine(machine)) { MachineTitle(machine: machine) {} }.opacity(machine.isOnline ? 1 : 0.5)
+            row(.machine(machine), nameWidth: nameWidth) { MachineTitle(machine: machine) {} }.opacity(machine.isOnline ? 1 : 0.5)
         } else {
             HStack(spacing: 18) {
                 MachineTitle(machine: machine) {}.frame(width: nameWidth)
@@ -76,10 +84,8 @@ struct OverviewPage: View {
         }
     }
 
-    private var nameWidth: CGFloat { min(230, width * 0.24) }
-
     /// The same columns in the summary and in every machine.
-    private func row(_ source: ResourceSource, @ViewBuilder title: () -> some View) -> some View {
+    private func row(_ source: ResourceSource, nameWidth: CGFloat, @ViewBuilder title: () -> some View) -> some View {
         // The captions of the summary stand in one line.
         HStack(alignment: source.isTotal ? .top : .center, spacing: 18) {
             title().frame(width: nameWidth, alignment: .leading)

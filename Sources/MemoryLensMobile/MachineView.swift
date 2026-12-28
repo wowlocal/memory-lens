@@ -8,10 +8,8 @@ struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
     @State private var section: MachineSection
-    private var metric: Metric { section.metric ?? .physical }
     @State private var search = ""
-    /// Sorting hundreds of programs belongs to a new list, not to every redraw.
-    @State private var programs: [ProgramRow] = []
+    @State private var selectedProgram: ProcessGroup.ID?
 
     /// `section` is the one to begin with.
     init(machine: RemoteMachine, section: MachineSection = .overview) {
@@ -23,6 +21,8 @@ struct MachineView: View {
         Group {
             if section == .overview, search.isEmpty {
                 MachineOverview(machine: machine, section: $section)
+            } else if section.listsPrograms || section == .overview {
+                ProgramList(machine: machine, section: $section, query: search, selection: $selectedProgram)
             } else {
                 list
             }
@@ -40,6 +40,7 @@ struct MachineView: View {
         .navigationSubtitle(subtitle)
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
         .refreshable { fleet.refresh() }
+        .navigationDestination(item: $selectedProgram) { GroupView(machine: machine, groupID: $0) }
         .navigationDestination(for: ProcessGroup.ID.self) { GroupView(machine: machine, groupID: $0) }
     }
 
@@ -49,55 +50,21 @@ struct MachineView: View {
                 Section { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
             }
             SectionPicker(section: $section).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            if let memory = machine.memory {
-                switch section {
-                case .overview: EmptyView()
-                case .memory:
-                    Section { MemoryCard(memory: memory.physical, terms: machine.terms).equatable() }
-                    Section { MemoryHistoryCard(machine: machine) }
-                case .cpu, .gpu: Section { LoadCard(machine: machine, isGPU: section == .gpu).id(section) }
-                case .disk: DiskSection(machine: machine)
-                case .agents: AgentsSection(machine: machine)
-                }
+            if section == .agents {
+                AgentsSection(machine: machine)
+            } else if machine.memory != nil {
+                DiskSection(machine: machine)
             } else if machine.problem == nil {
                 Section { HStack { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
             }
-            // A search in the overview finds programs too.
-            if section.listsPrograms || section == .overview { groups }
         }
         .listSectionSpacing(14)
-        .onChange(of: RankingKey(date: machine.snapshot?.date, metric: metric, search: search), initial: true) { rank() }
-    }
-
-    private func rank() {
-        let groups = machine.snapshot.map { MemoryQuery.groups(in: $0, metric: metric, search: search, least: metric.isMemory ? 0 : 1) } ?? []
-        let largest = groups.first.flatMap(metric.value) ?? 0
-        programs = groups.prefix(search.isEmpty ? 100 : 300).map { ProgramRow($0, metric, largest: largest) }
+        .holdReadingsWhileScrolling()
     }
 
     private var subtitle: String {
         guard let info = machine.info else { return machine.stateText }
         return [info.systemVersion, info.processor].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    @ViewBuilder private var groups: some View {
-        if let snapshot = machine.snapshot {
-            Section {
-                ForEach(programs) { program in
-                    if program.isProgram {
-                        NavigationLink(value: program.id) { ProgramRowView(program: program).equatable() }
-                            .contextMenu { CopyProgramButtons(machine: machine, id: program.id, name: program.name, path: program.path) }
-                    } else {
-                        ProgramRowView(program: program).equatable()
-                    }
-                }
-                if programs.isEmpty { Text("Ничего не найдено").foregroundStyle(.secondary) }
-            } header: {
-                Text("Программы")
-            } footer: {
-                Text("\(Format.processes(snapshot.processCount)). \(machine.terms.help(metric))")
-            }
-        }
     }
 }
 
@@ -108,12 +75,6 @@ struct SectionPicker: View {
         Picker("Раздел", selection: $section) { ForEach(MachineSection.allCases, id: \.self) { Text($0.title) } }
             .pickerStyle(.segmented)
     }
-}
-
-private struct RankingKey: Equatable {
-    let date: Date?
-    let metric: Metric
-    let search: String
 }
 
 struct MemoryCard: View, Equatable {
@@ -181,23 +142,6 @@ struct CopyProgramButtons: View {
         }
         CopyButton(title: "Скопировать список процессов", symbol: "list.bullet") { machine.snapshot?.groups.first { $0.id == id }?.listing }
         CopyButton(title: "Скопировать название", symbol: "textformat") { name }
-    }
-}
-
-struct ProgramRowView: View, Equatable {
-    let program: ProgramRow
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(program.name).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 8)
-                Text(program.value).monospacedDigit().fontWeight(.medium)
-            }
-            ShareBar(fraction: program.fraction, color: Palette.anonymous)
-            Text(program.detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

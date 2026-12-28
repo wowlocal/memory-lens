@@ -109,6 +109,14 @@ private struct ResourceCards: View {
 
     var body: some View {
         let isLarge = textSize.isAccessibilitySize
+        if textSize <= .large {
+            ResourcePanel(source: source, focus: focus)
+        } else {
+            flexibleCards(isLarge: isLarge)
+        }
+    }
+
+    private func flexibleCards(isLarge: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if let section = focus.section {
                 ResourceView(source: source, section: section, form: .wide).id(section).transition(.opacity)

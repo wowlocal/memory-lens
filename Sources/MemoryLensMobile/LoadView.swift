@@ -1,5 +1,4 @@
 #if os(iOS)
-import Charts
 import LensWire
 import MemoryLensCore
 import MemoryLensFleet
@@ -10,7 +9,6 @@ struct LoadCard: View {
     let machine: RemoteMachine
     let isGPU: Bool
     @State private var period = Period.live
-    @State private var selected: Date?
 
     enum Period: String, CaseIterable {
         case live = "10 минут", day = "Сутки", month = "Месяц"
@@ -25,8 +23,7 @@ struct LoadCard: View {
         let isOnline: Bool
     }
 
-    private struct Point: Identifiable {
-        let id: Int
+    private struct Point {
         let date: Date
         let value: Double
         let source: HistoryPoint?
@@ -37,7 +34,7 @@ struct LoadCard: View {
     private var points: [Point] {
         let raw: [(Date, Double, HistoryPoint?)]
         if period == .live {
-            let now = Date.now, end = machine.history.last?.time ?? 0
+            let now = machine.sampledAt ?? Date.now, end = machine.history.last?.time ?? 0
             let live: [(Date, Double, HistoryPoint?)] = machine.history.compactMap { point in
                 (isGPU ? point.gpu : point.cpu).map { (now.addingTimeInterval(point.time - end), $0, nil) }
             }
@@ -55,13 +52,14 @@ struct LoadCard: View {
         var segment = 0
         return raw.enumerated().map { index, item in
             if index > 0, item.0.timeIntervalSince(raw[index - 1].0) > period.step { segment += 1 }
-            return Point(id: index, date: item.0, value: item.1, source: item.2, segment: segment)
+            return Point(date: item.0, value: item.1, source: item.2, segment: segment)
         }
     }
 
     var body: some View {
         let points = points
-        let picked = selected.flatMap { date in points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) } }
+        let end = period == .live ? (machine.sampledAt ?? Date.now).timeIntervalSince1970
+            : floor(Date.now.timeIntervalSince1970 / 60) * 60
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text((isGPU ? machine.gpuUse : machine.cpuUse).percent).font(.largeTitle.weight(.semibold)).monospacedDigit()
@@ -69,28 +67,12 @@ struct LoadCard: View {
             }
             if !isGPU, !machine.cores.isEmpty { CoreBars(loads: machine.cores) }
             Picker("Период", selection: $period) { ForEach(Period.allCases, id: \.self) { Text($0.rawValue) } }.pickerStyle(.segmented)
-            Chart(Self.drawn(points)) { point in
-                AreaMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
-                    .foregroundStyle(color.opacity(0.16))
-                LineMark(x: .value("Время", point.date), y: .value("Загрузка", point.value), series: .value("", point.segment))
-                    .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
+            Graph(points: points.map { .init(time: $0.date.timeIntervalSince1970, value: $0.value, segment: $0.segment) },
+                  range: (end - period.length)...end, scale: period == .live ? .minutes : period == .day ? .day : .month,
+                  color: color, label: isGPU ? "Загрузка GPU" : "Загрузка CPU") { index in
+                note(points, index.map { points[$0] })
             }
-            // Apart from the line, so that a finger on the chart does not build the line anew.
-            .chartOverlay { chart in
-                if let picked, let frame = chart.plotFrame, let x = chart.position(forX: picked.date) {
-                    GeometryReader { area in
-                        Rectangle().fill(.secondary).frame(width: 1, height: area[frame].height).offset(x: area[frame].minX + x, y: area[frame].minY)
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .chartXScale(domain: Date.now.addingTimeInterval(-period.length)...Date.now)
-            .chartYScale(domain: 0...1)
-            .chartYAxis { AxisMarks(values: [0, 0.5, 1]) { AxisGridLine(); AxisValueLabel(format: FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))) } }
-            .chartXSelection(value: $selected)
-            .frame(height: 170)
-            .accessibilityLabel(isGPU ? "Загрузка GPU" : "Загрузка CPU")
-            Text(note(points, picked)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            .id(period)
         }
         .padding(.vertical, 6)
         .task(id: Need(period: period, isOnline: machine.isOnline)) {
@@ -103,17 +85,22 @@ struct LoadCard: View {
         }
     }
 
-    /// A month has thousands of points, and a phone some hundreds of pixels. The lowest and the
-    /// highest of neighbors stay, so that no peak is lost.
-    private static func drawn(_ points: [Point], atMost limit: Int = 320) -> [Point] {
-        guard points.count > limit else { return points }
-        let size = (points.count * 2 + limit - 1) / limit
-        return stride(from: 0, to: points.count, by: size).flatMap { start -> [Point] in
-            let part = points[start..<min(start + size, points.count)]
-            // The ends of a gap must stay where they are.
-            guard let first = part.first, let last = part.last, first.segment == last.segment else { return Array(part) }
-            guard let low = part.min(by: { $0.value < $1.value }), let high = part.max(by: { $0.value < $1.value }), low.id != high.id else { return [first] }
-            return low.id < high.id ? [low, high] : [high, low]
+    /// Scrubbing changes only the cursor and the note. The source series is
+    /// prepared by the parent when the period or the readings actually change.
+    private struct Graph: View {
+        let points: [UsagePlot.Point]
+        let range: ClosedRange<TimeInterval>
+        let scale: UsagePlot.Scale
+        let color: Color
+        let label: String
+        let note: (Int?) -> String
+        @State private var selected: TimeInterval?
+
+        var body: some View {
+            let index = selected.flatMap { UsagePlot.nearest($0, in: points) }
+            UsagePlot(points: points, range: range, scale: scale, color: color, label: label, selected: $selected)
+                .frame(height: 170)
+            Text(note(index)).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
         }
     }
 

@@ -30,27 +30,17 @@ struct FleetView: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView(columnVisibility: $sidebar) {
-            list
-                .navigationTitle("Компьютеры")
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Настройки", systemImage: "gearshape") { sheet = .settings }
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Добавить компьютер", systemImage: "plus") { sheet = .pair }
-                    }
+        Group {
+            if isCompact {
+                NavigationStack {
+                    browser
+                        .navigationDestination(item: $selection) { place in detail(place) }
                 }
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
-        } detail: {
-            NavigationStack {
-                if let machine = chosen {
-                    // What was compared outside is what one wants to see inside.
-                    MachineView(machine: machine, section: focus.section ?? .overview).id(machine.id)
-                } else if !isCompact, !fleet.machines.isEmpty {
-                    OverviewPage(focus: $focus) { selection = .machine($0) }
-                } else {
-                    ContentUnavailableView("Выберите компьютер", systemImage: "desktopcomputer")
+            } else {
+                NavigationSplitView(columnVisibility: $sidebar) {
+                    browser.navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
+                } detail: {
+                    NavigationStack { detail(selection) }
                 }
             }
         }
@@ -84,6 +74,29 @@ struct FleetView: View {
         .sheet(item: $model.pendingLink) { PairView(link: $0) }
     }
 
+    private var browser: some View {
+        list
+            .navigationTitle("Компьютеры")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Настройки", systemImage: "gearshape") { sheet = .settings }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Добавить компьютер", systemImage: "plus") { sheet = .pair }
+                }
+            }
+    }
+
+    @ViewBuilder private func detail(_ place: Place?) -> some View {
+        if case let .machine(id) = place, let machine = fleet.machine(id) {
+            MachineView(machine: machine, section: focus.section ?? .overview).id(machine.id)
+        } else if !isCompact, !fleet.machines.isEmpty {
+            OverviewPage(focus: $focus) { selection = .machine($0) }
+        } else {
+            ContentUnavailableView("Выберите компьютер", systemImage: "desktopcomputer")
+        }
+    }
+
     @ViewBuilder private var list: some View {
         if fleet.machines.isEmpty {
             ContentUnavailableView {
@@ -93,37 +106,54 @@ struct FleetView: View {
             } actions: {
                 Button("Добавить компьютер") { sheet = .pair }.buttonStyle(.borderedProminent)
             }
+        } else if isCompact {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    caption("Подробно")
+                    FocusPicker(focus: $focus)
+                    if fleet.machines.count > 1 {
+                        FleetSummary(fleet: fleet, focus: focus).padding(.horizontal, 16)
+                        caption("По компьютерам")
+                    }
+                    // Changing focus only resizes the cards near the viewport.
+                    LazyVStack(spacing: 0) {
+                        ForEach(fleet.machines) { machine in
+                            Button { selection = .machine(machine.id) } label: {
+                                MachineCard(machine: machine, focus: focus)
+                                    .padding(.horizontal, 16).padding(.vertical, 8)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            if machine.id != fleet.machines.last?.id { Divider().padding(.leading, 16) }
+                        }
+                    }
+                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+                    storageProblem
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            .background(Color(.systemGroupedBackground))
+            .holdReadingsWhileScrolling()
+            .refreshable { fleet.refresh() }
         } else {
             List(selection: $selection) {
-                if isCompact { cards } else { names }
-                if let error = fleet.storageError {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
-                }
+                names
+                storageProblem
             }
             .listSectionSpacing(14)
+            .holdReadingsWhileScrolling()
             .refreshable { fleet.refresh() }
         }
     }
 
-    @ViewBuilder private var cards: some View {
-        Section {
-            FocusPicker(focus: $focus).listRowBackground(Color.clear).listRowInsets(EdgeInsets()).selectionDisabled()
-        } header: {
-            Text("Подробно")
-        }
-        if fleet.machines.count > 1 {
-            Section {
-                FleetSummary(fleet: fleet, focus: focus)
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    .selectionDisabled()
-            }
-        }
-        Section {
-            ForEach(fleet.machines) { machine in
-                MachineCard(machine: machine, focus: focus).tag(Place.machine(machine.id))
-            }
-        } header: {
-            if fleet.machines.count > 1 { Text("По компьютерам") }
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.leading, 16).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var storageProblem: some View {
+        if let error = fleet.storageError {
+            Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
         }
     }
 

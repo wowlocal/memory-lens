@@ -130,7 +130,8 @@ struct ResourceView: View {
 
     @ViewBuilder private func details(_ reading: ResourceReading) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            ForEach([reading.amount, reading.note].filter { !$0.isEmpty }, id: \.self) { Text($0) }
+            if !reading.amount.isEmpty { Text(reading.amount) }
+            if !reading.note.isEmpty { Text(reading.note) }
         }
         .font(.caption).foregroundStyle(Color(.secondaryLabel)).lineLimit(1).minimumScaleFactor(0.8)
     }

@@ -42,6 +42,7 @@ struct GroupView: View {
                 ContentUnavailableView("Программа завершилась", systemImage: "moon.zzz")
             }
         }
+        .holdReadingsWhileScrolling()
         .navigationTitle(group?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

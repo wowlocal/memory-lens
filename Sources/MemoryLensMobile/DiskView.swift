@@ -202,6 +202,7 @@ struct FolderView: View {
                 HStack { ProgressView(); Text(progress ?? "Читаем…").foregroundStyle(.secondary).monospacedDigit() }
             }
         }
+        .holdReadingsWhileScrolling()
     }
 
     private func wide(_ folder: DiskReply.Folder) -> some View {
@@ -210,6 +211,7 @@ struct FolderView: View {
             HStack(spacing: 14) {
                 FolderMap(folder: folder, kinds: kinds, opensFolders: !isGrowing)
                 List { rows(folder).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 8)) }
+                    .holdReadingsWhileScrolling()
                     .listStyle(.plain).scrollContentBackground(.hidden)
                     .frame(width: max(270, width * 0.36))
             }

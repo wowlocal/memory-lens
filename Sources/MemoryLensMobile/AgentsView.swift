@@ -2,6 +2,7 @@
 import LensWire
 import MemoryLensCore
 import MemoryLensFleet
+import Observation
 import SwiftUI
 
 extension CodingAgent {
@@ -26,6 +27,7 @@ struct AgentsSection: View {
     let machine: RemoteMachine
     /// Adding up all the processes belongs to a new reading, not to every redraw.
     @State private var board: WorkBoard?
+    @State private var total: UInt64?
 
     var body: some View {
         Group {
@@ -37,14 +39,16 @@ struct AgentsSection: View {
                 Section { HStack { ProgressView(); Text("Ищем агентов…").foregroundStyle(.secondary) } }
             }
         }
-        .onChange(of: machine.snapshot?.date, initial: true) { update() }
-        .onChange(of: machine.work) { update() }
-    }
-
-    private func update() {
-        guard let work = machine.work, let snapshot = machine.snapshot else { return }
-        let new = WorkBoard(work, processes: snapshot.groups.flatMap(\.processes))
-        if new != board { board = new }
+        .task(id: machine.id) {
+            // Read the two streams together, outside the body. An unrelated PID
+            // changing must not ask SwiftUI to lay out all the sections again.
+            for await (work, reading, ram) in Observations({ (machine.work, machine.snapshot, machine.memory?.physical.total) }) {
+                guard let work, let reading else { continue }
+                guard let new = await WorkBoard.make(work, snapshot: reading), !Task.isCancelled else { return }
+                if total != ram { total = ram }
+                if new != board { board = new }
+            }
+        }
     }
 
     private var quiet: some View {
@@ -58,10 +62,10 @@ struct AgentsSection: View {
     }
 
     @ViewBuilder private func sections(_ board: WorkBoard) -> some View {
-        Section { WorkSummary(board: board, machine: machine.name, total: machine.memory?.physical.total) }
+        Section { WorkSummary(board: board, machine: machine.name, total: total) }
         if !board.agents.isEmpty {
             Section {
-                ForEach(board.agents) { AgentRow(agent: $0) }
+                ForEach(board.agents) { AgentRow(agent: $0).equatable() }
             } header: {
                 Text("Агенты")
             } footer: {
@@ -69,7 +73,7 @@ struct AgentsSection: View {
             }
         }
         Section {
-            ForEach(board.resources) { ResourceRow(resource: $0) }
+            ForEach(board.resources) { ResourceRow(resource: $0).equatable() }
             if board.resources.isEmpty { Text("Нет активных аренд, симуляторов или портов агентов").foregroundStyle(.secondary) }
         } header: {
             Text("Общие ресурсы")
@@ -77,7 +81,7 @@ struct AgentsSection: View {
             Text("Симуляторы и открытые агентами порты видны автоматически. Аренда появляется, когда агент запрашивает её на том компьютере, где работает.")
         }
         if !board.leftovers.isEmpty {
-            Section("Осталось без агента") { ForEach(board.leftovers) { AgentRow(agent: $0) } }
+            Section("Осталось без агента") { ForEach(board.leftovers) { AgentRow(agent: $0).equatable() } }
         }
         if board.isLimited {
             Section { Text("Часть агентов запущена другим пользователем: их папки и аренды отсюда не видны.").font(.footnote).foregroundStyle(.secondary) }
@@ -135,7 +139,7 @@ private struct WorkCopyButtons: View {
     }
 }
 
-private struct AgentRow: View {
+private struct AgentRow: View, Equatable {
     let agent: WorkBoard.Agent
 
     var body: some View {
@@ -165,7 +169,7 @@ private struct AgentRow: View {
     }
 }
 
-private struct ResourceRow: View {
+private struct ResourceRow: View, Equatable {
     let resource: WorkBoard.Resource
 
     var body: some View {

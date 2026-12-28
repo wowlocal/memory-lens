@@ -8,12 +8,16 @@ import SwiftUI
 struct MachineOverview: View {
     let machine: RemoteMachine
     @Binding var section: MachineSection
-    @State private var width: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var textSize
 
-    private var isWide: Bool { width >= 700 && !textSize.isAccessibilitySize }
-
     var body: some View {
+        GeometryReader { area in
+            page(isWide: area.size.width >= 700 && !textSize.isAccessibilitySize)
+        }
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func page(isWide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 SectionPicker(section: $section)
@@ -22,18 +26,17 @@ struct MachineOverview: View {
                 }
                 if machine.sample != nil {
                     // The last reading of a machine that went away stays, visibly out of date.
-                    cards.opacity(machine.isOnline ? 1 : 0.5)
+                    cards(isWide: isWide).opacity(machine.isOnline ? 1 : 0.5)
                 } else if machine.problem == nil {
                     Card { HStack(spacing: 10) { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
                 }
             }
             .padding(.horizontal, isWide ? 20 : 16).padding(.bottom, 20)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .background(Color(.systemGroupedBackground))
+        .holdReadingsWhileScrolling()
     }
 
-    @ViewBuilder private var cards: some View {
+    @ViewBuilder private func cards(isWide: Bool) -> some View {
         if isWide {
             // Neighbors are equally tall.
             Grid(horizontalSpacing: 14, verticalSpacing: 14) {
@@ -59,7 +62,11 @@ struct MachineOverview: View {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }
                     .font(.headline)
-                    ResourceView(source: .machine(machine), section: section, form: .wide, standsAlone: true)
+                    if textSize <= .large, let focus = OverviewFocus(section) {
+                        ResourcePanel(source: .machine(machine), focus: focus, single: true)
+                    } else {
+                        ResourceView(source: .machine(machine), section: section, form: .wide, standsAlone: true)
+                    }
                 }
                 .contentShape(.rect)
             }

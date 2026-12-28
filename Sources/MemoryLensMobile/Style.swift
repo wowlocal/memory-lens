@@ -2,6 +2,33 @@
 import MemoryLensCore
 import SwiftUI
 
+/// Run-loop tracking ends at finger-up. A list can keep moving for many
+/// more frames. Count the two columns of a split view independently.
+@MainActor
+final class ScrollActivity {
+    private static var moving: Set<ObjectIdentifier> = []
+
+    func setMoving(_ active: Bool) {
+        let id = ObjectIdentifier(self)
+        let changed = active ? Self.moving.insert(id).inserted : Self.moving.remove(id) != nil
+        if changed { StillGate.shared.isMoving = !Self.moving.isEmpty }
+    }
+}
+
+private struct StableScroll: ViewModifier {
+    @State private var activity = ScrollActivity()
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, phase in activity.setMoving(phase != .idle) }
+            .onDisappear { activity.setMoving(false) }
+    }
+}
+
+extension View {
+    func holdReadingsWhileScrolling() -> some View { modifier(StableScroll()) }
+}
+
 /// The hues of the Mac app, so a category is recognizable on every screen. The steps are chosen
 /// for each appearance so that neighbors differ for color-blind readers too.
 enum Palette {
