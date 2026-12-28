@@ -29,6 +29,9 @@ package struct WorkBoard: Equatable, Sendable {
         /// The task, or else the folder: the first thing one wants to know.
         package let title: String
         package let subtitle: String
+        let pid: Int32?
+        let folder: String
+        let members: [ProcessMemory]
         /// Nil when the agent did not say.
         package let task: String?
         package let memory: UInt64
@@ -72,6 +75,8 @@ package struct WorkBoard: Equatable, Sendable {
         package let name: String
         /// A running simulator or emulator.
         package let isDevice: Bool
+        /// Preserve the original spelling, including the case of device identifiers.
+        let resource: ResourceName
         /// Only for what can be measured.
         package let memory: UInt64?
         package let cpu: Double?
@@ -102,10 +107,13 @@ package struct WorkBoard: Equatable, Sendable {
     package init() {}
 
     @MainActor package init(_ report: WorkReport, processes: [ProcessMemory]) {
+        var members = [[ProcessMemory]](repeating: [], count: report.sessions.count)
         let usage = WorkUsage(report, processes: processes.map {
             .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0,
                   cpu: $0.cpu, gpu: $0.gpu ?? (report.hasGraphicsRates ? 0 : nil))
-        })
+        }) { session, offset in
+            members[session].append(processes[offset])
+        }
         let names = Dictionary(report.devices.map { ($0.resource.key, $0.name) }) { first, _ in first }
         isLimited = report.isLimited
 
@@ -126,7 +134,8 @@ package struct WorkBoard: Equatable, Sendable {
             case .unknown: (title, subtitle) = ("Запустил \(who)", session.folder.isEmpty ? "сессия неизвестна" : "\(session.folder) · сессия неизвестна")
             }
             return Agent(id: session.pid > 0 ? "\(session.pid)-\(session.startedAt)" : "left-\(session.detached.first ?? 0)", kind: session.kind, state: session.state,
-                         title: title, subtitle: subtitle, task: task, memory: load.memory, cpu: load.cpu, gpu: load.gpu,
+                         title: title, subtitle: subtitle, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, members: members[index],
+                         task: task, memory: load.memory, cpu: load.cpu, gpu: load.gpu,
                          disk: session.traffic?.total, processes: load.processes,
                          programs: load.programs.map { Program(name: $0.key, memory: $0.value) }
                              .sorted { ($1.memory, $0.name) < ($0.memory, $1.name) }.prefix(3).map { $0 },
@@ -164,7 +173,7 @@ package struct WorkBoard: Equatable, Sendable {
             let load = devices[resource] ?? command.flatMap { usage.claims[$0] }
             let disk = command.flatMap { report.traffic[$0]?.total }
             return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text,
-                            isDevice: devices[resource] != nil, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu, disk: disk,
+                            isDevice: devices[resource] != nil, resource: resource, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu, disk: disk,
                             users: users, waiting: claims.filter { $0.state == .waiting }.map(Self.user))
         }
         .sorted { ($0.users.isEmpty ? 1 : 0, $0.title, $0.id) < ($1.users.isEmpty ? 1 : 0, $1.title, $1.id) }

@@ -60,14 +60,21 @@ final class AgentsViewController: NSViewController {
             share.leadingAnchor.constraint(equalTo: total.trailingAnchor, constant: 8), share.firstBaselineAnchor.constraint(equalTo: total.firstBaselineAnchor),
             share.trailingAnchor.constraint(lessThanOrEqualTo: numbers.trailingAnchor),
         ])
-        let header = NSStackView(views: [NSTextField.label("Память агентов", size: 13, weight: .medium, color: .secondaryLabelColor), numbers, bar])
+        let copy = NSButton(title: "Скопировать сводку", image: Icons.symbol("doc.on.doc", size: 12),
+                            target: self, action: #selector(copySummary))
+        copy.bezelStyle = .glass
+        copy.imagePosition = .imageLeading
+        copy.setContentHuggingPriority(.required, for: .horizontal)
+        let heading = NSStackView(views: [NSTextField.label("Память агентов", size: 13, weight: .medium, color: .secondaryLabelColor),
+                                          NSView(), copy])
+        let header = NSStackView(views: [heading, numbers, bar])
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 6
         header.setCustomSpacing(10, after: numbers)
         // The lists take the rest of the height.
         header.setHuggingPriority(.required, for: .vertical)
-        for view in [numbers, bar] as [NSView] { view.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true }
+        for view in [heading, numbers, bar] as [NSView] { view.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true }
 
         let top = GlassCard(content: header), left = GlassCard(content: agents), right = GlassCard(content: resources)
         let backdrop = AmbientBackgroundView()
@@ -115,6 +122,7 @@ final class AgentsViewController: NSViewController {
         ])
         view = backdrop
         cards = [top, left, right]
+        agents.onMenu = { [weak self] in self?.agentMenu(for: $0) }
         resources.onMenu = { [weak self] in self?.menu(for: $0) }
         show(nil, memory: nil)
     }
@@ -162,19 +170,57 @@ final class AgentsViewController: NSViewController {
         }
     }
 
+    // MARK: Copy
+
+    @objc private func copySummary() {
+        guard let board else { return }
+        write(board.summary(machine: view.window?.title ?? "Этот Mac"))
+    }
+
+    private func agentMenu(for id: String) -> NSMenu? {
+        guard let board, let agent = board.agents.first(where: { $0.id == id })
+                ?? board.leftovers.first(where: { $0.id == id }) else { return nil }
+        return copyMenu(agent.copyActions)
+    }
+
+    private func copyMenu(_ actions: [WorkCopy]) -> NSMenu {
+        let menu = NSMenu()
+        for action in actions {
+            let item = menu.addItem(withTitle: action.title, action: #selector(copyEntry(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = Icons.symbol(action.symbol, size: 13)
+            item.representedObject = action
+        }
+        return menu
+    }
+
+    @objc private func copyEntry(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? WorkCopy else { return }
+        write(action.text())
+    }
+
+    private func write(_ text: String) {
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     // MARK: Leases
 
-    /// Only for this Mac: other devices look, but do not touch.
+    /// Only a local lease can be released. Any machine can be copied.
     private func menu(for id: String) -> NSMenu? {
-        guard monitor.isLocal, let resource = board?.resources.first(where: { $0.id == id }) else { return nil }
-        let menu = NSMenu()
-        for user in resource.users + resource.waiting where user.claim != nil {
+        guard let resource = board?.resources.first(where: { $0.id == id }) else { return nil }
+        let menu = copyMenu(resource.copyActions)
+        let claims = (resource.users + resource.waiting).filter { $0.claim != nil }
+        guard monitor.isLocal, !claims.isEmpty else { return menu }
+        menu.addItem(.separator())
+        for user in claims {
             let isWaiting = resource.waiting.contains(user)
             let item = menu.addItem(withTitle: "\(isWaiting ? "Убрать из очереди" : "Снять аренду"): \(user.who)…", action: #selector(askToFree(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = (resource, user, isWaiting)
         }
-        return menu.items.isEmpty ? nil : menu
+        return menu
     }
 
     @objc private func askToFree(_ sender: NSMenuItem) {

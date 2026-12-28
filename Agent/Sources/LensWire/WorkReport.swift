@@ -247,7 +247,9 @@ public struct WorkUsage: Equatable, Sendable {
 
     private enum Root { case session(Int), device(Int) }
 
-    public init(_ report: WorkReport, processes: [Process]) {
+    /// A client can keep the exact rows behind each total. Report indices into the original
+    /// arrays so that no second walk of the process tree or extra wire fields are needed.
+    public init(_ report: WorkReport, processes: [Process], onMember: (_ session: Int, _ process: Int) -> Void = { _, _ in }) {
         sessions = report.sessions.map { _ in Load() }
         devices = report.devices.map { _ in Load() }
         var roots: [Int32: Root] = [:], commands: [Int32: [UInt64]] = [:]
@@ -260,14 +262,16 @@ public struct WorkUsage: Equatable, Sendable {
         }
 
         let parents = Dictionary(processes.map { ($0.pid, $0.parent) }) { first, _ in first }
-        for process in processes {
+        for (offset, process) in processes.enumerated() {
             var current = process.pid, isSettled = false, hops = 0, counted: [UInt64] = []
             while current > 1, hops < 64 {
                 hops += 1
                 if !isSettled, let root = roots[current] {
                     isSettled = true
                     switch root {
-                    case let .session(index): sessions[index].add(process)
+                    case let .session(index):
+                        sessions[index].add(process)
+                        onMember(index, offset)
                     case let .device(index): devices[index].add(process)
                     }
                 }

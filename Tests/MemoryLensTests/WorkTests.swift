@@ -100,4 +100,38 @@ private let mib = UInt64(1 << 20)
     @Test func aQuietMachineIsEmpty() throws {
         #expect(try board(WorkReport(), [(1, 0, "launchd", 1)]).isEmpty)
     }
+
+    @Test func copyUsesTheExactProcessesBehindTheRow() throws {
+        let report = WorkReport(sessions: [
+            .init(kind: "codex", pid: 10, folder: "~/my app", detached: [30], ports: [3000, 8080]),
+            .init(kind: "claude-code", pid: 20)
+        ], devices: [.init(resource: simulator, name: "Phone", pid: 40)])
+        let state = try board(report, [(10, 1, "codex", 10), (11, 10, "build", 30), (12, 11, "tool", 20),
+                                       (20, 10, "claude", 12), (21, 20, "other", 12), (30, 1, "index", 5),
+                                       (31, 30, "python", 3), (40, 10, "device", 7), (41, 40, "app", 4)])
+        let row = try #require(state.agents.first { $0.pid == 10 })
+        let actions = Dictionary(uniqueKeysWithValues: row.copyActions.map { ($0.title, $0.text()) })
+        #expect(actions["Скопировать путь"] == "~/my app")
+        #expect(actions["Скопировать PID"] == "10")
+        #expect(actions["Скопировать порты"] == "3000 8080")
+        #expect(actions["Скопировать PID процессов"] == "11 12 10 30 31")
+        let text = try #require(actions["Скопировать список процессов"])
+        #expect(text.split(separator: "\n").count == 6 && row.processes == 5)
+        #expect(text.contains("PID 31") && !text.contains("PID 21") && !text.contains("PID 41"))
+        #expect(actions["Скопировать сведения"]?.contains("GPU —") == true)
+        let summary = state.summary(machine: "Test Mac")
+        #expect(summary.contains("Test Mac") && summary.contains("Claude Code") && summary.contains("Общие ресурсы"))
+    }
+
+    @Test func copyOmitsMissingValuesAndPreservesResourceCase() throws {
+        let report = WorkReport(sessions: [.init(kind: "codex", state: .ended, detached: [30])],
+                                devices: [.init(resource: simulator, name: "iPhone", pid: 40)])
+        let state = try board(report, [(30, 1, "server", 1), (40, 1, "launchd_sim", 2)])
+        let left = try #require(state.leftovers.first)
+        #expect(!left.copyActions.contains { $0.title == "Скопировать PID" || $0.title == "Скопировать путь" })
+        let device = try #require(state.resources.first)
+        #expect(device.copyActions.first { $0.title == "Скопировать идентификатор" }?.text() == "simulator:AAAA")
+        #expect(device.copyActions.first { $0.title == "Скопировать UDID" }?.text() == "AAAA")
+        #expect(state.summary(machine: "Lab").contains("Осталось без агента"))
+    }
 }

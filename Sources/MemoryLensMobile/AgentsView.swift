@@ -58,7 +58,7 @@ struct AgentsSection: View {
     }
 
     @ViewBuilder private func sections(_ board: WorkBoard) -> some View {
-        Section { WorkSummary(board: board, total: machine.memory?.physical.total) }
+        Section { WorkSummary(board: board, machine: machine.name, total: machine.memory?.physical.total) }
         if !board.agents.isEmpty {
             Section {
                 ForEach(board.agents) { AgentRow(agent: $0) }
@@ -87,18 +87,26 @@ struct AgentsSection: View {
 
 private struct WorkSummary: View {
     let board: WorkBoard
+    let machine: String
     let total: UInt64?
 
     var body: some View {
         let parts = (board.agents + board.leftovers).map { ($0.memory, CodingAgent.color(of: $0.kind).opacity($0.state == .running ? 1 : 0.5)) } + [(board.deviceMemory, Color.gray.opacity(0.7))]
         let whole = max(1, total ?? 0, parts.reduce(0) { $0 + $1.0 })
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Память агентов").font(.subheadline).foregroundStyle(.secondary)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(Format.bytes(board.agentMemory)).font(.title.weight(.semibold)).monospacedDigit()
-                    if let total { Text("из \(Format.bytes(total))").font(.subheadline).foregroundStyle(.secondary) }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Память агентов").font(.subheadline).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(Format.bytes(board.agentMemory)).font(.title.weight(.semibold)).monospacedDigit()
+                        if let total { Text("из \(Format.bytes(total))").font(.subheadline).foregroundStyle(.secondary) }
+                    }
                 }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 4)
+                CopyButton(title: "Скопировать сводку") { board.summary(machine: machine) }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Скопировать сводку")
             }
             GeometryReader { area in
                 HStack(spacing: 0) {
@@ -114,7 +122,16 @@ private struct WorkSummary: View {
             }
         }
         .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WorkCopyButtons: View {
+    let actions: [WorkCopy]
+
+    var body: some View {
+        ForEach(actions, id: \.title) { action in
+            CopyButton(title: action.title, symbol: action.symbol) { action.text() }
+        }
     }
 }
 
@@ -138,6 +155,7 @@ private struct AgentRow: View {
                 }
             }
         }
+        .contextMenu { WorkCopyButtons(actions: agent.copyActions) }
     }
 
     private var tags: some View {
@@ -157,6 +175,7 @@ private struct ResourceRow: View {
             ForEach(resource.waiting) { line($0, "hourglass", .secondary, $0.detail(isWaiting: true)) }
             if resource.users.isEmpty, resource.waiting.isEmpty { Text("Кто использует, неизвестно").font(.caption).foregroundStyle(.secondary) }
         }
+        .contextMenu { WorkCopyButtons(actions: resource.copyActions) }
     }
 
     private func line(_ user: WorkBoard.User, _ symbol: String, _ color: Color, _ detail: String) -> some View {
@@ -197,6 +216,8 @@ private struct WorkRow<Details: View>: View {
             }
         }
         .padding(.vertical, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
 }

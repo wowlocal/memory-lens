@@ -34,7 +34,7 @@ package struct ProcessRecord: Sendable {
     }
 }
 
-package struct ProcessMemory: Identifiable, Sendable {
+package struct ProcessMemory: Identifiable, Sendable, Equatable {
     package let id: Int32
     package let name: String
     /// Keep the path from this reading, even if the process exits while its menu is open.
