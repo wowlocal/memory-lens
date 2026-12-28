@@ -113,6 +113,15 @@ extension Service {
         _ = TransformProcessType(&process, ProcessApplicationTransformState(kProcessTransformToUIElementApplication))
     }
 
+    /// Full Disk Access is granted to the bundle for a packaged agent, or to the
+    /// executable for an existing standalone installation.
+    static func accessTarget(for program: String) -> String {
+        let path = URL(fileURLWithPath: program).resolvingSymlinksInPath().path
+        guard path.hasSuffix("/Tyto Agent.app" + bundleBinary) else { return program }
+        let bundle = String(path.dropLast(bundleBinary.count))
+        return isAgent(at: bundle) ? bundle : program
+    }
+
     /// What the running agent may read: "full", "limited", or nil when it does not answer.
     static func access(_ store: StateStore) throws -> (state: String?, program: String) {
         let location = Location(user: try User.current())

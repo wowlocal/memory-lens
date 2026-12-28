@@ -115,8 +115,8 @@ enum HookCommand {
 
       -j, --json    One JSON object
 
-    The words stay in the list of leases on this computer, which only you can read, and are shown in Memory
-    Lens. The model sees nothing of it. A task the agent named with `lease task` is kept.
+    The task name is stored in your local lease list. Tyto also shows it on connected devices.
+    The hook sends nothing to the model. A name set with `lease task` is kept.
     """
 
     static func run(_ arguments: ArraySlice<String>) throws -> Int32 {

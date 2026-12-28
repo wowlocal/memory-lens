@@ -87,6 +87,8 @@ extension AgentCommand {
         #if canImport(Darwin)
         let (state, program) = try Service.access(try store(options))
         if options.arguments == ["status"] { return print(state ?? "unknown") }
+        let item = Service.accessTarget(for: program)
+        let quoted = item.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''")
         print("""
         Full Disk Access of the agent: \(state ?? "unknown, the agent is not running")
 
@@ -95,9 +97,9 @@ extension AgentCommand {
 
           1. Open System Settings, Privacy & Security, Full Disk Access:
              open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-          2. Drag the agent from Finder into the list, or press +, then Cmd-Shift-G and enter its path:
-             open -R \(program)
-          3. Turn on the switch next to tyto-agent and run this command again.
+          2. Reveal the installed agent in Finder and drag it into the list:
+             open -R '\(quoted)'
+          3. Turn on its switch and run this command again.
         """)
         #else
         print(options.arguments == ["status"] ? "full" : "Linux has no such setting. The agent reads what its user may read.")

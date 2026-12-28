@@ -37,6 +37,7 @@ import Testing
     try Data([1, 2, 3]).write(to: state)
     try fm.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data([0]).write(to: link)
+    #expect(Service.accessTarget(for: link.path) == link.path)
     for version: UInt8 in [1, 2] {
         try Data([version]).write(to: file)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
@@ -44,6 +45,7 @@ import Testing
         #expect(try Data(contentsOf: link) == Data([version]))
         #expect(try Data(contentsOf: state) == Data([1, 2, 3]))
         #expect(try fm.destinationOfSymbolicLink(atPath: link.path) == installed.path + Service.bundleBinary)
+        #expect(Service.accessTarget(for: link.path) == installed.path)
     }
 }
 #endif

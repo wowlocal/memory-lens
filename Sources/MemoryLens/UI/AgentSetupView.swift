@@ -35,7 +35,7 @@ final class AgentSetupView: NSStackView {
         .server: SetupTile(symbol: "powerplug", title: "MCP-сервер",
                            hint: "Память, диски, агенты и аренда как инструменты MCP. Работает, только пока агент открыт"),
         .hook: SetupTile(symbol: "text.bubble", title: "Названия задач",
-                         hint: "Задача называется по первым словам вашего запроса в Claude Code и Codex. Слова остаются на этом компьютере и видны только в Tyto"),
+                         hint: "Первые слова запроса в Claude Code и Codex становятся названием задачи. Его видно и на подключённых устройствах в Tyto"),
     ]
     private var isBusy = false
 
