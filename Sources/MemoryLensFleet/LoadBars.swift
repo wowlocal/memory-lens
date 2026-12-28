@@ -117,7 +117,10 @@ extension RemoteMachine {
     /// Asks once for the minutes missing from the bars.
     func fillGap() {
         guard fillsGaps, isOnline, hasGap else { return }
-        Task { await updateRecent() }
+        Task { [weak self] in
+            guard let self, fillsGaps else { return }
+            await updateRecent()
+        }
     }
 }
 

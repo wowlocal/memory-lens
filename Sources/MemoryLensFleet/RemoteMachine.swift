@@ -81,6 +81,8 @@ package final class RemoteMachine: Identifiable {
     package internal(set) var month = History(minutesPerPoint: 15)
     /// Only the last minutes of the record, for the time when nobody here was watching.
     package internal(set) var recent = History(minutesPerPoint: 1)
+    @ObservationIgnored var recentRead: Task<Void, Never>?
+    @ObservationIgnored var recentCheckedMinute: UInt32?
     /// The most RAM each program took since connecting.
     @ObservationIgnored package internal(set) var peaks: [ProcessGroup.ID: UInt64] = [:]
     /// The address that worked last. Tried first next time.

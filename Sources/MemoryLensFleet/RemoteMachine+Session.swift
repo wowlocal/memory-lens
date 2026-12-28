@@ -53,6 +53,9 @@ extension RemoteMachine {
     }
 
     private func disconnect(_ error: any Error) {
+        recentRead?.cancel()
+        recentRead = nil
+        recentCheckedMinute = nil
         link?.close()
         link = nil
         roster = nil
@@ -237,13 +240,28 @@ extension RemoteMachine {
         if isLong { month.append(news) } else { day.append(news) }
     }
 
-    /// Fetches the last ten minutes, a point a minute, without the rest of the day.
+    /// CPU and GPU share a minute record. Multiple windows can ask for the same
+    /// gap at once, or switch between charts before the next point is due.
     package func updateRecent() async {
-        guard !isOutdated else { return }
-        let start = UInt32(max(0, Date.now.timeIntervalSince1970 / 60 - 11)), last = max(start, recent.points.last?.minute ?? 0)
-        guard case let .history(_, news)? = try? await request({ .history(request: $0, isLong: false, after: last) }), !news.points.isEmpty else { return }
-        recent.points.removeAll { $0.minute < start }
-        recent.append(news)
+        guard isOnline, !isOutdated, let link else { return }
+        if let recentRead { return await recentRead.value }
+        // HistoryKeeper records just after the minute boundary.
+        let minute = UInt32(max(0, (Date.now.timeIntervalSince1970 - 1) / 60))
+        guard minute != recentCheckedMinute else { return }
+        let read = Task { [weak self] in
+            guard let self, self.link === link, !Task.isCancelled else { return }
+            let start = minute - min(minute, 11)
+            let last = max(start, recent.points.last?.minute ?? 0)
+            guard case let .history(_, news)? = try? await request({ .history(request: $0, isLong: false, after: last) }),
+                  self.link === link else { return }
+            recentCheckedMinute = minute
+            guard !news.points.isEmpty else { return }
+            recent.points.removeAll { $0.minute < start }
+            recent.append(news)
+        }
+        recentRead = read
+        await read.value
+        if self.link === link { recentRead = nil }
     }
 
     /// Asks what a folder holds, or for the volumes when the path is empty. The handler may hear

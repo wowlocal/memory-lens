@@ -100,6 +100,26 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
     #endif
 
+    @Test func chartsShareARecentHistoryRequestUntilTheNextMinute() async throws {
+        let agent = try TestAgent("charts")
+        defer { agent.stop() }
+        let fleet = try makeFleet("Client")
+        defer { fleet.isActive = false }
+        let machine = try await fleet.pair(try agent.link())
+        try await eventually("overview") { machine.memory != nil }
+        let start = machine.nextRequest
+        async let cpu: Void = machine.updateRecent()
+        async let gpu: Void = machine.updateRecent()
+        _ = await (cpu, gpu)
+        #expect(machine.nextRequest == start + 1)
+        #expect(machine.recentCheckedMinute != nil && machine.recentRead == nil)
+        machine.recentCheckedMinute = 0
+        await machine.updateRecent()
+        #expect(machine.nextRequest == start + 2)
+        fleet.isActive = false
+        #expect(machine.recentCheckedMinute == nil)
+    }
+
     @Test func streamsMemoryAndProcessesOfAPairedMachine() async throws {
         let agent = try TestAgent("mini")
         defer { agent.stop() }
