@@ -10,7 +10,7 @@ private enum RowLayout {
     static func nameWidth(in width: CGFloat) -> CGFloat { min(230, (width * 0.2).rounded()) }
     static func columns(in bounds: CGRect, inset: CGFloat) -> CGRect {
         let x = nameStart + nameWidth(in: bounds.width) + 14
-        return CGRect(x: x, y: inset, width: max(0, bounds.width - x - margin), height: max(0, bounds.height - inset * 2))
+        return CGRect(x: x, y: inset, width: max(0, bounds.width - x - margin - 22), height: max(0, bounds.height - inset * 2))
     }
 }
 
@@ -20,6 +20,7 @@ final class MachineCellView: NSTableCellView {
     static func height(for focus: OverviewFocus) -> CGFloat { focus == .all ? 108 : 92 }
 
     private let icon = NSImageView()
+    private let disclosure = NSImageView(image: Icons.symbol("chevron.forward", size: 12, weight: .semibold))
     private var symbol = ""
     private let name = NSTextField.label(size: 14, weight: .semibold)
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 7))
@@ -37,10 +38,12 @@ final class MachineCellView: NSTableCellView {
         super.init(frame: frameRect)
         identifier = Self.identifier
         icon.contentTintColor = .labelColor
+        disclosure.contentTintColor = .tertiaryLabelColor
+        disclosure.setAccessibilityElement(false)
         message.maximumNumberOfLines = 3
         message.lineBreakMode = .byWordWrapping
         message.cell?.wraps = true
-        ([icon, name, dot, state, resources, message] as [NSView]).forEach(addSubview)
+        ([icon, name, dot, state, resources, message, disclosure] as [NSView]).forEach(addSubview)
         textField = name
     }
 
@@ -87,6 +90,7 @@ final class MachineCellView: NSTableCellView {
         // The height the row will have. While it grows or shrinks, everything goes straight there.
         let height = Self.height(for: focus), middle = (height / 2).rounded(), nameWidth = RowLayout.nameWidth(in: bounds.width)
         icon.frame = CGRect(x: RowLayout.margin, y: middle - 16, width: 34, height: 32)
+        disclosure.frame = CGRect(x: bounds.width - RowLayout.margin - 12, y: middle - 9, width: 14, height: 18)
         name.frame = CGRect(x: RowLayout.nameStart, y: middle - 18, width: nameWidth, height: 18)
         dot.frame = CGRect(x: RowLayout.nameStart + 1, y: middle + 6, width: 8, height: 8)
         state.frame = CGRect(x: RowLayout.nameStart + 12, y: middle + 3, width: nameWidth - 12, height: 15)
@@ -99,11 +103,11 @@ final class MachineCellView: NSTableCellView {
 
 /// All answering machines taken together, in the same columns as the machines below.
 final class FleetTotalsView: NSView {
-    static let height: CGFloat = 132
+    static let height: CGFloat = 126
 
-    private let icon = NSImageView(image: Icons.symbol("desktopcomputer.and.macbook", size: 20))
-    private let title = NSTextField.label("Все вместе", size: 14, weight: .semibold)
-    private let detail = NSTextField.label(size: 11, color: .secondaryLabelColor)
+    private let icon = NSImageView(image: Icons.symbol("chart.bar.fill", size: 17))
+    private let title = NSTextField.label("Все вместе", size: 19, weight: .semibold)
+    private let detail = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let resources = ResourceColumnsView(isTotal: true)
 
     var focus: OverviewFocus {
@@ -113,7 +117,9 @@ final class FleetTotalsView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        icon.contentTintColor = .labelColor
+        icon.contentTintColor = .controlAccentColor
+        icon.setAccessibilityElement(false)
+        title.setAccessibilityRole(.staticText)
         ([icon, title, detail, resources] as [NSView]).forEach(addSubview)
     }
 
@@ -122,7 +128,7 @@ final class FleetTotalsView: NSView {
 
     func update(_ fleet: Fleet) {
         let totals = fleet.totals, count = fleet.machines.count, online = fleet.machines.count(where: \.isOnline)
-        detail.show(online == count ? "все на связи" : online == 0 ? "никто не отвечает" : "на связи \(online) из \(count)")
+        detail.show("\(online) из \(count) на связи")
         for column in resources.columns {
             var reading = totals.reading(column.section), bars: LoadBars?
             if column.form != .brief, column.section == .cpu || column.section == .gpu {
@@ -136,12 +142,12 @@ final class FleetTotalsView: NSView {
 
     override func layout() {
         super.layout()
-        let columns = RowLayout.columns(in: bounds, inset: 15), nameWidth = RowLayout.nameWidth(in: bounds.width)
+        let columns = RowLayout.columns(in: bounds, inset: 12), nameWidth = RowLayout.nameWidth(in: bounds.width)
         // The name stands beside the numbers, not beside the captions over them.
         let middle = columns.minY + ((columns.height - ResourceColumnView.captionHeight) / 2).rounded()
-        icon.frame = CGRect(x: RowLayout.margin, y: middle - 16, width: 34, height: 32)
-        title.frame = CGRect(x: RowLayout.nameStart, y: middle, width: nameWidth, height: 18)
-        detail.frame = CGRect(x: RowLayout.nameStart, y: middle - 18, width: nameWidth, height: 15)
+        icon.frame = CGRect(x: RowLayout.margin, y: middle + 2, width: 23, height: 22)
+        title.frame = CGRect(x: RowLayout.margin + 31, y: middle, width: nameWidth + 10, height: 25)
+        detail.frame = CGRect(x: RowLayout.margin + 31, y: middle - 21, width: nameWidth + 10, height: 17)
         resources.frame = columns
         resources.layoutSubtreeIfNeeded()
     }

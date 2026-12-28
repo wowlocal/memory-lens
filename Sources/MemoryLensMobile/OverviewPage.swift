@@ -24,13 +24,16 @@ struct OverviewPage: View {
                     FocusPicker(focus: $focus).frame(maxWidth: 460)
                 }
                 if fleet.machines.count > 1 || isTable {
-                    Card {
+                    Group {
                         if isTable {
-                            row(.all(fleet, fleet.totals)) { TotalsTitle(fleet: fleet) }
+                            row(.all(fleet, fleet.totals)) { TotalsTitle(fleet: fleet, isColumn: true) }
                         } else {
-                            TotalsCard(fleet: fleet, focus: focus)
+                            FleetSummary(fleet: fleet, focus: focus)
                         }
                     }
+                    .padding(.horizontal, 16)
+                    Text("По компьютерам").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                        .padding(.leading, 16).accessibilityAddTraits(.isHeader)
                 }
                 if isTable {
                     Card {
@@ -51,7 +54,7 @@ struct OverviewPage: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(Color(.systemGroupedBackground))
         .refreshable { fleet.refresh() }
-        .navigationTitle("Все вместе")
+        .navigationTitle("Сводка")
         .navigationBarTitleDisplayMode(.inline)
     }
 
@@ -66,6 +69,8 @@ struct OverviewPage: View {
             HStack(spacing: 18) {
                 MachineTitle(machine: machine) {}.frame(width: nameWidth)
                 Text(machine.problem ?? "Ждём первый замер…").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                MachineDisclosure()
             }
             .padding(.vertical, 8)
         }
@@ -83,6 +88,7 @@ struct OverviewPage: View {
                 ResourceView(source: source, section: section, form: form, isColumn: true)
                     .frame(width: form == .brief ? 88 : nil)
             }
+            MachineDisclosure().opacity(source.isTotal ? 0 : 1)
         }
         .padding(.vertical, 6)
     }

@@ -111,16 +111,26 @@ struct FleetView: View {
             Text("Подробно")
         }
         if fleet.machines.count > 1 {
-            TotalsCard(fleet: fleet, focus: focus).listRowSeparator(.hidden).selectionDisabled()
+            Section {
+                FleetSummary(fleet: fleet, focus: focus)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .selectionDisabled()
+            }
         }
-        ForEach(fleet.machines) { machine in
-            MachineCard(machine: machine, focus: focus).tag(Place.machine(machine.id))
+        Section {
+            ForEach(fleet.machines) { machine in
+                MachineCard(machine: machine, focus: focus).tag(Place.machine(machine.id))
+            }
+        } header: {
+            if fleet.machines.count > 1 { Text("По компьютерам") }
         }
     }
 
     /// Beside the overview or a machine, a name and one number are enough.
     @ViewBuilder private var names: some View {
-        Label("Все вместе", systemImage: "square.grid.2x2").tag(Place.overview)
+        Section {
+            Label("Все вместе", systemImage: "chart.bar.fill").tag(Place.overview)
+        }
         Section {
             ForEach(fleet.machines) { machine in
                 MachineTitle(machine: machine) {

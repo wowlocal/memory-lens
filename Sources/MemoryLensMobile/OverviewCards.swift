@@ -41,7 +41,7 @@ struct MachineCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MachineTitle(machine: machine) {}
+            MachineTitle(machine: machine) { MachineDisclosure() }
             if machine.sample != nil {
                 // The last reading of a machine that went away stays, visibly out of date.
                 ResourceCards(source: .machine(machine), focus: focus).opacity(machine.isOnline ? 1 : 0.5)
@@ -53,8 +53,16 @@ struct MachineCard: View {
     }
 }
 
-/// All answering machines taken together.
-struct TotalsCard: View {
+/// Only rows that open a computer carry a disclosure indicator.
+struct MachineDisclosure: View {
+    var body: some View {
+        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+            .foregroundStyle(.tertiary).accessibilityHidden(true)
+    }
+}
+
+/// The summary sits directly on the page, above the list of computers.
+struct FleetSummary: View {
     let fleet: Fleet
     let focus: OverviewFocus
 
@@ -69,14 +77,26 @@ struct TotalsCard: View {
 
 struct TotalsTitle: View {
     let fleet: Fleet
+    var isColumn = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let count = fleet.machines.count, online = fleet.machines.count(where: \.isOnline)
-        VStack(alignment: .leading, spacing: 1) {
-            Text("Все вместе").font(.headline)
-            Text(online == count ? "все на связи" : online == 0 ? "никто не отвечает" : "на связи \(online) из \(count)")
-                .font(.caption).foregroundStyle(.secondary)
+        let stacked = isColumn || typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
+            HStack(spacing: 7) {
+                Image(systemName: "chart.bar.fill").foregroundStyle(.tint).accessibilityHidden(true)
+                Text("Все вместе")
+            }
+            .font(.title3.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+            if !stacked { Spacer(minLength: 0) }
+            Text("\(online) из \(count) на связи").font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

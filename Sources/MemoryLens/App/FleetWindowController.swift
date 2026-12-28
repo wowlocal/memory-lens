@@ -102,28 +102,30 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         totals.focus = focus
         fleet.overviewShowsLoad = focus.showsLoad
 
-        let none = NSEdgeInsetsZero
-        let totalsGlass = GlassCard(content: totals, padding: none)
+        // The summary is part of the window header. Only computers are inside the list.
+        let listLabel = NSTextField.label("По компьютерам", size: 13, weight: .semibold, color: .secondaryLabelColor)
         let listGlass = GlassCard(content: scroll, padding: NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0))
-        whenFilled = [focusLabel, focusControl, totalsGlass]
+        whenFilled = [focusLabel, focusControl, totals, listLabel]
         let backdrop = AmbientBackgroundView()
-        for view in [focusLabel, focusControl, totalsGlass, listGlass, empty] as [NSView] {
+        for view in [focusLabel, focusControl, totals, listLabel, listGlass, empty] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             backdrop.addSubview(view)
         }
         let safe = backdrop.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             focusControl.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-            focusLabel.leadingAnchor.constraint(equalTo: totalsGlass.leadingAnchor, constant: 20),
+            focusLabel.leadingAnchor.constraint(equalTo: totals.leadingAnchor, constant: 20),
             focusLabel.centerYAnchor.constraint(equalTo: focusControl.centerYAnchor),
             focusControl.leadingAnchor.constraint(equalTo: focusLabel.trailingAnchor, constant: 10),
-            totalsGlass.topAnchor.constraint(equalTo: focusControl.bottomAnchor, constant: 12),
-            totalsGlass.heightAnchor.constraint(equalToConstant: FleetTotalsView.height),
-            totalsGlass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
-            totalsGlass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
-            listGlass.topAnchor.constraint(equalTo: totalsGlass.bottomAnchor, constant: 14),
-            listGlass.leadingAnchor.constraint(equalTo: totalsGlass.leadingAnchor),
-            listGlass.trailingAnchor.constraint(equalTo: totalsGlass.trailingAnchor),
+            totals.topAnchor.constraint(equalTo: focusControl.bottomAnchor, constant: 8),
+            totals.heightAnchor.constraint(equalToConstant: FleetTotalsView.height),
+            totals.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
+            totals.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
+            listLabel.topAnchor.constraint(equalTo: totals.bottomAnchor, constant: 3),
+            listLabel.leadingAnchor.constraint(equalTo: focusLabel.leadingAnchor),
+            listGlass.topAnchor.constraint(equalTo: listLabel.bottomAnchor, constant: 8),
+            listGlass.leadingAnchor.constraint(equalTo: totals.leadingAnchor),
+            listGlass.trailingAnchor.constraint(equalTo: totals.trailingAnchor),
             listGlass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
             empty.centerXAnchor.constraint(equalTo: listGlass.centerXAnchor),
             empty.centerYAnchor.constraint(equalTo: listGlass.centerYAnchor),
