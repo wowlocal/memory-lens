@@ -26,16 +26,16 @@ final class AgentSetupView: NSStackView {
     }
 
     /// The CLI inside the app. It is what agents are told to run.
-    private nonisolated static let program = Bundle.main.bundleURL.appending(path: "Contents/Helpers/memory-lens").path
+    private nonisolated static let program = Bundle.main.bundleURL.appending(path: "Contents/Helpers/tyto").path
     private let tiles: [Kind: SetupTile] = [
         .leases: SetupTile(symbol: "arrow.triangle.2.circlepath", title: "Навык: общие ресурсы",
                            hint: "Агенты занимают симуляторы, порты и тяжёлые сборки по очереди и называют свою задачу"),
         .inspection: SetupTile(symbol: "gauge.with.dots.needle.33percent", title: "Навык: память и диски",
-                               hint: "Агенты сами узнают, что занимает память и диск, через команду memory-lens"),
+                               hint: "Агенты сами узнают, что занимает память и диск, через команду tyto"),
         .server: SetupTile(symbol: "powerplug", title: "MCP-сервер",
                            hint: "Память, диски, агенты и аренда как инструменты MCP. Работает, только пока агент открыт"),
         .hook: SetupTile(symbol: "text.bubble", title: "Названия задач",
-                         hint: "Задача называется по первым словам вашего запроса в Claude Code и Codex. Слова остаются на этом компьютере и видны только в Memory Lens"),
+                         hint: "Задача называется по первым словам вашего запроса в Claude Code и Codex. Слова остаются на этом компьютере и видны только в Tyto"),
     ]
     private var isBusy = false
 
@@ -140,7 +140,7 @@ final class AgentSetupView: NSStackView {
     private func change(_ kind: Kind, isAdding: Bool) {
         // A program on a disk image or in quarantine will have another path tomorrow.
         guard !isAdding || FileManager.default.isExecutableFile(atPath: Self.program) && !Self.program.hasPrefix("/Volumes/") && !Self.program.contains("/AppTranslocation/") else {
-            onProblem?("Сначала переместите Memory Lens в «Программы»: агенты запоминают, где лежит программа.")
+            onProblem?("Сначала переместите Tyto в «Программы»: агенты запоминают, где лежит программа.")
             return
         }
         guard !isBusy else { return }
@@ -183,7 +183,7 @@ final class AgentSetupView: NSStackView {
             add("Показать в Finder", isEnabled: !files.isEmpty) { NSWorkspace.shared.activateFileViewerSelecting(files) }
         }
         if !status.foreign.isEmpty {
-            let note = menu.addItem(withTitle: kind == .server ? "Чужой сервер с таким же именем: \(status.foreign.joined(separator: ", "))" : "Есть файл, созданный не Memory Lens. Он останется как есть", action: nil, keyEquivalent: "")
+            let note = menu.addItem(withTitle: kind == .server ? "Чужой сервер с таким же именем: \(status.foreign.joined(separator: ", "))" : "Есть файл, созданный не Tyto. Он останется как есть", action: nil, keyEquivalent: "")
             note.isEnabled = false
         }
         menu.addItem(.separator())

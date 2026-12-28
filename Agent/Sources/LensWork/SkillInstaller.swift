@@ -21,7 +21,8 @@ public struct SkillInstaller: Sendable {
         public var state: State
     }
 
-    private static let marker = "\n<!-- Installed by Memory Lens. `memory-lens skill remove` deletes it. "
+    private static let marker = "\n<!-- Installed by Tyto. `tyto skill remove` deletes it. "
+    private static let legacyMarker = "\n<!-- Installed by Memory Lens. `memory-lens skill remove` deletes it. "
 
     let home: String
     public let program: String
@@ -82,7 +83,7 @@ public struct SkillInstaller: Sendable {
         let command = program.contains { " '\"$`\\".contains($0) } ? "'" + program.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''") + "'" : program
         var text = skill.source
         // The front matter has to stay first.
-        if let end = text.range(ofFirst: "\n---\n") { text.insert(contentsOf: "\nOn this computer `memory-lens` below stands for `\(command)`.\n", at: end) }
+        if let end = text.range(ofFirst: "\n---\n") { text.insert(contentsOf: "\nOn this computer `tyto` below stands for `\(command)`.\n", at: end) }
         return text
     }
 
@@ -105,6 +106,7 @@ public struct SkillInstaller: Sendable {
     /// Nil for a file that is not ours or was changed.
     private static func parse(_ bytes: [UInt8]) -> (body: String, folders: Int)? {
         let text = String(decoding: bytes, as: UTF8.self)
+        let marker = text.includes(Self.marker) ? Self.marker : legacyMarker
         guard let end = text.range(ofFirst: marker) else { return nil }
         let body = String(text[..<text.utf8.index(end, offsetBy: -marker.utf8.count)]), tail = text[end...].split(separator: " ", omittingEmptySubsequences: false)
         guard tail.count == 3, tail[0] == digest(body), let folders = Int(tail[1]), folders >= 0, tail[2] == "-->\n" else { return nil }
@@ -184,7 +186,7 @@ enum SkillCommand {
         if after.isEmpty, before.isEmpty { print("No coding agents were found in \(installers[0].home)") }
         for file in changed { print("\(isDry ? "would " : "")\(action == "install" ? (isDry ? "write" : "wrote") : (isDry ? "delete" : "deleted")) \(file)") }
         for target in after {
-            let note = target.state == .foreign ? " (not written by Memory Lens or changed by hand, left alone)" : ""
+            let note = target.state == .foreign ? " (not written by Tyto or changed by hand, left alone)" : ""
             print("\(target.agents.isEmpty ? "no agent" : target.agents.joined(separator: ", ")): \(target.file.split(separator: "/").dropLast().last ?? "") \(word(target.state))\(note)")
         }
         return WorkExit.success

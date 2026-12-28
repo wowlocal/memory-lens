@@ -3,6 +3,22 @@ import LensWire
 
 /// Registers the agent with launchd or systemd.
 enum Service {
+    /// Keep the path older launchd/systemd jobs and shell scripts use. Never replace
+    /// another program someone already installed under the new name.
+    static func commandAlias(_ alias: String, to program: String) throws {
+        let parent = String(alias[..<alias.lastIndex(of: "/")!])
+        try Files.makeDirectory(parent, mode: 0o755)
+        if symlink(program, alias) != 0, errno != EEXIST { throw AgentError.system("Cannot link \(alias)") }
+    }
+
+    static func removeAlias(_ alias: String, to program: String) {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        let count = readlink(alias, &buffer, buffer.count)
+        guard count > 0, Int(count) == program.utf8.count,
+              buffer.prefix(Int(count)).map({ UInt8(bitPattern: $0) }).elementsEqual(program.utf8) else { return }
+        unlink(alias)
+    }
+
     static func install(_ options: AgentCommand.Options) throws {
         // Check the options now: a mistake found by the service would only show up in its log.
         for address in options.bind { try Sockets.listen(on: [address], port: 0).forEach { close($0) } }
@@ -17,10 +33,10 @@ enum Service {
         guard Sockets.isListening(address: address, port: port) else {
             throw AgentError("The agent is installed but does not answer on port \(port). \(logHint)")
         }
-        print("Memory Lens agent is installed and running.\n")
+        print("Tyto agent is installed and running.\n")
         if options.bind == ["127.0.0.1"] {
             let user = (try? User.current().name) ?? "user"
-            return print("It accepts connections from this machine only. In Memory Lens on a Mac add\n\n  ssh://\(user)@\(Machine.hostName())\n")
+            return print("It accepts connections from this machine only. In Tyto on a Mac add\n\n  ssh://\(user)@\(Machine.hostName())\n")
         }
         try AgentCommand.printLink(store: store, options)
     }

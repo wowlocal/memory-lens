@@ -63,7 +63,7 @@ final class DevicesPanel: NSObject {
                 self.link = link
                 code.image = Self.image(for: link.text)
                 copyButton.isEnabled = true
-                note.stringValue = "Наведите камеру iPhone или iPad с установленным Memory Lens. Устройство увидит все компьютеры. Код действует 10 минут и срабатывает один раз."
+                note.stringValue = "Наведите камеру iPhone или iPad с установленным Tyto. Устройство увидит все компьютеры. Код действует 10 минут и срабатывает один раз."
             } catch {
                 let home = fleet.home.flatMap { fleet.machine($0)?.name }
                 note.stringValue = home.map { "«\($0)» хранит общий список, но сейчас не отвечает. Включите его или сделайте домом другой компьютер." }

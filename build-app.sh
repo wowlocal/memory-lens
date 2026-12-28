@@ -10,10 +10,12 @@ if (( jobs > 4 )); then jobs=4; fi
 
 # SIGN_IDENTITY="Developer ID Application: …" makes a build that can be notarized.
 sign() {
+    local options=(--force)
+    if [[ "${1##*/}" = tyto ]]; then options+=(--identifier memory-lens); fi
     if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-        codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
+        codesign "${options[@]}" --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
     else
-        codesign --force --sign - "$1"
+        codesign "${options[@]}" --sign - "$1"
     fi
 }
 
@@ -31,9 +33,9 @@ mkdir -p "$project_dir/dist"
 stage="$(mktemp -d "$project_dir/dist/.memory-lens.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
 
-bundle="$stage/Memory Lens.app"
+bundle="$stage/Tyto.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-install -m 755 "$binary_dir/MemoryLens" "$bundle/Contents/MacOS/MemoryLens"
+install -m 755 "$binary_dir/MemoryLens" "$bundle/Contents/MacOS/Tyto"
 install -m 644 "$project_dir/Info.plist" "$bundle/Contents/Info.plist"
 
 minimum_macos="$(plutil -extract LSMinimumSystemVersion raw "$bundle/Contents/Info.plist")"
@@ -45,16 +47,16 @@ xcrun actool --compile "$bundle/Contents/Resources" \
 
 # The CLI ships inside the app so it can always find (and drive) the app it belongs to.
 mkdir -p "$bundle/Contents/Helpers"
-install -m 755 "$binary_dir/memory-lens" "$bundle/Contents/Helpers/memory-lens"
-sign "$bundle/Contents/Helpers/memory-lens"
-# The agent shares this Mac with paired devices. It runs only after the user installs it.
-install -m 755 "$agent_dir/memory-lens-agent" "$bundle/Contents/Helpers/memory-lens-agent"
-strip -x "$bundle/Contents/Helpers/memory-lens-agent"
-sign "$bundle/Contents/Helpers/memory-lens-agent"
+install -m 755 "$binary_dir/memory-lens" "$bundle/Contents/Helpers/tyto"
+sign "$bundle/Contents/Helpers/tyto"
+ln -s tyto "$bundle/Contents/Helpers/memory-lens"
+Agent/package-app.sh "$agent_dir/memory-lens-agent" "$bundle/Contents/Helpers/Tyto Agent.app"
+ln -s 'Tyto Agent.app/Contents/MacOS/tyto-agent' "$bundle/Contents/Helpers/tyto-agent"
+ln -s tyto-agent "$bundle/Contents/Helpers/memory-lens-agent"
 sign "$bundle"
-codesign --verify --strict "$bundle"
+codesign --verify --strict --deep "$bundle"
 
-destination="$project_dir/dist/Memory Lens.app"
+destination="$project_dir/dist/Tyto.app"
 if [[ -e "$destination" ]]; then
     mv -- "$destination" "$stage/Previous.app"
 fi
@@ -64,5 +66,6 @@ if ! mv -- "$bundle" "$destination"; then
     fi
     exit 1
 fi
-ln -sfn "Memory Lens.app/Contents/Helpers/memory-lens" "$project_dir/dist/memory-lens"
+ln -sfn "Tyto.app/Contents/Helpers/tyto" "$project_dir/dist/tyto"
+ln -sfn tyto "$project_dir/dist/memory-lens"
 printf '%s\n' "$destination"

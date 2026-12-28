@@ -89,7 +89,7 @@ struct FleetView: View {
             ContentUnavailableView {
                 Label("Пока нет компьютеров", systemImage: "desktopcomputer.and.macbook")
             } description: {
-                Text("Если Memory Lens уже работает на другом вашем iPhone или iPad, компьютеры появятся сами: нужны Tailscale и «Связка ключей iCloud».\n\nНа первом устройстве добавьте один компьютер по имени из Tailscale или Headscale, остальные подтянутся.")
+                Text("Если Tyto уже работает на другом вашем iPhone или iPad, компьютеры появятся сами: нужны Tailscale и «Связка ключей iCloud».\n\nНа первом устройстве добавьте один компьютер по имени из Tailscale или Headscale, остальные подтянутся.")
             } actions: {
                 Button("Добавить компьютер") { sheet = .pair }.buttonStyle(.borderedProminent)
             }
@@ -100,6 +100,7 @@ struct FleetView: View {
                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .listSectionSpacing(14)
             .refreshable { fleet.refresh() }
         }
     }

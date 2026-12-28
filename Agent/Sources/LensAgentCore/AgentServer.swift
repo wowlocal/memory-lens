@@ -12,7 +12,7 @@ nonisolated(unsafe) private var checksAccess: sig_atomic_t = 0
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it wakes once a minute for the history, or never when that is turned off.
 public final class AgentServer {
-    public static let version = "2.5"
+    public static let version = "2.6"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8

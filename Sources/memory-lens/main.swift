@@ -7,18 +7,16 @@ if CommandLine.arguments.dropFirst().first == "disk" { exit(DiskCommand.run(Arra
 
 // So are the commands about coding agents.
 if let name = CommandLine.arguments.dropFirst().first, WorkCommand.names.contains(name) {
-    // The CLI lies inside of the app, which knows its version.
-    let app = Bundle(url: URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
-    exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()), isApp: true, version: app?.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"))
+    exit(WorkCommand.run(Array(CommandLine.arguments.dropFirst()), isApp: true, version: AppLocator.version))
 }
 
 do {
     let options = try Options(Array(CommandLine.arguments.dropFirst()))
     exit(try CLI(options: options).run())
 } catch let error as UsageError {
-    FileHandle.standardError.write(Data("memory-lens: \(error)\n".utf8))
+    FileHandle.standardError.write(Data("tyto: \(error)\n".utf8))
     exit(ExitCode.usage)
 } catch {
-    FileHandle.standardError.write(Data("memory-lens: \(error.localizedDescription)\n".utf8))
+    FileHandle.standardError.write(Data("tyto: \(error.localizedDescription)\n".utf8))
     exit(ExitCode.failure)
 }

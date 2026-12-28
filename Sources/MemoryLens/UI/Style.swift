@@ -94,6 +94,13 @@ enum Icons {
     static func icon(for group: ProcessGroup) -> NSImage {
         if let cached = cache[group.id] { return cached }
         let image: NSImage
+        let isAgent = group.name == "Tyto Agent" || group.name == "tyto-agent" || group.name == "memory-lens-agent"
+        if isAgent, let agent = Bundle.main.url(forResource: "AgentIcon", withExtension: "icns", subdirectory: nil)
+            ?? Bundle(url: Bundle.main.bundleURL.appending(path: "Contents/Helpers/Tyto Agent.app"))?.url(forResource: "AgentIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: agent) {
+            cache[group.id] = icon
+            return icon
+        }
         switch group.kind {
         case let .app(bundlePath):
             // An app of another machine may not be installed here.

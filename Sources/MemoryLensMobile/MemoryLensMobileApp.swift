@@ -92,7 +92,7 @@ final class AppModel {
         if let link = PairingLink(url.absoluteString) {
             pendingLink = link
         } else {
-            alert = "Это не ссылка привязки Memory Lens, или она скопирована не полностью."
+            alert = "Это не ссылка привязки Tyto, или она скопирована не полностью."
         }
     }
 }
@@ -110,7 +110,7 @@ struct RootView: View {
                                        description: Text(model.failure ?? ""))
             }
         }
-        .alert("Memory Lens", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
+        .alert("Tyto", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
             Button("Понятно", role: .cancel) {}
         } message: {
             Text(model.alert ?? "")

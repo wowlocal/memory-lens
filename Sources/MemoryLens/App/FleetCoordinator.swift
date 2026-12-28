@@ -87,13 +87,21 @@ enum LocalAgent {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["MEMORY_LENS_AGENT"] { return URL(fileURLWithPath: path) }
         #endif
-        return Bundle.main.bundleURL.appending(path: "Contents/Helpers/memory-lens-agent")
+        return Bundle.main.bundleURL.appending(path: "Contents/Helpers/Tyto Agent.app/Contents/MacOS/tyto-agent")
     }
 
     /// The agent that serves other devices, if this Mac has one.
     static var installed: URL? {
         ["\(NSHomeDirectory())/.local/bin/memory-lens-agent", "/usr/local/libexec/memory-lens-agent"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+    }
+
+    static var installedItem: URL? {
+        guard let program = installed else { return nil }
+        if program.path.hasSuffix("/Tyto Agent.app/Contents/MacOS/tyto-agent") {
+            return program.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        }
+        return program
     }
 
     /// Whether macOS lets the disk worker of this app into all folders.
@@ -132,8 +140,7 @@ enum LocalAgent {
             let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             let problem = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
-            let line = text.split(separator: "\n").first { $0.hasPrefix("memorylens://") }
-            guard process.terminationStatus == 0, let line, let link = PairingLink(String(line)) else {
+            guard process.terminationStatus == 0, let link = PairingLink.inOutput(text) else {
                 throw Failure(message: problem.isEmpty ? "Агент не запустился." : problem)
             }
             return link

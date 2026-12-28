@@ -591,6 +591,9 @@ private let sample = WorkReport(
         make(".claude")
         _ = try SkillInstaller(program: "/old", home: home).install()
         let installer = SkillInstaller(program: "/new", home: home), file = home + "/.claude/skills/memory-lens-leases/SKILL.md"
+        let legacy = try String(contentsOfFile: file, encoding: .utf8)
+            .replacingOccurrences(of: "Installed by Tyto. `tyto skill remove`", with: "Installed by Memory Lens. `memory-lens skill remove`")
+        try legacy.write(toFile: file, atomically: true, encoding: .utf8)
         #expect(installer.targets().map(\.state) == [.outdated])
         #expect(try installer.install().map(\.state) == [.current])
         let changed = try String(contentsOfFile: file, encoding: .utf8).replacingOccurrences(of: "Several agents", with: "Some agents")

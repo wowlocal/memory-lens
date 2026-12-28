@@ -118,7 +118,7 @@ public struct MCPInstaller: Sendable {
     private func state(_ server: Server?) -> State {
         guard let server else { return .missing }
         guard server.arguments == ["mcp"], let command = server.command else { return .foreign }
-        return command == program ? .current : ["memory-lens", "memory-lens-agent"].contains(command.split(separator: "/").last ?? "") ? .outdated : .foreign
+        return command == program ? .current : ["tyto", "tyto-agent", "memory-lens", "memory-lens-agent"].contains(command.split(separator: "/").last ?? "") ? .outdated : .foreign
     }
 
     static func server(inJSON bytes: [UInt8]) -> Server? {

@@ -5,34 +5,35 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ru</string>
     <key>CFBundleDisplayName</key>
-    <string>Memory Lens</string>
+    <string>Tyto</string>
     <key>CFBundleExecutable</key>
-    <string>MemoryLens</string>
+    <string>Tyto</string>
     <key>CFBundleIdentifier</key>
     <string>local.macos.memory-lens</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Memory Lens</string>
+    <string>Tyto</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.4</string>
+    <string>4.0</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>11</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>Memory Lens pairing</string>
+            <string>Tyto pairing</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>tyto</string>
                 <string>memorylens</string>
             </array>
         </dict>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Memory Lens подключается к вашим компьютерам в этой сети, чтобы показать их память.</string>
+    <string>Tyto подключается к вашим компьютерам в этой сети, чтобы показать загрузку процессора и графики, память, диски и работу агентов.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>

@@ -38,7 +38,7 @@ public struct HookInstaller: Sendable {
 
     private static func isOurs(_ hook: JSONText) -> Bool {
         guard let command = hook["command"]?.string else { return false }
-        return command.includes("memory-lens") && command.includes(" hook prompt ")
+        return (command.includes("memory-lens") || command.includes("tyto")) && command.includes(" hook prompt ")
     }
 
     public func targets() -> [Target] {
@@ -108,7 +108,7 @@ public struct HookInstaller: Sendable {
 enum HookCommand {
     static let usage = """
     hook status             Whether Claude Code and Codex name their tasks by themselves
-    hook install            Add a hook to them: after every request it tells Memory Lens the first words, as the
+    hook install            Add a hook to them: after every request it tells Tyto the first words, as the
                             name of the task. One entry in ~/.claude/settings.json and ~/.codex/hooks.json, the
                             rest stays as it is. Codex asks once whether to trust it: open /hooks there
     hook remove             Take it away again

@@ -82,7 +82,7 @@ struct MCPServer {
             let wanted = message["params"]?["protocolVersion"]?.string ?? "", revision = Self.revisions.first { $0 == wanted } ?? Self.revisions[0]
             return Self.success(id, .object([
                 ("protocolVersion", .text(revision)), ("capabilities", .object([("tools", .object([]))])),
-                ("serverInfo", .object([("name", .text("memory-lens")), ("title", .text("Memory Lens")), ("version", .text(version))])),
+                ("serverInfo", .object([("name", .text("memory-lens")), ("title", .text("Tyto")), ("version", .text(version))])),
                 ("instructions", .text(Self.instructions)),
             ]))
         case "ping": return Self.success(id, .object([]))

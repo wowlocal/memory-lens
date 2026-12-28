@@ -34,14 +34,14 @@ struct PairView: View {
                     }
                 } else {
                     Section {
-                        Text("memory-lens-agent install").font(.callout.monospaced()).textSelection(.enabled)
+                        Text("tyto-agent install").font(.callout.monospaced()).textSelection(.enabled)
                     } header: {
                         Text("На компьютере")
                     } footer: {
-                        Text("Команда установит агент и напечатает ссылку. Если агент уже работает, новую ссылку даст memory-lens-agent pair.")
+                        Text("Команда установит агент и напечатает ссылку. Если агент уже работает, новую ссылку даст tyto-agent pair.")
                     }
                     Section {
-                        TextField("memorylens://pair/… или mac-mini", text: $text, axis: .vertical)
+                        TextField("tyto://pair/… или mac-mini", text: $text, axis: .vertical)
                             .lineLimit(2...5).autocorrectionDisabled().textInputAutocapitalization(.never)
                         PasteButton(payloadType: String.self) { strings in
                             Task { @MainActor in text = strings.first ?? "" }

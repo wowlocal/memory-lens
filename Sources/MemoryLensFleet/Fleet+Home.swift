@@ -44,8 +44,7 @@ extension Fleet {
     @discardableResult
     package func pair(over ssh: SSHAddress) async throws -> RemoteMachine {
         let text = try await SSHTransport.output(of: "pair", at: ssh)
-        guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix("memorylens://") }), let link = PairingLink(String(line))
-        else { throw LinkError.protocolViolation }
+        guard let link = PairingLink.inOutput(text) else { throw LinkError.protocolViolation }
         return try await pair(link, over: ssh)
     }
     #endif

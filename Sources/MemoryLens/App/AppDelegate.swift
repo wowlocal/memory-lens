@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let launchRequest = AppCommand.Request(arguments: CommandLine.arguments)
         if !launchRequest.isEmpty { controller.apply(launchRequest) }
-        // `memory-lens open …` drives a running app through this notification.
+        // `tyto open …` drives a running app through this notification.
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(AppCommand.notificationName), object: nil, queue: .main
         ) { [weak self] notification in
@@ -55,8 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let url = urls.first else { return }
         guard let link = PairingLink(url.absoluteString) else {
             let alert = NSAlert()
-            alert.messageText = "Это не ссылка привязки Memory Lens"
-            alert.informativeText = "Или она скопирована не полностью. Создайте новую: memory-lens-agent pair."
+            alert.messageText = "Это не ссылка привязки Tyto"
+            alert.informativeText = "Или она скопирована не полностью. Создайте новую: tyto-agent pair."
             alert.runModal()
             return
         }
@@ -82,16 +82,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func makeMainMenu() -> NSMenu {
         let main = NSMenu()
 
-        let app = submenu(in: main, title: "Memory Lens")
-        app.addItem(withTitle: "О программе Memory Lens",
+        let app = submenu(in: main, title: "Tyto")
+        app.addItem(withTitle: "О программе Tyto",
                     action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "Скрыть Memory Lens", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Скрыть Tyto", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Скрыть остальные", action: #selector(NSApplication.hideOtherApplications(_:)),
                     keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
         app.addItem(withTitle: "Показать все", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "Завершить Memory Lens", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Завершить Tyto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let edit = submenu(in: main, title: "Правка")
         edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")

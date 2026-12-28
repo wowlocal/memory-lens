@@ -31,17 +31,20 @@ extension Service {
 
     static func installSystemd(_ options: AgentCommand.Options) throws -> StateStore {
         guard access("/run/systemd/system", F_OK) == 0 else {
-            throw AgentError("This machine does not run systemd. Start `memory-lens-agent run` from its own service manager")
+            throw AgentError("This machine does not run systemd. Start `tyto-agent run` from its own service manager")
         }
         guard !isRoot || options.state == nil else { throw AgentError("--state cannot be combined with a system-wide installation") }
         let home = try User.current().home
         let program = isRoot ? "/usr/local/bin/memory-lens-agent" : "\(home)/.local/bin/memory-lens-agent"
         let path = (isRoot ? "/etc/systemd/system/" : "\(home)/.config/systemd/user/") + unit
         try copyProgram(to: program, owner: nil)
+        let bin = isRoot ? "/usr/local/bin/" : "\(home)/.local/bin/"
+        try commandAlias(bin + "tyto-agent", to: program)
+        try commandAlias(bin + "tyto", to: program)
         let command = ([program] + arguments(options)).map(quote).joined(separator: " ")
         let text = """
         [Unit]
-        Description=Memory Lens agent
+        Description=Tyto agent
         Wants=network-online.target
         After=network-online.target
         StartLimitIntervalSec=0
@@ -75,7 +78,10 @@ extension Service {
         _ = systemctl(["disable", "--now", unit])
         unlink((isRoot ? "/etc/systemd/system/" : "\(home)/.config/systemd/user/") + unit)
         _ = systemctl(["daemon-reload"])
-        unlink(isRoot ? "/usr/local/bin/memory-lens-agent" : "\(home)/.local/bin/memory-lens-agent")
+        let bin = isRoot ? "/usr/local/bin/" : "\(home)/.local/bin/"
+        removeAlias(bin + "tyto-agent", to: bin + "memory-lens-agent")
+        removeAlias(bin + "tyto", to: bin + "memory-lens-agent")
+        unlink(bin + "memory-lens-agent")
         print("The agent is removed. Keys and paired devices are still in \(try options.state ?? StateStore.defaultDirectory())")
     }
 

@@ -16,8 +16,10 @@ public enum DiskWorker {
         var path = arguments[0]
         if path.isEmpty {
             let home = getenv("HOME").map { String(cString: $0) } ?? "/"
+            let suffix = "/Contents/MacOS/tyto-agent"
+            let item = program.hasSuffix("/Tyto Agent.app" + suffix) ? String(program.dropLast(suffix.count)) : program
             send(.volumes(DiskVolumes.list(), home: home, places: DiskPlaces.list(home: home, cache: DiskCache()),
-                          lacksAccess: ProtectedFolders.isLimited ? program : ""))
+                          lacksAccess: ProtectedFolders.isLimited ? item : ""))
             exit(0)
         }
         let list = DiskReply.Origin.list(path)

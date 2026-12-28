@@ -7,6 +7,9 @@ extension AgentCommand {
     }
 
     static func run(_ options: Options) throws -> Never {
+        #if os(macOS)
+        Service.registerIcon()
+        #endif
         let server = try AgentServer(store: try store(options), port: options.port ?? Wire.defaultPort,
                                      addresses: options.bind, name: options.name, trustsTailnet: options.trustsTailnet,
                                      keepsHistory: options.keepsHistory)
@@ -30,7 +33,7 @@ extension AgentCommand {
         let invitation = try store.invite()
         let link = PairingLink(host: host, token: invitation.token, expiresAt: invitation.expiresAt)
         print("""
-        Open this link on your device, or paste it into Memory Lens. It works once, for 10 minutes.
+        Open this link on your device, or paste it into Tyto. It works once, for 10 minutes.
 
         \(link.text)
 
@@ -39,7 +42,7 @@ extension AgentCommand {
 
     static func clients(_ options: Options) throws {
         let devices = try store(options).devices()
-        guard !devices.isEmpty else { return print("No paired devices. Run memory-lens-agent pair to add one.") }
+        guard !devices.isEmpty else { return print("No paired devices. Run tyto-agent pair to add one.") }
         for device in devices { print("\(Hex.encode(device.key.prefix(8)))  \(device.name)") }
     }
 
@@ -94,7 +97,7 @@ extension AgentCommand {
              open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
           2. Drag the agent from Finder into the list, or press +, then Cmd-Shift-G and enter its path:
              open -R \(program)
-          3. Turn on the switch next to memory-lens-agent and run this command again.
+          3. Turn on the switch next to tyto-agent and run this command again.
         """)
         #else
         print(options.arguments == ["status"] ? "full" : "Linux has no such setting. The agent reads what its user may read.")

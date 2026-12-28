@@ -2,7 +2,7 @@ import AppKit
 import LensWire
 import MemoryLensCore
 
-/// Leads through letting Memory Lens read all folders. macOS leaves the last step to the person:
+/// Leads through letting Tyto read all folders. macOS leaves the last step to the person:
 /// no program can turn this switch on by itself. The panel notices when it is on.
 @MainActor
 final class DiskAccessPanel: NSObject {
@@ -26,9 +26,10 @@ final class DiskAccessPanel: NSObject {
 
     /// For this Mac: the app itself, and the agent if it is installed.
     static func showLocal(over window: NSWindow, onEnd: @escaping () -> Void) {
-        var programs = [Program(file: Bundle.main.bundleURL, title: "Memory Lens", purpose: "для этого окна") { await LocalAgent.hasDiskAccess() }]
-        if let agent = LocalAgent.installed {
-            programs.append(Program(file: agent, title: "memory-lens-agent", purpose: "для ваших других устройств") { await LocalAgent.agentHasDiskAccess() })
+        var programs = [Program(file: Bundle.main.bundleURL, title: "Tyto", purpose: "для этого окна") { await LocalAgent.hasDiskAccess() }]
+        if let agent = LocalAgent.installedItem {
+            programs.append(Program(file: agent, title: agent.pathExtension == "app" ? "Tyto Agent" : agent.lastPathComponent,
+                                    purpose: "для ваших других устройств") { await LocalAgent.agentHasDiskAccess() })
         }
         DiskAccessPanel(programs: programs).show(over: window, onEnd: onEnd)
     }
@@ -48,7 +49,7 @@ final class DiskAccessPanel: NSObject {
         fill([
             step(1, "Откройте «Полный доступ к диску»", "Системные настройки → Конфиденциальность и безопасность", open),
             step(2, programs.count > 1 ? "Перетащите обе программы в список" : "Перетащите программу в список", "Прямо отсюда, мышью. Если программа уже в списке, этот шаг не нужен.", list),
-            step(3, programs.count > 1 ? "Включите переключатели" : "Включите переключатель", "macOS спросит пароль и может предложить перезапустить Memory Lens. Соглашайтесь."),
+            step(3, programs.count > 1 ? "Включите переключатели" : "Включите переключатель", "macOS спросит пароль и может предложить перезапустить Tyto. Соглашайтесь."),
         ], buttons: [done])
         for (program, row) in rows { list.setAccessibilityLabel(program.title); row.widthAnchor.constraint(equalToConstant: 420).isActive = true }
     }
@@ -66,7 +67,7 @@ final class DiskAccessPanel: NSObject {
         fill([
             step(1, "На «\(machine)» откройте «Полный доступ к диску»", DiskAccessSteps.open),
             step(2, "Добавьте агент", DiskAccessSteps.add, NSStackView(views: [place, copy])),
-            step(3, "Включите переключатель memory-lens-agent", DiskAccessSteps.turnOn),
+            step(3, "Включите переключатель агента", DiskAccessSteps.turnOn),
         ], buttons: [again, done])
     }
 
@@ -130,7 +131,7 @@ final class DiskAccessPanel: NSObject {
             row.isAllowed = await program.check()
             if row.isAllowed { open += 1 }
         }
-        result.show(open == rows.count ? "Готово: доступ есть" : "Ждём доступа… Уже включили? Перезапустите Memory Lens")
+        result.show(open == rows.count ? "Готово: доступ есть" : "Ждём доступа… Уже включили? Перезапустите Tyto")
     }
 
     @objc private func openSettings() { NSWorkspace.shared.open(Self.settings) }

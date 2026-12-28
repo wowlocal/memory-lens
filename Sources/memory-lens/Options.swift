@@ -102,7 +102,7 @@ struct Options {
                     command = argument
                     sawCommand = true
                 } else if !sawCommand {
-                    throw UsageError("unknown command '\(argument)'. Run memory-lens help")
+                    throw UsageError("unknown command '\(argument)'. Run tyto help")
                 } else {
                     positional.append(argument)
                 }
@@ -115,11 +115,11 @@ struct Options {
 }
 
 let helpText = """
-memory-lens — Memory Lens from the command line: RAM composition, memory pressure, swap,
+tyto — Tyto from the command line: RAM composition, memory pressure, swap,
 memory by app group and by process, and process termination.
 
 USAGE
-  memory-lens [command] [arguments] [options]
+  tyto [command] [arguments] [options]
 
 READING
   summary                 Pressure, RAM composition, swap and the top app groups (default)
@@ -132,19 +132,19 @@ READING
   processes               Every process with its group, sorted by --sort
   search <text>           Groups and processes matching a name or PID (the app's search field)
   snapshot                Everything at once as JSON: system, swap rates and all groups with processes
-  disk [path]             What takes space in a folder, largest first (see `memory-lens disk --help`)
+  disk [path]             What takes space in a folder, largest first (see `tyto disk --help`)
   agents                  Coding agents such as Claude Code and Codex: task, folder, memory, CPU, ports,
-                          simulators and leases (see `memory-lens agents --help`)
+                          simulators and leases (see `tyto agents --help`)
   who <name|pid>          Who uses port:3000, simulator:UDID or a process
   watch [command]         Repeat a reading command every --interval seconds (default 2).
                           With --json prints one JSON document per line (NDJSON)
 
 COORDINATING CODING AGENTS
-  lease ...               Take turns over simulators, ports and heavy builds (`memory-lens lease --help`)
+  lease ...               Take turns over simulators, ports and heavy builds (`tyto lease --help`)
   skill ...               Teach the coding agents on this computer to do so and to read memory and
-                          disks with this program (`memory-lens skill --help`)
-  mcp ...                 Offer the same to them as an MCP server (`memory-lens mcp --help`)
-  hook ...                Let them name their task after each request (`memory-lens hook --help`)
+                          disks with this program (`tyto skill --help`)
+  mcp ...                 Offer the same to them as an MCP server (`tyto mcp --help`)
+  hook ...                Let them name their task after each request (`tyto hook --help`)
 
 ACTING
   kill <pid|query>...     End processes. Numbers are PIDs; anything else names a group (all its
@@ -152,7 +152,7 @@ ACTING
                           survivors get SIGKILL after --timeout (default 5 s). Asks for confirmation
                           on a terminal; non-interactive callers must pass --yes
   reveal <query>          Show a group's app bundle or executable in Finder
-  open                    Open the Memory Lens app, or drive the running one, with
+  open                    Open the Tyto app, or drive the running one, with
                           --metric, --search, --group <query> (or a positional query) and --refresh
 
 OPTIONS
@@ -177,13 +177,13 @@ EXIT STATUS
   75 lease: somebody else holds the resource
 
 EXAMPLES
-  memory-lens                               # overview
-  memory-lens apps --metric footprint -n 10
-  memory-lens group Safari --sort footprint
-  memory-lens group 4123                    # the group containing PID 4123
-  memory-lens processes -q python --json
-  memory-lens watch swap -i 5 -c 12 --json
-  memory-lens kill "iOS Simulator" --yes
-  memory-lens kill 4123 --force --yes
-  memory-lens open --group Xcode --metric footprint
+  tyto                               # overview
+  tyto apps --metric footprint -n 10
+  tyto group Safari --sort footprint
+  tyto group 4123                    # the group containing PID 4123
+  tyto processes -q python --json
+  tyto watch swap -i 5 -c 12 --json
+  tyto kill "iOS Simulator" --yes
+  tyto kill 4123 --force --yes
+  tyto open --group Xcode --metric footprint
 """

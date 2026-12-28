@@ -82,7 +82,7 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 
         let text = NSTextField(wrappingLabelWithString: """
         Компьютеры с агентом из вашей сети Tailscale или Headscale появятся здесь сами. Для остальных вставьте \
-        ссылку, которую печатает memory-lens-agent. \
+        ссылку, которую печатает tyto-agent. \
         Чтобы видеть этот Mac с iPhone и iPad, добавьте и его.
         """)
         text.alignment = .center
@@ -301,13 +301,13 @@ extension FleetWindowController {
     @objc private func addMachine(_ sender: Any?) {
         guard let window else { return }
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 66))
-        field.placeholderString = "memorylens://pair/…, ssh://user@host или имя в Tailscale"
+        field.placeholderString = "tyto://pair/…, ssh://user@host или имя в Tailscale"
         field.cell?.wraps = true
         field.cell?.isScrollable = false
         if let copied = NSPasteboard.general.string(forType: .string), PairingLink(copied) != nil { field.stringValue = copied }
         let alert = NSAlert()
         alert.messageText = "Новый компьютер"
-        alert.informativeText = "Вставьте ссылку, которую напечатает memory-lens-agent install или pair.\n\nЕсли вы заходите на компьютер по SSH, введите ssh://user@host: открытый порт и постоянно работающий агент не нужны. В Tailscale и Headscale достаточно имени."
+        alert.informativeText = "Вставьте ссылку, которую напечатает tyto-agent install или pair.\n\nЕсли вы заходите на компьютер по SSH, введите ssh://user@host: открытый порт и постоянно работающий агент не нужны. В Tailscale и Headscale достаточно имени."
         alert.accessoryView = field
         alert.addButton(withTitle: "Подключить")
         alert.addButton(withTitle: "Отменить")
@@ -322,7 +322,7 @@ extension FleetWindowController {
             } else if HostRecord.isAddress(text) {
                 connect(text) { try await $0.introduce(to: text) }
             } else {
-                show("Адрес не распознан", "Нужна ссылка memorylens:// целиком, адрес ssh://user@host или имя компьютера в Tailscale.")
+                show("Адрес не распознан", "Нужна ссылка tyto:// целиком, адрес ssh://user@host или имя компьютера в Tailscale.")
             }
         }
     }
@@ -352,7 +352,7 @@ extension FleetWindowController {
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = "Добавить этот Mac?"
-        alert.informativeText = "Memory Lens установит небольшой агент, который запускается при входе в систему и ждёт подключений на порту \(Wire.defaultPort). Видеть этот Mac смогут только привязанные устройства. Удалить агент можно командой memory-lens-agent uninstall."
+        alert.informativeText = "Tyto установит небольшой агент, который запускается при входе в систему и ждёт подключений на порту \(Wire.defaultPort). Видеть этот Mac смогут только привязанные устройства. Удалить агент можно командой tyto-agent uninstall."
         alert.addButton(withTitle: "Установить агент")
         alert.addButton(withTitle: "Отменить")
         alert.beginSheetModal(for: window) { [weak self] response in

@@ -3,13 +3,13 @@ import LensSampling
 import LensWire
 import LensWork
 
-/// The command line of `memory-lens-agent`.
+/// The command line of `tyto-agent`.
 public enum AgentCommand {
     static let usage = """
-    memory-lens-agent \(AgentServer.version): lets your devices see this machine's memory in Memory Lens.
+    tyto-agent \(AgentServer.version): lets your devices see this machine’s resources in Tyto.
     It is read-only: no command from a device can change or stop anything on this machine.
 
-    Usage: memory-lens-agent COMMAND [options]
+    Usage: tyto-agent COMMAND [options]
 
       install     Start the agent at boot and print a pairing link. With sudo it starts
                   before anyone logs in.
@@ -27,7 +27,7 @@ public enum AgentCommand {
       mcp         Offer the same to them as an MCP server; see mcp --help
       hook        Let them name their task after each request; see hook --help
       run         Run in the foreground
-      connect     Join standard input and output with the agent. Memory Lens runs this over ssh
+      connect     Join standard input and output with the agent. Tyto runs this over ssh
 
     Options:
       --port N          Port to listen on (default \(Wire.defaultPort))
@@ -36,7 +36,7 @@ public enum AgentCommand {
       --address HOST    Extra address to put into the pairing link; repeatable
       --state DIR       Folder for keys and lists
       --local           Accept connections from this machine only, so that devices come in over
-                        ssh: in Memory Lens on a Mac add ssh://user@host
+                        ssh: in Tyto on a Mac add ssh://user@host
       --no-tailnet      Do not let in devices of the same Tailscale or Headscale account
                         without a pairing link
       --no-history      Do not record CPU, GPU and memory use once a minute
@@ -108,8 +108,10 @@ public enum AgentCommand {
             case "uninstall": try Service.uninstall(options)
             case "version": print(AgentServer.version)
             case "help": print(usage)
-            case "": throw AgentError("No command given. Try memory-lens-agent help")
-            default: throw AgentError("Unknown command \(options.command). Try memory-lens-agent help")
+            case "" where CommandLine.arguments.first?.split(separator: "/").last == "tyto":
+                try status(options)
+            case "": throw AgentError("No command given. Try tyto-agent help")
+            default: throw AgentError("Unknown command \(options.command). Try tyto-agent help")
             }
             exit(0)
         } catch {

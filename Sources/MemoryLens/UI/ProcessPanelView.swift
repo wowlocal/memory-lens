@@ -121,7 +121,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         compressedStat.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footprintStat.toolTip = Metric.physical.help
         compressedStat.toolTip = Metric.packed.help
-        peakStat.toolTip = "Больше всего RAM по замерам с момента открытия Memory Lens."
+        peakStat.toolTip = "Больше всего RAM по замерам с момента открытия Tyto."
         header = NSStackView(views: [titleRow, memoryRow])
         header.orientation = .vertical
         header.alignment = .leading

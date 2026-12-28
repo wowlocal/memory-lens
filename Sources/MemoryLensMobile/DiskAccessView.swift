@@ -27,7 +27,7 @@ struct DiskAccessView: View {
                         }
                     }
                     .accessibilityLabel("Скопировать путь к агенту")
-                    step(3, "Включите переключатель memory-lens-agent", DiskAccessSteps.turnOn)
+                    step(3, "Включите переключатель агента", DiskAccessSteps.turnOn)
                 }
                 Section { Button("Проверить", action: check) } footer: { result.map { Text($0) } }
             }

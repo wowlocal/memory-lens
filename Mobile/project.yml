@@ -8,7 +8,7 @@ packages:
   MemoryLens:
     path: ..
 targets:
-  Memory Lens:
+  Tyto:
     type: application
     platform: iOS
     sources:
@@ -20,9 +20,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.ios.memory-lens
-        PRODUCT_NAME: Memory Lens
-        MARKETING_VERSION: "3.4"
-        CURRENT_PROJECT_VERSION: "6"
+        PRODUCT_NAME: Tyto
+        MARKETING_VERSION: "4.0"
+        CURRENT_PROJECT_VERSION: "7"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "6.0"
@@ -31,7 +31,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDevelopmentRegion: ru
-        CFBundleDisplayName: Memory Lens
+        CFBundleDisplayName: Tyto
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -39,7 +39,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSLocalNetworkUsageDescription: Memory Lens подключается к вашим компьютерам в этой сети, чтобы показать их память.
+        NSLocalNetworkUsageDescription: Tyto подключается к вашим компьютерам в этой сети, чтобы показать загрузку процессора и графики, память, диски и работу агентов.
         CFBundleURLTypes:
-          - CFBundleURLName: Memory Lens pairing
-            CFBundleURLSchemes: [memorylens]
+          - CFBundleURLName: Tyto pairing
+            CFBundleURLSchemes: [tyto, memorylens]

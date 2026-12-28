@@ -6,28 +6,28 @@ description: Take turns with other coding agents on this computer over simulator
 # Leases between coding agents
 
 Several agents may work on this computer at once. A lease says that a resource is taken, by whom and
-for which task. The person sees it in Memory Lens. Leases are advice: nothing is blocked or ended.
+for which task. The person sees it in Tyto. Leases are advice: nothing is blocked or ended.
 
 ## Hold a resource while a command runs (best)
 
 ```sh
-memory-lens lease run build --task "Fix login" --wait 90s -- make test
-memory-lens lease run simulator:UDID --task "Fix login" -- xcodebuild test -destination id=UDID …
+tyto lease run build --task "Fix login" --wait 90s -- make test
+tyto lease run simulator:UDID --task "Fix login" -- xcodebuild test -destination id=UDID …
 ```
 
 The lease ends with the command, even after a crash. The exit status is that of the command.
 
 Run this on the computer doing the work. For a build over Rex or SSH, put the lease inside the
-remote command. Where only the server is installed, use `memory-lens-agent` on that host.
+remote command. Where only the server is installed, use `tyto-agent` on that host.
 The task and the command's usage then appear on the worker, even without a local coding agent.
 Use a short, non-sensitive task name. Do not copy prompts, credentials or command lines into it.
 
 ## Hold a resource across several commands
 
 ```sh
-memory-lens lease take simulator:UDID --task "Fix login" --for 30m --wait 90s
+tyto lease take simulator:UDID --task "Fix login" --for 30m --wait 90s
 # … use exactly that simulator …
-memory-lens lease release simulator:UDID
+tyto lease release simulator:UDID
 ```
 
 The lease belongs to your session and ends with it, or after `--for` (default 30 min). Take it again
@@ -54,15 +54,15 @@ Exit status 75 means that somebody else holds it; the message says who, for what
 ## Say what you work on, and see the others
 
 ```sh
-memory-lens lease task "Fix login"      # shown next to the memory and CPU you use
-memory-lens agents --json               # agents, tasks, memory, ports, simulators, leftovers
-memory-lens who simulator:UDID --json   # or port:3000, a PID, or a folder
-memory-lens lease list --json
+tyto lease task "Fix login"      # shown next to the memory and CPU you use
+tyto agents --json               # agents, tasks, memory, ports, simulators, leftovers
+tyto who simulator:UDID --json   # or port:3000, a PID, or a folder
+tyto lease list --json
 ```
 
 Build folders (`target`, `node_modules`, `.build`, DerivedData) need no lease: they count as used by the
 agents that work in that repository or worktree. Before you delete one that is not yours, ask
-`memory-lens who PATH`, and leave it alone while somebody works there.
+`tyto who PATH`, and leave it alone while somebody works there.
 
 ## Mark what belongs to a task
 
@@ -70,8 +70,8 @@ What you start is counted as yours by itself. Mark the rest: servers or training
 and folders outside of your project. With several tasks at once, give each its own mark.
 
 ```sh
-memory-lens lease mark 4123 5177 --task "Fix login" --folder /tmp/login-build
-memory-lens lease unmark --task "Fix login"
+tyto lease mark 4123 5177 --task "Fix login" --folder /tmp/login-build
+tyto lease unmark --task "Fix login"
 ```
 
 The person sees memory, CPU, GPU and disk traffic of each task, and what its folders take on the disk. Run

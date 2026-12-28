@@ -166,7 +166,7 @@ final class AgentsViewController: NSViewController {
             emptyTitle.stringValue = "Сейчас агентов нет"
             emptyText.stringValue = "Здесь появятся Claude Code, Codex, Gemini CLI и другие: сколько памяти занимает каждый, какие порты и симуляторы у него и над чем он работает."
                 + (monitor.isLocal ? " Чтобы агенты называли задачи и не мешали друг другу, добавьте им навык или MCP-сервер внизу."
-                    : " Чтобы агенты называли задачи и не мешали друг другу, выполните там memory-lens-agent skill install или memory-lens-agent mcp install.")
+                    : " Чтобы агенты называли задачи и не мешали друг другу, выполните там tyto-agent skill install или tyto-agent mcp install.")
         }
     }
 
@@ -235,7 +235,7 @@ final class AgentsViewController: NSViewController {
         alert.beginSheetModal(for: window) { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             MainActor.assumeIsolated {
-                do { try LeaseBook().free(claim, by: "the person, in Memory Lens") } catch { self?.report("\(error)") }
+                do { try LeaseBook().free(claim, by: "the person, in Tyto") } catch { self?.report("\(error)") }
                 self?.monitor.refreshNow()
             }
         }

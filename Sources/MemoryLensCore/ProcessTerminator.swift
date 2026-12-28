@@ -32,7 +32,7 @@ package enum ProcessTerminator {
     /// Why a PID must not be touched, if it must not.
     package static func protectionReason(_ pid: Int32) -> String? {
         if pid <= 1 { return "PID \(pid) is the kernel or launchd" }
-        if pid == getpid() { return "Memory Lens does not terminate itself" }
+        if pid == getpid() { return "Tyto does not terminate itself" }
         return nil
     }
 

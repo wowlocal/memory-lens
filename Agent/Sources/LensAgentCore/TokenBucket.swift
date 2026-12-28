@@ -24,5 +24,5 @@ struct TokenBucket {
 
 /// Goes to the system journal, or to the log file on macOS. Never contains tokens or keys.
 func log(_ message: String) {
-    _ = Files.write(Array("memory-lens-agent: \(message)\n".utf8), to: 2)
+    _ = Files.write(Array("tyto-agent: \(message)\n".utf8), to: 2)
 }

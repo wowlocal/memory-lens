@@ -384,7 +384,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard !targets.isEmpty else {
             let alert = NSAlert()
             alert.messageText = "Этот процесс нельзя завершить"
-            alert.informativeText = "Ядро, launchd и сам Memory Lens защищены."
+            alert.informativeText = "Ядро, launchd и сам Tyto защищены."
             alert.beginSheetModal(for: window)
             return
         }
@@ -397,7 +397,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         alert.messageText = force ? "Принудительно завершить \(subject)?" : "Завершить \(subject)?"
         var details = force
             ? "Процессы будут остановлены сразу (SIGKILL). Несохранённые данные будут потеряны."
-            : "Приложения получат команду «Завершить» и смогут сохранить данные, остальные процессы — сигнал SIGTERM. Если процесс не завершится за 5 секунд, Memory Lens предложит завершить его принудительно."
+            : "Приложения получат команду «Завершить» и смогут сохранить данные, остальные процессы — сигнал SIGTERM. Если процесс не завершится за 5 секунд, Tyto предложит завершить его принудительно."
         if targets.count > 1 {
             let names = targets.prefix(8).map { "\($0.name) (\($0.id))" }.joined(separator: ", ")
             details += "\n\n\(names)\(targets.count > 8 ? " и ещё \(targets.count - 8)" : "")"
@@ -463,10 +463,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func updateActivity() {
         guard let window else { return }
         monitor.isActive = window.isVisible && window.occlusionState.contains(.visible)
-        defer { onVisibility?(monitor.isActive) }
         #if DEBUG
         if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { monitor.isActive = true }
         #endif
+        onVisibility?(monitor.isActive)
     }
 
     // MARK: Actions

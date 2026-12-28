@@ -1,9 +1,14 @@
-/// `memorylens://pair/…`: everything a device needs to reach an agent and be let in once.
+/// `tyto://pair/…`: everything a device needs to reach an agent and be let in once.
 ///
 /// The link is a secret until it is used or expires. The agent keeps only a hash of the token.
 public struct PairingLink: Equatable, Sendable {
-    public static let scheme = "memorylens"
-    private static let prefix = "memorylens://pair/"
+    public static let scheme = "tyto"
+    private static let prefix = scheme + "://pair/"
+    private static let prefixes = [prefix, "memorylens://pair/"]
+
+    public static func inOutput(_ output: String) -> Self? {
+        output.split(separator: "\n").lazy.compactMap { Self(String($0)) }.first
+    }
 
     public var host: HostRecord
     public var token: [UInt8]
@@ -28,8 +33,9 @@ public struct PairingLink: Equatable, Sendable {
     /// Accepts a link copied from a terminal, with line breaks or spaces around and inside it.
     public init?(_ text: String) {
         let compact = String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isWhitespace }))
-        guard compact.lowercased().hasPrefix(Self.prefix), compact.utf8.count < 8192,
-              let bytes = Base64URL.decode(compact.dropFirst(Self.prefix.count)) else { return nil }
+        guard compact.utf8.count < 8192,
+              let prefix = Self.prefixes.first(where: { compact.lowercased().hasPrefix($0) }),
+              let bytes = Base64URL.decode(compact.dropFirst(prefix.count)) else { return nil }
         var reader = WireReader(bytes)
         guard (try? reader.byte()) == 1,
               let host = try? HostRecord(from: &reader),

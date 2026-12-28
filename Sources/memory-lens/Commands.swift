@@ -62,7 +62,7 @@ struct CLI {
     func run() throws -> Int32 {
         switch options.command {
         case "help": print(helpText); return ExitCode.success
-        case "version": print("memory-lens 2.0"); return ExitCode.success
+        case "version": print("tyto \(AppLocator.version)"); return ExitCode.success
         case "summary": return try summary()
         case "ram": return try ram()
         case "swap": return try swap()
@@ -218,7 +218,7 @@ struct CLI {
 
     private func group() throws -> Int32 {
         guard let query = options.positional.first ?? options.group else {
-            throw UsageError("group needs a name, path or PID. Example: memory-lens group Safari")
+            throw UsageError("group needs a name, path or PID. Example: tyto group Safari")
         }
         let sample = try sampling.processes()
         let ranked = MemoryQuery.groups(in: sample.snapshot, metric: options.metric)
@@ -281,7 +281,7 @@ struct CLI {
 
     private func search() throws -> Int32 {
         guard let text = options.positional.first ?? options.search else {
-            throw UsageError("search needs text. Example: memory-lens search python")
+            throw UsageError("search needs text. Example: tyto search python")
         }
         let sample = try sampling.processes()
         let ranked = MemoryQuery.groups(in: sample.snapshot, metric: options.metric, search: text)
@@ -305,7 +305,7 @@ struct CLI {
             for process in processes.prefix(10) {
                 print("  \(Text.pad(String(process.id), 7, right: true))  \(Text.pad(Text.bytes(options.metric.value(process)), 10, right: true))  \(process.name)")
             }
-            if processes.count > 10 { print("  … \(processes.count - 10) more (memory-lens group \"\(group.name)\" -q \"\(text)\")") }
+            if processes.count > 10 { print("  … \(processes.count - 10) more (tyto group \"\(group.name)\" -q \"\(text)\")") }
         }
         return ExitCode.success
     }
@@ -363,7 +363,7 @@ struct CLI {
 
     private func kill() throws -> Int32 {
         let targets = options.positional + (options.group.map { [$0] } ?? [])
-        guard !targets.isEmpty else { throw UsageError("kill needs PIDs or a group. Example: memory-lens kill 4123") }
+        guard !targets.isEmpty else { throw UsageError("kill needs PIDs or a group. Example: tyto kill 4123") }
         let sample = try Sampling(fast: true).processes()
         var owner: [Int32: (ProcessMemory, ProcessGroup)] = [:]
         for group in sample.snapshot.groups { for process in group.processes { owner[process.id] = (process, group) } }
@@ -447,7 +447,7 @@ struct CLI {
         )
         let running = !NSRunningApplication.runningApplications(withBundleIdentifier: AppCommand.bundleIdentifier).isEmpty
         guard let app = AppLocator.appURL() else {
-            throw UsageError("Memory Lens.app not found. Build it with ./build-app.sh in the memory-lens repository")
+            throw UsageError("Tyto.app not found. Build it with ./build-app.sh in the memory-lens repository")
         }
         if running {
             if !request.isEmpty {
@@ -475,7 +475,11 @@ struct CLI {
 }
 
 enum AppLocator {
-    /// The app this CLI ships in, a `Memory Lens.app` beside it, or the one LaunchServices knows.
+    static var version: String {
+        appURL().flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String } ?? "4.0"
+    }
+
+    /// The app this CLI ships in, a `Tyto.app` beside it, or the one LaunchServices knows.
     static func appURL() -> URL? {
         let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
         var directory = executable.deletingLastPathComponent()
@@ -483,7 +487,7 @@ enum AppLocator {
             if directory.pathExtension == "app" { return directory }
             directory.deleteLastPathComponent()
         }
-        let sibling = executable.deletingLastPathComponent().appendingPathComponent("Memory Lens.app")
+        let sibling = executable.deletingLastPathComponent().appendingPathComponent("Tyto.app")
         if FileManager.default.fileExists(atPath: sibling.path) { return sibling }
         return NSWorkspace.shared.urlForApplication(withBundleIdentifier: AppCommand.bundleIdentifier)
     }

@@ -51,7 +51,7 @@ package struct SSHAddress: Codable, Equatable, Sendable {
         ["-T", "-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=2"] + control
             + ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", "-o", "Compression=no", "-o", "ClearAllForwardings=yes"]
             + (port.map { ["-p", String($0)] } ?? []) + (user.map { ["-l", $0] } ?? [])
-            + ["--", host, "sh -c 'PATH=\"$PATH:$HOME/.local/bin:/usr/local/bin\"; exec memory-lens-agent \(command)'"]
+            + ["--", host, "sh -c 'PATH=\"$PATH:$HOME/.local/bin:/usr/local/bin\"; if command -v tyto-agent >/dev/null; then exec tyto-agent \(command); fi; exec memory-lens-agent \(command)'"]
     }
 
     /// Ends the shared login.

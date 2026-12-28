@@ -1,41 +1,41 @@
 ---
 name: memory-lens
-description: Inspect and act on macOS memory with the memory-lens CLI (the Memory Lens app from the command line). Use when asked where RAM went, which app or process uses the most memory or compressed memory, whether the Mac is swapping or under memory pressure, to watch memory over time, to find a process by name or PID, to quit or force-kill a process or a whole app group, to find out what fills the disk or takes space in a folder, or to open/drive the Memory Lens app.
+description: Inspect and act on macOS memory with the tyto CLI (the Tyto app from the command line). Use when asked where RAM went, which app or process uses the most memory or compressed memory, whether the Mac is swapping or under memory pressure, to watch memory over time, to find a process by name or PID, to quit or force-kill a process or a whole app group, to find out what fills the disk or takes space in a folder, or to open/drive the Tyto app.
 ---
 
-# Memory Lens CLI
+# Tyto CLI
 
-`memory-lens` exposes everything the Memory Lens app shows, and its actions, on the command line.
+`tyto` exposes everything the Tyto app shows, and its actions, on the command line.
 Every command takes `--json` (sizes in bytes, stable camelCase keys); prefer it when you will parse
-the output. `memory-lens help` prints the full reference.
+the output. `tyto help` prints the full reference.
 
-If `memory-lens` is not on PATH, it is inside the app: `Memory Lens.app/Contents/Helpers/memory-lens`.
+If `tyto` is not on PATH, it is inside the app: `Tyto.app/Contents/Helpers/tyto`.
 Requires macOS 26.
 
 ## Questions → commands
 
 | Question | Command |
 | --- | --- |
-| Overview: pressure, RAM, swap, top apps | `memory-lens` (= `summary`) |
-| Where is physical RAM? | `memory-lens ram` |
-| Is the Mac swapping right now? | `memory-lens swap -i 2` (rates over 2 s) |
-| Memory pressure only | `memory-lens pressure` → `normal` / `elevated` / `critical` |
-| Which apps own compressed memory? | `memory-lens apps` |
-| Which apps have the largest footprint? | `memory-lens apps -m footprint` |
-| Processes of one app | `memory-lens group Safari` (name, partial name, bundle path, or a PID in it) |
-| Biggest processes overall | `memory-lens processes -s footprint -n 20` |
-| Find a process by name or PID | `memory-lens search python` / `memory-lens processes -q 4123` |
-| Everything, for analysis | `memory-lens snapshot` (always JSON, includes every process) |
-| Which coding agent uses what, and for which task? | `memory-lens agents --json` |
-| Who uses a simulator, a port, a process or a build folder? | `memory-lens who port:3000 --json` (or `simulator:UDID`, a PID, a path) |
-| Track over time | `memory-lens watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
-| What fills the disk or a folder? | `memory-lens disk ~ --json` |
-| Which build folders and caches could go? | `memory-lens disk ~ --builds --json` |
+| Overview: pressure, RAM, swap, top apps | `tyto` (= `summary`) |
+| Where is physical RAM? | `tyto ram` |
+| Is the Mac swapping right now? | `tyto swap -i 2` (rates over 2 s) |
+| Memory pressure only | `tyto pressure` → `normal` / `elevated` / `critical` |
+| Which apps own compressed memory? | `tyto apps` |
+| Which apps have the largest footprint? | `tyto apps -m footprint` |
+| Processes of one app | `tyto group Safari` (name, partial name, bundle path, or a PID in it) |
+| Biggest processes overall | `tyto processes -s footprint -n 20` |
+| Find a process by name or PID | `tyto search python` / `tyto processes -q 4123` |
+| Everything, for analysis | `tyto snapshot` (always JSON, includes every process) |
+| Which coding agent uses what, and for which task? | `tyto agents --json` |
+| Who uses a simulator, a port, a process or a build folder? | `tyto who port:3000 --json` (or `simulator:UDID`, a PID, a path) |
+| Track over time | `tyto watch apps -i 5 -c 12 --json` (NDJSON, one line per sample) |
+| What fills the disk or a folder? | `tyto disk ~ --json` |
+| Which build folders and caches could go? | `tyto disk ~ --builds --json` |
 
 ## Disk usage
 
-`memory-lens disk [PATH]` lists what a folder holds, largest first. It only reads; there is no
-command that deletes. On Linux and on Macs without the app, `memory-lens-agent disk` is the same.
+`tyto disk [PATH]` lists what a folder holds, largest first. It only reads; there is no
+command that deletes. On Linux and on Macs without the app, `tyto-agent disk` is the same.
 
 - Work downwards one folder at a time: `disk ~ --json`, then `disk ~/Library --json`. The first
   call scans (seconds to minutes on a big disk); calls for folders inside it answer at once from
@@ -58,10 +58,10 @@ command that deletes. On Linux and on Macs without the app, `memory-lens-agent d
 `agents` finds coding agents (Claude Code, Codex and others) by their process trees and adds up what
 they started, with programs that outlived a session under `state: ended` or `unknown`. `lease` lets
 agents take turns over simulators, ports and heavy builds; see the skill `memory-lens-leases`, which
-`memory-lens skill install` gives to the agents on a computer. Run that only when the user asks.
+`tyto skill install` gives to the agents on a computer. Run that only when the user asks.
 A null task or an empty `usedBy` means the owner or task is unknown. Watching process trees works
 without leases. Installing a skill gives instructions and does not book resources. For a remote
-build, check `memory-lens-agent agents --json` on the worker. Look in `leases` for commands run
+build, check `tyto-agent agents --json` on the worker. Look in `leases` for commands run
 there with `lease run`, even when `agentPid` is null. A zero is a measured idle interval. A null
 rate is unavailable. Build folder sizes come from the latest disk scan of the project.
 
@@ -92,14 +92,14 @@ rate is unavailable. Build folder sizes come from the latest disk scan of the pr
 what will be ended before running it.**
 
 ```sh
-memory-lens kill 4123 --yes                   # one process
-memory-lens kill "iOS Simulator" --yes        # every process of a group
-memory-lens kill 4123 --force --yes           # SIGKILL immediately
-memory-lens kill Safari --no-escalate --yes   # ask politely only, report survivors
+tyto kill 4123 --yes                   # one process
+tyto kill "iOS Simulator" --yes        # every process of a group
+tyto kill 4123 --force --yes           # SIGKILL immediately
+tyto kill Safari --no-escalate --yes   # ask politely only, report survivors
 ```
 
 - Numbers are PIDs; anything else is a group query (resolved like `group`). Check an ambiguous
-  name with `memory-lens group <name>` first; ambiguous queries fail with the candidates listed.
+  name with `tyto group <name>` first; ambiguous queries fail with the candidates listed.
 - Default: GUI apps get a normal Quit (they may show a save dialog), other processes get SIGTERM;
   whatever is still running after `--timeout` seconds (default 5) gets SIGKILL ("force if needed").
 - Without `--yes` the CLI asks on a terminal and refuses when not interactive (exit 2).
@@ -110,10 +110,10 @@ memory-lens kill Safari --no-escalate --yes   # ask politely only, report surviv
 Other actions:
 
 ```sh
-memory-lens reveal Xcode                          # show the app bundle / executable in Finder
-memory-lens open                                  # open the Memory Lens app
-memory-lens open --group Safari -m footprint      # open (or drive the running app) on a group
-memory-lens open --search python --refresh
+tyto reveal Xcode                          # show the app bundle / executable in Finder
+tyto open                                  # open the Tyto app
+tyto open --group Safari -m footprint      # open (or drive the running app) on a group
+tyto open --search python --refresh
 ```
 
 ## Exit status

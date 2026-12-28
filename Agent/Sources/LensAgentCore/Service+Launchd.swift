@@ -1,5 +1,8 @@
 #if canImport(Darwin)
+import ApplicationServices
+import Foundation
 import LensSampling
+import SystemConfiguration
 
 extension Service {
     static let label = "local.macos.memory-lens.agent"
@@ -10,6 +13,8 @@ extension Service {
         /// A daemon starts at boot, but still runs as the person who installed it, not as root.
         let isDaemon = geteuid() == 0
         var program: String { isDaemon ? "/usr/local/libexec/memory-lens-agent" : "\(user.home)/.local/bin/memory-lens-agent" }
+        var alias: String { isDaemon ? "/usr/local/bin/tyto-agent" : "\(user.home)/.local/bin/tyto-agent" }
+        var bundle: String { (isDaemon ? "/usr/local/libexec" : "\(user.home)/.local/libexec") + "/Tyto Agent.app" }
         var plist: String { (isDaemon ? "/Library/LaunchDaemons/" : "\(user.home)/Library/LaunchAgents/") + "\(label).plist" }
         var domain: String { isDaemon ? "system" : "gui/\(user.id)" }
         var log: String { "\(user.home)/Library/Logs/memory-lens-agent.log" }
@@ -18,7 +23,12 @@ extension Service {
 
     static func installLaunchd(_ options: AgentCommand.Options) throws -> StateStore {
         let location = Location(user: try User.current())
-        try copyProgram(to: location.program, owner: location.owner)
+        if let source = try programPath(), source.hasSuffix("/Tyto Agent.app" + bundleBinary) {
+            try installBundle(from: String(source.dropLast(bundleBinary.count)), at: location.bundle, link: location.program)
+        } else {
+            try copyProgram(to: location.program, owner: location.owner)
+        }
+        try commandAlias(location.alias, to: location.program)
         let directory = try options.state ?? StateStore.defaultDirectory()
         try Files.makeDirectory(directory, mode: 0o700)
         if location.isDaemon { chown(directory, location.user.id, location.user.group) }
@@ -54,6 +64,55 @@ extension Service {
         return try StateStore(directory: directory)
     }
 
+    static let bundleBinary = "/Contents/MacOS/tyto-agent"
+
+    /// Copy the signed bundle as a unit. The conventional command remains a symlink to it.
+    static func installBundle(from source: String, at target: String, link: String) throws {
+        let fm = FileManager.default
+        let program = target + bundleBinary
+        let parent = URL(fileURLWithPath: target).deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        try Files.makeDirectory(String(link[..<link.lastIndex(of: "/")!]), mode: 0o755)
+        let temporary = parent.appendingPathComponent(".tyto-\(UUID().uuidString)")
+        try fm.createDirectory(at: temporary, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temporary) }
+        let stage = temporary.appendingPathComponent("Tyto Agent.app").path
+        let old = fm.fileExists(atPath: target)
+        if old && !isAgent(at: target) { throw AgentError("Another application exists at \(target)") }
+        guard isAgent(at: source) else { throw AgentError("Not a Tyto agent bundle") }
+        let stagedLink = link + ".\(UUID().uuidString)"
+        try fm.createSymbolicLink(atPath: stagedLink, withDestinationPath: program)
+        defer { unlink(stagedLink) }
+        if source != target {
+            try fm.copyItem(atPath: source, toPath: stage)
+            guard renamex_np(stage, target, old ? UInt32(RENAME_SWAP) : UInt32(RENAME_EXCL)) == 0 else {
+                throw AgentError.system("Cannot install \(target)")
+            }
+        }
+        if rename(stagedLink, link) != 0 {
+            let error = AgentError.system("Cannot replace \(link)")
+            if source != target, old { _ = renamex_np(stage, target, UInt32(RENAME_SWAP)) }
+            throw error
+        }
+    }
+
+    static func isAgent(at path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+              let bundle = Bundle(path: path), bundle.bundleIdentifier == "memory-lens-agent" else { return false }
+        return bundle.executableURL?.path == path + bundleBinary
+    }
+
+    /// A launchd job does not normally register with the window server. Ask only in
+    /// the console user's session. This loads no NSApplication and creates no window.
+    static func registerIcon() {
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "memory-lens-agent" else { return }
+        var uid: uid_t = 0
+        guard SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil, uid == getuid() else { return }
+        var process = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: UInt32(kCurrentProcess))
+        _ = TransformProcessType(&process, ProcessApplicationTransformState(kProcessTransformToUIElementApplication))
+    }
+
     /// What the running agent may read: "full", "limited", or nil when it does not answer.
     static func access(_ store: StateStore) throws -> (state: String?, program: String) {
         let location = Location(user: try User.current())
@@ -70,6 +129,9 @@ extension Service {
         let location = Location(user: try User.current())
         _ = Spawn.quiet("/bin/launchctl", ["bootout", "\(location.domain)/\(label)"])
         guard unlink(location.plist) == 0 || errno == ENOENT else { throw AgentError.system("Cannot remove \(location.plist)") }
+        removeAlias(location.alias, to: location.program)
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: location.program)) == location.bundle + bundleBinary,
+           isAgent(at: location.bundle) { try FileManager.default.removeItem(atPath: location.bundle) }
         unlink(location.program)
         print("The agent is removed. Keys and paired devices are still in \(try options.state ?? StateStore.defaultDirectory())")
     }
