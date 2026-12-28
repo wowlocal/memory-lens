@@ -65,8 +65,13 @@ final class AgentsViewController: NSViewController {
         copy.bezelStyle = .glass
         copy.imagePosition = .imageLeading
         copy.setContentHuggingPriority(.required, for: .horizontal)
+        copy.setContentHuggingPriority(.required, for: .vertical)
         let heading = NSStackView(views: [NSTextField.label("Память агентов", size: 13, weight: .medium, color: .secondaryLabelColor),
                                           NSView(), copy])
+        // The flexible spacer must expand horizontally only. Otherwise the heading
+        // can take all the height available to the two scroll views below it.
+        heading.alignment = .centerY
+        heading.heightAnchor.constraint(equalTo: copy.heightAnchor).isActive = true
         let header = NSStackView(views: [heading, numbers, bar])
         header.orientation = .vertical
         header.alignment = .leading
