@@ -279,6 +279,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         updateRows(revealSelection: revealSelection, forceReload: metricChanged)
     }
 
+    func revealSelectedGroup() {
+        guard let id = displayedSelectionID, let row = rows.firstIndex(of: .group(id)) else { return }
+        tableView.scrollRowToVisible(row)
+    }
+
     private func updateRows(revealSelection: Bool, forceReload: Bool = false) {
         let scrollView = tableView.enclosingScrollView
         let origin = scrollView?.contentView.bounds.origin

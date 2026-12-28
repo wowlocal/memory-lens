@@ -28,6 +28,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let diskFree = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let explain = NSButton()
     private let placesButton = NSButton()
+    private let upButton = NSButton()
     private let places = DiskPlacesView()
     private let placesScroll = NSScrollView()
     private let progress = DiskProgressView()
@@ -37,7 +38,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let summary = NSTextField.label(size: 13, color: .secondaryLabelColor, monospacedDigits: true)
     private let refreshButton = NSButton()
     private let map = TreemapView()
-    private let table = NSTableView()
+    private let table = HoverTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let action = NSButton()
@@ -64,7 +65,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     /// The folder on screen is an old count, and a new one is under way.
     private var isRecounting = false
     /// The folder on screen is being counted for the first time and still grows.
-    private var isGrowing = false
+    private var isGrowing = false {
+        didSet { map.opensFolders = !isGrowing }
+    }
     private let stopButton = NSButton()
 
     init(monitor: any MachineMonitor, machine: RemoteMachine? = nil) {
@@ -84,6 +87,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         placesButton.toolTip = "Выбрать другую папку или диск"
         placesButton.target = self
         placesButton.action = #selector(choosePlace)
+        upButton.image = Icons.symbol("arrow.up", size: 13, weight: .semibold)
+        upButton.bezelStyle = .glass
+        upButton.setAccessibilityLabel("На уровень выше")
+        upButton.toolTip = "На уровень выше (⌘↑)"
+        upButton.target = self
+        upButton.action = #selector(goUp(_:))
+        upButton.isEnabled = false
         places.onChoose = { [weak self] in self?.choose($0) }
         places.onRecount = { [weak self] in self?.recountAll() }
         places.onAccess = { [weak self] in self?.openAccess() }
@@ -109,7 +119,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         stopButton.action = #selector(cancelScan)
         stopButton.isHidden = true
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [placesButton, trail, NSView(), summary, stopButton, refreshButton])
+        let bar = NSStackView(views: [placesButton, upButton, trail, NSView(), summary, stopButton, refreshButton])
         bar.spacing = 10
 
         for (id, title, width) in [("name", "Имя", 200.0), ("size", "Размер", 92), ("share", "Доля", 68), ("files", "Файлов", 84)] {
@@ -127,7 +137,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         table.dataSource = self
         table.delegate = self
         table.target = self
-        table.doubleAction = #selector(openRow)
+        table.action = #selector(openRow)
+        table.onOpen = { [weak self] in self?.open(item: $0) }
+        table.canOpen = { [weak self] row in
+            guard let self, !isGrowing, let folder, folder.items.indices.contains(row) else { return false }
+            return folder.items[row].isFolder
+        }
+        table.onHover = { [weak self] in self?.map.highlight(row: $0) }
         table.setAccessibilityLabel("Содержимое папки")
         let menu = NSMenu()
         menu.delegate = self
@@ -158,11 +174,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             self?.populate(menu, path: path, isFolder: isFolder)
             return menu
         }
-        map.onHover = { [weak self] index in
-            guard let self, let index else { return }
-            table.selectRowIndexes([index], byExtendingSelection: false)
-            table.scrollRowToVisible(index)
-        }
+        map.onHover = { [weak self] index in self?.table.highlight(index, reveal: true) }
 
         func preferred(_ constraint: NSLayoutConstraint) -> NSLayoutConstraint {
             constraint.priority = .defaultHigh
@@ -348,6 +360,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Puts one of the states on screen: the places, a scan, a message, or with nil the folder.
     private func display(_ state: NSView?) {
+        upButton.isEnabled = state == nil && !isGrowing && folder != nil && folder?.path != root
+        if state != nil { table.clearHover() }
         placesScroll.isHidden = state !== places
         for view in [places, progress, overlay] as [NSView] { view.isHidden = view !== state }
         parts.forEach { $0.isHidden = state != nil }
@@ -657,7 +671,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         load(path(of: folder.items[index]))
     }
 
-    @objc private func openRow() { open(item: table.clickedRow) }
+    @objc private func openRow() {
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 { return }
+        guard !isGrowing else { return }
+        open(item: table.clickedRow)
+    }
 
     /// ⌘↑, as in Finder.
     @objc func goUp(_ sender: Any?) {
@@ -670,12 +688,15 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     func numberOfRows(in tableView: NSTableView) -> Int { folder?.items.count ?? 0 }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { MachineRowView() }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let folder, let id = tableColumn?.identifier else { return nil }
         let item = folder.items[row]
         if id.rawValue == "name" {
             let cell = tableView.makeView(withIdentifier: id, owner: nil) as? DiskNameCell ?? DiskNameCell(identifier: id)
-            cell.show(item, name: folder.shortName(of: item), kind: kinds.indices.contains(row) ? kinds[row] : .other)
+            cell.show(item, name: folder.shortName(of: item), kind: kinds.indices.contains(row) ? kinds[row] : .other,
+                      canOpen: item.isFolder && !isGrowing)
             return cell
         }
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? TextCellView
@@ -725,6 +746,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 /// A name with the symbol of a folder or file in the color of its kind.
 private final class DiskNameCell: NSTableCellView {
     private let icon = NSImageView()
+    private let chevron = NSImageView(image: Icons.symbol("chevron.right", size: 10, weight: .semibold))
     private let label = NSTextField.label(size: 13)
     private let mark = NSTextField.label("вне git", size: 11, color: .secondaryLabelColor)
 
@@ -733,6 +755,9 @@ private final class DiskNameCell: NSTableCellView {
         self.identifier = identifier
         label.lineBreakMode = .byTruncatingMiddle
         addSubview(icon)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.setAccessibilityElement(false)
+        addSubview(chevron)
         addSubview(label)
         addSubview(mark)
         textField = label
@@ -741,18 +766,21 @@ private final class DiskNameCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ item: DiskReply.Item, name: String, kind: DiskKind) {
-        icon.image = Icons.symbol(item.isFolder ? "folder.fill" : "doc.fill", size: item.isFolder ? 15 : 13)
-        icon.contentTintColor = kind.color
+    func show(_ item: DiskReply.Item, name: String, kind: DiskKind, canOpen: Bool) {
+        icon.image = Icons.symbol(item.isFolder ? "folder.fill" : "doc", size: item.isFolder ? 15 : 13)
+        icon.contentTintColor = item.isFolder ? kind.color : .secondaryLabelColor
+        label.font = .systemFont(ofSize: 13, weight: item.isFolder ? .medium : .regular)
+        label.textColor = item.isFolder ? .labelColor : .secondaryLabelColor
+        chevron.isHidden = !canOpen
         label.stringValue = name
         mark.isHidden = item.origin != .untracked || name != item.name
         toolTip = "\(item.name)\n\(item.origin == .rebuildable ? "Можно собрать заново" : item.origin == .untracked ? "Вне git: возможно, единственная копия" : kind.title)"
         if item.isFolder {
             let count = Format.plural(Int(clamping: item.files), "файл", "файла", "файлов")
             toolTip = toolTip.map { $0 + " · " + count }
-            setAccessibilityLabel("\(name), \(count)")
+            setAccessibilityLabel("Папка \(name), \(count)")
         } else {
-            setAccessibilityLabel(name)
+            setAccessibilityLabel("Файл \(name)")
         }
         needsLayout = true
     }
@@ -760,7 +788,9 @@ private final class DiskNameCell: NSTableCellView {
     override func layout() {
         super.layout()
         icon.frame = CGRect(x: 0, y: (bounds.height - 20) / 2, width: 22, height: 20)
-        label.frame = CGRect(x: 28, y: ((bounds.height - 18) / 2).rounded(), width: max(0, bounds.width - 30 - (mark.isHidden ? 0 : 52)), height: 18)
-        mark.frame = CGRect(x: bounds.width - 46, y: ((bounds.height - 15) / 2).rounded(), width: 46, height: 15)
+        let end = bounds.width - (chevron.isHidden ? 0 : 16)
+        chevron.frame = CGRect(x: bounds.maxX - 13, y: ((bounds.height - 16) / 2).rounded(), width: 12, height: 16)
+        label.frame = CGRect(x: 28, y: ((bounds.height - 18) / 2).rounded(), width: max(0, end - 30 - (mark.isHidden ? 0 : 52)), height: 18)
+        mark.frame = CGRect(x: end - 46, y: ((bounds.height - 15) / 2).rounded(), width: 46, height: 15)
     }
 }

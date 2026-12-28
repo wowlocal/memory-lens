@@ -388,10 +388,12 @@ struct FolderView: View {
 
     private func row(_ item: DiskReply.Item, _ kind: DiskKind, _ folder: DiskReply.Folder) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: item.isFolder ? "folder.fill" : "doc.fill").foregroundStyle(kind.color).frame(width: 26)
+            Image(systemName: item.isFolder ? "folder.fill" : "doc")
+                .foregroundStyle(item.isFolder ? kind.color : Color.secondary).frame(width: 26)
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(folder.shortName(of: item)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(item.isFolder ? Color.primary : Color.secondary)
                     if item.origin == .untracked, folder.list == nil { Text("вне git").font(.caption).foregroundStyle(.secondary).fixedSize() }
                     Spacer(minLength: 8)
                     Text(Format.diskBytes(item.allocated)).fontWeight(.medium).monospacedDigit()
@@ -450,7 +452,7 @@ private struct FolderMap: View {
                 ForEach(tiles, id: \.identity) { tile in
                     Group {
                         if tile.isFolder, opensFolders {
-                            NavigationLink(value: DiskPath(path: tile.path)) { TileView(tile: tile) }.buttonStyle(.plain).hoverEffect(.highlight)
+                            NavigationLink(value: DiskPath(path: tile.path)) { TileView(tile: tile, canOpen: true) }.buttonStyle(.plain).hoverEffect(.highlight)
                         } else {
                             TileView(tile: tile)
                         }
@@ -470,11 +472,12 @@ private struct FolderMap: View {
 
 private struct TileView: View {
     let tile: TreemapTile
+    var canOpen = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: tile.level == 0 ? 7 : 5)
         // A folder that shows its inside steps back, so that the parts carry the color.
-        shape.fill(tile.kind.color.opacity(tile.hasInside ? 0.3 : tile.isFolder ? 0.92 : 0.72))
+        shape.fill(tile.kind.color.opacity(tile.hasInside ? 0.3 : tile.isFolder ? 0.92 : 0.50))
             .overlay(alignment: .topLeading) { if tile.frame.width > 62, tile.frame.height > 26 { label } }
             .contentShape(shape)
     }
@@ -482,11 +485,20 @@ private struct TileView: View {
     @ViewBuilder private var label: some View {
         let isLarge = tile.level == 0 && tile.frame.width > 220 && tile.frame.height > 120 && !tile.hasInside
         let size: CGFloat = isLarge ? 17 : tile.level == 0 ? 13 : 12
-        let title = Text(tile.title).font(.system(size: size, weight: .semibold)).truncationMode(.middle)
+        let title = HStack(spacing: 4) {
+            if tile.copyPath != nil {
+                Image(systemName: tile.isFolder ? "folder.fill" : "doc").font(.system(size: 11))
+            }
+            Text(tile.title).font(.system(size: size, weight: .semibold)).truncationMode(.middle)
+            if canOpen { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)) }
+        }
         let bytes = Text(Format.diskBytes(tile.bytes)).font(.system(size: isLarge ? 15 : size - 0.5)).monospacedDigit()
         Group {
             if tile.hasInside {
-                HStack { title; Spacer(minLength: 4); bytes.layoutPriority(1).opacity(0.85) }.frame(height: TreemapTile.header - 2)
+                HStack {
+                    title
+                    if tile.frame.width > 175 { Spacer(minLength: 4); bytes.layoutPriority(1).opacity(0.85) }
+                }.frame(height: TreemapTile.header - 2)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     title
@@ -496,7 +508,7 @@ private struct TileView: View {
             }
         }
         .lineLimit(1).padding(.horizontal, 8)
-        .foregroundStyle(tile.hasInside ? Color.primary : tile.kind == .caches ? .black.opacity(0.85) : .white)
+        .foregroundStyle(tile.hasInside ? Color.primary : tile.isFolder && tile.kind == .caches ? .black.opacity(0.85) : tile.isFolder ? .white : .primary)
     }
 }
 #endif

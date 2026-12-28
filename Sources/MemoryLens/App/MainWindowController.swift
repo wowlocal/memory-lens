@@ -346,6 +346,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func show(_ section: MachineSection, selecting group: ProcessGroup.ID? = nil) {
         guard section != self.section else { return }
         let wasListing = self.section.listsPrograms
+        if group != nil {
+            query = ""
+            pendingGroupQuery = nil
+            searchItem?.searchField.stringValue = ""
+            showsPrograms = true
+        }
         self.section = section
         sections.selectedSegment = section.rawValue
         monitor.section = section
@@ -373,6 +379,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let metric = section.metric { self.metric = metric }
         selectedGroupID = group
         rebuildGroups()
+        if let group, group == selectedGroupID {
+            sidebar.revealSelectedGroup()
+            if let members = visibleGroups.first(where: { $0.id == group })?.processes,
+               members.count == 1, let process = members.first,
+               detail.processPanel.revealProcess(process.id) { return }
+        }
         if !wasListing, !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
     }
 

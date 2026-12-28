@@ -47,8 +47,9 @@ final class OverviewViewController: NSViewController {
             container.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18), container.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18),
         ])
         for card in cards {
-            card.onClick = { [weak self] in self?.onOpen?(card.section, nil) }
-            card.onProgram = { [weak self] in self?.onOpen?(card.section, $0) }
+            let section = card.section
+            card.onClick = { [weak self] in self?.onOpen?(section, nil) }
+            card.onProgram = { [weak self] in self?.onOpen?(section, $0) }
         }
         view = backdrop
     }
@@ -109,8 +110,12 @@ private final class OverviewCard: HoverButton {
     override var isFlipped: Bool { true }
     /// Only the programs are buttons of their own.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let view = super.hitTest(point) else { return nil }
-        return rows.first { view.isDescendant(of: $0) } ?? self
+        // HoverButton deliberately turns hits on any subview into a hit
+        // on itself. Route rows by their frames before falling back to it.
+        guard super.hitTest(point) != nil else { return nil }
+        let local = convert(point, from: superview)
+        if let row = rows.first(where: { !$0.isHidden && $0.frame.contains(local) }) { return row }
+        return self
     }
     override func accessibilityChildren() -> [Any]? { rows.filter { !$0.isHidden } }
 

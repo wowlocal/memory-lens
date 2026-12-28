@@ -385,10 +385,17 @@ private final class SidebarMeters: NSView {
         let text = item.value as NSString
         text.draw(at: .zero, withAttributes: Self.large)
         let x = ceil(text.size(withAttributes: Self.large).width) + 10
-        let note = (focus == .disk ? item.brief : item.note) as NSString
-        let end = max(x, bounds.width - ceil(note.size(withAttributes: Self.detail).width))
-        (item.amount as NSString).draw(in: NSRect(x: x, y: 6, width: max(0, end - x - 6), height: 15),
-                                      withAttributes: Self.detail)
+        var amount = item.amount as NSString
+        var note = (focus == .disk ? item.brief : item.note) as NSString
+        var end = max(x, bounds.width - ceil(note.size(withAttributes: Self.detail).width))
+        if focus == .disk, amount.size(withAttributes: Self.detail).width > end - x - 7 {
+            amount = item.amount.replacingOccurrences(of: " из ", with: "/") as NSString
+            if amount.size(withAttributes: Self.detail).width > end - x - 7 {
+                note = String(item.brief.drop(while: { $0 != " " }).dropFirst()) as NSString
+                end = max(x, bounds.width - ceil(note.size(withAttributes: Self.detail).width))
+            }
+        }
+        amount.draw(in: NSRect(x: x, y: 6, width: max(0, end - x - 6), height: 15), withAttributes: Self.detail)
         note.draw(in: NSRect(x: end, y: 6, width: max(0, bounds.width - end), height: 15), withAttributes: Self.detail)
         if focus == .disk || item.fraction == nil || (focus.sidebarChart != nil && histogram?.isHidden != false) {
             drawMeter(focus.rawValue, in: NSRect(x: 0, y: 31, width: bounds.width, height: 10))
