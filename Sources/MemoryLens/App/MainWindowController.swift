@@ -43,7 +43,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let sidebarItem: NSSplitViewItem
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private var section = MachineSection.overview
-    private let pressureView = PressureView()
+    private let statusView = MachineStatusView()
     private var searchItem: NSSearchToolbarItem?
 
     private var metric: Metric = .physical
@@ -94,6 +94,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.maximumThickness = 420
         sidebarItem.canCollapse = true
         sidebarItem.canCollapseFromWindowResize = false
+        sidebarItem.allowsFullHeightLayout = false
+        sidebarItem.collapseBehavior = .useConstraints
         sidebarItem.preferredThicknessFraction = 0.25
         sidebarItem.isCollapsed = !showsComputers
         content.view = NSView()
@@ -119,6 +121,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
         let toolbar = NSToolbar(identifier: "MemoryLensToolbar")
         toolbar.delegate = self
+        toolbar.centeredItemIdentifiers = [.sections]
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
@@ -150,6 +153,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             if section == .overview { overview.updateReadings() }
             if section == .disk { disks.updateCapacity(monitor.sample) }
+            if section == .overview || section == .disk { updateStatus() }
         }
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
@@ -224,7 +228,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             disks.updateCapacity(monitor.sample)
         }
         refreshHistoryIfDue()
-        pressureView.update(monitor.system?.pressure)
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        if let machine, !machine.hasLiveReading {
+            return statusView.update(.unavailable(machine.stateText, machine.problem))
+        }
+        if section == .agents, let problem = monitor.workProblem {
+            return statusView.update(.unavailable("Нет данных агентов", problem))
+        }
+        statusView.update(.reading(section, sample: monitor.sample, memory: monitor.system, terms: monitor.terms,
+                                   work: section == .agents ? monitor.work : nil))
     }
 
     private func rebuildGroups() {
@@ -276,7 +291,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if appliedTerms != monitor.terms {
             appliedTerms = monitor.terms
             detail.setTerms(monitor.terms)
-            pressureView.terms = monitor.terms
         }
         if let machine {
             if window?.title != machine.name { window?.title = machine.name }
@@ -334,10 +348,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func presentPage(_ next: NSViewController) {
         guard currentPage !== next else { return }
         currentPage?.view.isHidden = true
-        if next.parent == nil {
-            content.addChild(next)
-            content.view.pinned(next.view)
-        }
+        // Off-screen controls must not contribute their fitting widths or
+        // lay out entire tables when the split view changes size.
+        currentPage?.view.removeFromSuperview()
+        if next.parent == nil { content.addChild(next) }
+        content.view.pinned(next.view)
         next.view.isHidden = false
         currentPage = next
     }
@@ -345,6 +360,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// `group` is the program to begin with.
     func show(_ section: MachineSection, selecting group: ProcessGroup.ID? = nil) {
         guard section != self.section else { return }
+        let previous = self.section
         let wasListing = self.section.listsPrograms
         if group != nil {
             query = ""
@@ -366,6 +382,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         updateSidebar()
         searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
+        updateStatus()
+        if isPresented, window?.isVisible == true, let backdrop = currentPage?.view as? AmbientBackgroundView {
+            backdrop.enter(fromTrailing: section.rawValue > previous.rawValue)
+        }
         if section == .overview {
             overview.updateReadings()
             return showPrograms()
@@ -404,8 +424,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let expanded = section == .overview ? showsComputers : section.listsPrograms && showsPrograms
         if sidebarItem.isCollapsed == expanded { sidebarItem.isCollapsed = !expanded }
         adjustingSidebar = false
-        for item in window?.toolbar?.items ?? [] where item.itemIdentifier == .toggleSidebar || item.itemIdentifier == .sidebarTrackingSeparator {
-            if item.isHidden == hasSidebar { item.isHidden = !hasSidebar }
+        for item in window?.toolbar?.items ?? [] where item.itemIdentifier == .toggleSidebar {
+            item.autovalidates = false
+            item.isEnabled = hasSidebar
         }
         updateComputerList()
     }
@@ -453,6 +474,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func showWork() {
         guard section == .agents else { return }
+        updateStatus()
         agents.update(monitor.work, snapshot: snapshot, memory: monitor.system?.physical)
         updateSubtitle()
     }
@@ -684,7 +706,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, .sections, .flexibleSpace, .pressure, .refresh, .search]
+        // The toolbar belongs to the window. Tracking the split divider
+        // here moved the control under the pointer when the sidebar closed.
+        [.toggleSidebar, .flexibleSpace, .sections, .flexibleSpace, .pressure, .refresh, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -696,8 +720,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch identifier {
         case .pressure:
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.view = pressureView
-            item.label = "Нагрузка на память"
+            item.view = statusView
+            item.label = "Состояние"
             item.visibilityPriority = .high
             return item
         case .sections:

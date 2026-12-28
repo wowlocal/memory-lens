@@ -56,9 +56,10 @@ final class MachineCellView: NSTableCellView {
             icon.image = Icons.symbol(machine.symbol, size: 22)
         }
         name.show(machine.name)
-        dot.contentTintColor = machine.isOnline ? Palette.pressure(machine.memory?.pressure) : .tertiaryLabelColor
-        state.show(machine.stateText + (isHome ? " · дом" : ""))
-        let tip = machine.problem ?? machine.info.map { "\($0.systemVersion) · \($0.processor)" }
+        let status = machine.status(for: focus)
+        dot.contentTintColor = Palette.pressure(status.level)
+        state.show(status.title + (isHome ? " · дом" : ""))
+        let tip = machine.problem ?? machine.info.map { "\($0.systemVersion) · \($0.processor)\n\(status.help)" }
         if toolTip != tip { toolTip = tip }
 
         resources.isHidden = machine.sample == nil || machine.state == .offline(.localNetworkDenied)

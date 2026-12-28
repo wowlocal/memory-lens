@@ -1,4 +1,5 @@
 import AppKit
+import LensWire
 import MemoryLensCore
 import MemoryLensFleet
 
@@ -182,6 +183,14 @@ final class RAMCardView: NSView {
         title.setAccessibilityRole(.staticText)
         summary.alignment = .right
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // A single unbreakable caption used to expand a 980 pt window
+        // when the process sidebar and the swap card appeared together.
+        note.usesSingleLineMode = false
+        note.cell?.wraps = true
+        note.lineBreakMode = .byWordWrapping
+        note.maximumNumberOfLines = 2
+        note.preferredMaxLayoutWidth = 280
+        note.setContentCompressionResistancePriority(.init(40), for: .horizontal)
         let header = NSStackView(views: [title, NSView(), summary])
         header.alignment = .firstBaseline
 
@@ -205,7 +214,7 @@ final class RAMCardView: NSView {
         stack.alignment = .leading
         stack.spacing = 12
         stack.setCustomSpacing(16, after: bar)
-        for view in [header, bar] {
+        for view in [header, bar, note] {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
@@ -423,12 +432,85 @@ final class SwapCardView: NSView {
     }
 }
 
-// MARK: - Pressure
+// MARK: - Machine status
 
-/// Toolbar status: a coloured dot and the current memory pressure.
-final class PressureView: NSView {
-    var terms = MemoryTerms.mac
-    private var displayed: (pressure: Pressure?, terms: MemoryTerms)?
+/// A reading already present in the current subscription. The overview
+/// names the limiting resource, rather than averaging unrelated percentages.
+struct MachineStatus: Equatable {
+    let level: Pressure?
+    let title: String
+    let help: String
+
+    static func unavailable(_ title: String, _ detail: String? = nil) -> Self {
+        Self(level: nil, title: title, help: detail ?? title)
+    }
+
+    @MainActor static func reading(_ section: MachineSection, sample: SystemSample?, memory: SystemMemory?,
+                                   terms: MemoryTerms, work: WorkReport? = nil) -> Self {
+        func agents() -> Self {
+            guard let work else { return .unavailable("Ждём отчёт агентов") }
+            let active = work.sessions.count { $0.state == .running }
+            let waiting = work.claims.count { $0.state == .waiting }
+            let running = Format.plural(active, "агент", "агента", "агентов")
+            let limited = work.isLimited ? " Видны только доступные сеансы." : ""
+            if waiting > 0 {
+                return Self(level: .elevated, title: "В очереди \(waiting)",
+                            help: "Активных сеансов — \(active). Заявок на занятые ресурсы в очереди — \(waiting)." + limited)
+            }
+            return Self(level: active == 0 ? nil : .normal, title: active == 0 ? "Нет активных агентов" : running,
+                        help: "Активных сеансов — \(active). Очереди за ресурсами нет." + limited)
+        }
+        guard let sample else { return .unavailable("Ждём замер") }
+
+        func ram() -> Self {
+            guard let pressure = memory?.pressure else { return .unavailable("Память без оценки") }
+            let detail = terms.isLinux ? "Оценка по доступной памяти и времени ожидания задач за 10 секунд."
+                                       : "Оценка нагрузки на оперативную память от macOS."
+            return Self(level: pressure, title: pressure.status, help: detail)
+        }
+        func load(_ name: String, _ value: Double?) -> Self {
+            guard let value else { return .unavailable("Нет данных \(name)") }
+            let level: Pressure = value >= 0.95 ? .critical : value >= 0.80 ? .elevated : .normal
+            let state = level == .critical ? "на пределе" : level == .elevated ? "загружен" : "в норме"
+            return Self(level: level, title: "\(name) \(state)",
+                        help: section == .overview ? "" : "Загрузка \(name) за последний интервал — \(ResourceReading.percent(value)). Высокая от 80%, предельная от 95%.")
+        }
+        func disk() -> Self {
+            guard let volume = sample.rootVolume else { return .unavailable("Нет данных диска") }
+            let remaining = Double(volume.available) / Double(volume.total)
+            let level: Pressure = remaining <= 0.03 ? .critical : remaining <= 0.10 ? .elevated : .normal
+            let title = level == .critical ? "Диск почти полон" : level == .elevated ? "Мало места на диске" : "Места хватает"
+            return Self(level: level, title: title,
+                        help: section == .overview ? "" : volume.primaryUsage + ". Пороги остатка на системном диске — 10% и 3%.")
+        }
+        switch section {
+        case .memory: return ram()
+        case .cpu: return load("CPU", sample.cpuUse)
+        case .gpu: return sample.gpus.isEmpty ? .unavailable("GPU не найден") : load("GPU", sample.gpuUse)
+        case .disk: return disk()
+        case .agents: return agents()
+        case .overview:
+            var readings = [ram(), disk(), load("CPU", sample.cpuUse)]
+            if !sample.gpus.isEmpty { readings.append(load("GPU", sample.gpuUse)) }
+            let help = readings.map(\.title).joined(separator: " · ")
+            if let issue = readings.first(where: { $0.level == .critical }) ?? readings.first(where: { $0.level == .elevated }) {
+                return Self(level: issue.level, title: issue.title, help: help)
+            }
+            if readings.contains(where: { $0.level == nil }) { return .unavailable("Неполные данные", help) }
+            return Self(level: .normal, title: "Всё в норме", help: help)
+        }
+    }
+}
+
+extension RemoteMachine {
+    @MainActor func status(for focus: OverviewFocus) -> MachineStatus {
+        guard hasLiveReading else { return .unavailable(stateText, problem) }
+        return MachineStatus.reading(focus.section ?? .overview, sample: sample, memory: memory, terms: terms)
+    }
+}
+
+final class MachineStatusView: NSView {
+    private var displayed: MachineStatus?
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 8))
     private let label = NSTextField.label("Нет данных", size: 12, weight: .medium)
 
@@ -438,24 +520,25 @@ final class PressureView: NSView {
         stack.spacing = 6
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 12)
         pinned(stack)
-        update(nil)
+        label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        widthAnchor.constraint(equalToConstant: 170).isActive = true
+        update(.unavailable("Ждём замер"))
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel("Нагрузка на память")
+        setAccessibilityLabel("Состояние")
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(_ pressure: Pressure?) {
-        if let displayed, displayed.pressure == pressure, displayed.terms == terms { return }
-        displayed = (pressure, terms)
-        dot.contentTintColor = Palette.pressure(pressure)
-        let title = pressure?.title ?? "Нет данных"
-        label.stringValue = pressure?.status ?? "Память без оценки"
-        toolTip = terms.isLinux
-            ? "Нагрузка на память по времени ожидания программ и объёму доступной памяти. CPU, GPU и диски показаны отдельно."
-            : "Нагрузка на память по оценке macOS. CPU, GPU и диски показаны отдельно."
-        setAccessibilityValue(title)
+    func update(_ status: MachineStatus) {
+        guard displayed != status else { return }
+        if displayed?.level != status.level || displayed == nil { dot.contentTintColor = Palette.pressure(status.level) }
+        displayed = status
+        label.show(status.title)
+        toolTip = status.help
+        setAccessibilityValue(status.title)
+        setAccessibilityHelp(status.help)
     }
 }

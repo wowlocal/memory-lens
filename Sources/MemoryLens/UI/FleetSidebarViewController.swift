@@ -243,8 +243,9 @@ private final class SidebarMachineCell: NSTableCellView {
             symbol.image = Icons.symbol(currentSymbol, size: 15)
         }
         name.show(machine.name)
-        dot.contentTintColor = machine.isOnline ? Palette.pressure(machine.memory?.pressure) : .tertiaryLabelColor
-        let tip = machine.problem ?? machine.stateText
+        let status = machine.status(for: focus)
+        dot.contentTintColor = Palette.pressure(status.level)
+        let tip = status.help
         if toolTip != tip { toolTip = tip }
         let ready = machine.hasLiveReading
         meters.isHidden = !ready
@@ -258,7 +259,7 @@ private final class SidebarMachineCell: NSTableCellView {
         } else {
             state.show(machine.isOnline ? "Ждём первый замер…" : machine.stateText)
         }
-        setAccessibilityLabel(machine.name + ", " + machine.stateText)
+        setAccessibilityLabel(machine.name + ", " + status.title)
         setAccessibilityValue(ready ? meters.spoken : state.stringValue)
     }
 
