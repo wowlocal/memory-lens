@@ -23,8 +23,13 @@ public struct DiskCache {
     /// The newest scan that covers a path: of the folder itself or of one above it.
     public func load(covering path: String) -> DiskTree? {
         var root = path, best: DiskTree?
+        var newest: UInt64 = 0
         while true {
-            if let tree = read(root), tree.scannedAt > best?.scannedAt ?? 0, tree.index(of: path) != nil { best = tree }
+            if let tree = read(root), let index = tree.index(of: path) {
+                // A partial recount advances only the affected subtree.
+                let time = tree.time(of: index)
+                if best == nil || time > newest { (best, newest) = (tree, time) }
+            }
             guard root != "/", let slash = root.utf8.lastIndex(of: 47) else { return best }
             root = slash == root.startIndex ? "/" : String(root[..<slash])
         }
@@ -86,19 +91,36 @@ public struct DiskCache {
         if close(descriptor) == 0, offset == bytes.count { rename(temporary, file) } else { unlink(temporary) }
     }
 
+    /// The places list needs only the header of a scan of this exact path.
+    /// Avoid decoding the entire tree for every candidate on the start page.
+    func rootSummary(_ root: String) -> (allocated: UInt64, scannedAt: UInt64)? {
+        guard let bytes = readFile(root, limit: root.utf8.count + 128) else { return nil }
+        var reader = WireReader(bytes)
+        guard let version = try? reader.varint(), version == 4 || version == 5,
+              (try? reader.string(limit: 1 << 16)) == root, let time = try? reader.varint(),
+              (try? reader.byte()) != nil, let count = try? reader.varint(), count > 0,
+              (try? reader.varint()) == 0, let allocated = try? reader.varint() else { return nil }
+        return (allocated, time)
+    }
+
     private func read(_ root: String) -> DiskTree? {
+        guard let bytes = readFile(root) else { return nil }
+        return try? Self.decode(bytes, root: root)
+    }
+
+    private func readFile(_ root: String, limit: Int = .max) -> [UInt8]? {
         let descriptor = open(file(root), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_uid == geteuid(), info.st_size > 0, info.st_size < 1 << 30 else { return nil }
-        var bytes = [UInt8](repeating: 0, count: Int(info.st_size)), offset = 0
+        var bytes = [UInt8](repeating: 0, count: min(limit, Int(info.st_size))), offset = 0
         while offset < bytes.count {
             let count = bytes.withUnsafeMutableBytes { LensDisk.readBytes(descriptor, $0.baseAddress! + offset, $0.count - offset) }
             guard count > 0 else { return nil }
             offset += count
         }
-        return try? Self.decode(bytes, root: root)
+        return bytes
     }
 
     private static func decode(_ bytes: [UInt8], root: String) throws -> DiskTree? {

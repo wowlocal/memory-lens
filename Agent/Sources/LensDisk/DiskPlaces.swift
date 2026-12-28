@@ -41,10 +41,16 @@ enum DiskPlaces {
         var scans = [cache?.load(covering: home)].compactMap { $0 }
         if scans.first?.root != "/", let whole = cache?.load(covering: "/") { scans.append(whole) }
         func place(_ kind: Kind, _ path: String) -> DiskReply.Place {
+            var result = DiskReply.Place(kind: kind, path: path, allocated: nil)
             for scan in scans {
-                if let index = scan.index(of: path) { return .init(kind: kind, path: path, allocated: scan.folders[index].allocated, scannedAt: scan.time(of: index)) }
+                if let index = scan.index(of: path), scan.time(of: index) > result.scannedAt {
+                    result = .init(kind: kind, path: path, allocated: scan.folders[index].allocated, scannedAt: scan.time(of: index))
+                }
             }
-            return .init(kind: kind, path: path, allocated: nil)
+            if kind != .home, kind != .wholeDisk, let own = cache?.rootSummary(path), own.scannedAt >= result.scannedAt {
+                return .init(kind: kind, path: path, allocated: own.allocated, scannedAt: own.scannedAt)
+            }
+            return result
         }
         return [all(.rebuildable, home, scans), all(.untracked, home, scans)].compactMap { $0 } + arrange(found.map(place)) + [place(.home, home), place(.wholeDisk, "/")].filter { $0.allocated != nil }
     }

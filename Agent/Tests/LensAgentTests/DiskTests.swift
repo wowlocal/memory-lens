@@ -221,6 +221,35 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     #expect(arranged.map(\.path) == ["/c", "/b", "/a"])
 }
 
+@Test func diskPlacesUseTheMostRecentCountOfTheRequestedDirectory() throws {
+    let home = try makeFolder(), store = try makeFolder()
+    defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }
+    let nested = home.appending(path: ".gradle")
+    try write(2, nested.appending(path: "sample"))
+    let cache = DiskCache(directory: store.path)
+    var child = try #require(DiskScanner(nested.path)?.run())
+    child.scannedAt = 200
+    child.folders[0].allocated = 96 << 20
+    cache.save(child)
+    func place() -> DiskReply.Place? {
+        DiskPlaces.list(home: home.path, cache: cache).first { $0.kind == .gradle }
+    }
+    // A user opened just this directory before ever scanning the home folder.
+    #expect(place()?.allocated == 96 << 20)
+    var parent = try #require(DiskScanner(home.path)?.run())
+    let index = try #require(parent.index(of: nested.path))
+    parent.scannedAt = 100
+    parent.folders[index].allocated = 80 << 20
+    cache.save(parent)
+    #expect(place()?.allocated == 96 << 20)
+    // A partial recount updates the specific folder, not the age of the entire tree.
+    parent.recounted = [.init(folder: Int32(index), scannedAt: 300)]
+    parent.folders[index].allocated = 128 << 20
+    cache.save(parent)
+    #expect(cache.load(covering: nested.path)?.root == home.path)
+    #expect(place()?.allocated == 128 << 20 && place()?.scannedAt == 300)
+}
+
 /// Everything an update must notice, compared with a scan from nothing.
 private func change(_ root: URL) throws {
     let files = FileManager.default
