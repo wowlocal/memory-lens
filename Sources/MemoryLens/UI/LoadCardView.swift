@@ -103,7 +103,7 @@ final class LoadCardView: NSView {
     }
 
     /// One live reading, with the programs of the last process sample.
-    func update(_ sample: SystemSample?, cores: [UInt8], snapshot: ProcessSnapshot?, visible: Bool) {
+    func record(_ sample: SystemSample?, cores: [UInt8], snapshot: ProcessSnapshot?) {
         guard let sample else { return }
         latest = (sample, cores)
         let gpu = sample.gpus.compactMap(\.utilization).max()
@@ -122,9 +122,11 @@ final class LoadCardView: NSView {
         let old = liveTimes.partitioningIndex { $0 >= now - Period.live.length }
         live.removeFirst(old)
         liveTimes.removeFirst(old)
-        // Keep the measurements, but skip chart layout and formatting offscreen.
-        guard visible else { return }
-        display(sample, cores: cores)
+    }
+
+    func displayLatest() {
+        guard let latest else { return }
+        display(latest.sample, cores: latest.cores)
         if period == .live { redraw() }
     }
 

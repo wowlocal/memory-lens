@@ -5,6 +5,33 @@ import Testing
 @testable import MemoryLensFleet
 
 @MainActor @Suite(.serialized) struct SidebarTests {
+    @Test func openingAResourceDirectlyDoesNotConstructTheOverview() throws {
+        _ = NSApplication.shared
+        let suite = "TytoDirectTests." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let controller = MainWindowController(preferences: prefs)
+        let split = try #require(controller.window?.contentViewController as? NSSplitViewController)
+        let content = try #require(split.splitViewItems.last?.viewController)
+        controller.show(.cpu)
+        #expect(content.children.count == 1)
+        #expect(content.children.first is DetailViewController)
+        controller.show(.overview)
+        let page = try #require(content.children.first { $0 is OverviewViewController })
+        #expect(!page.view.isHidden)
+        controller.show(.memory)
+        #expect(page.view.isHidden && content.children.count == 2)
+    }
+
+    @Test func missingRemoteApplicationsShareOneIcon() {
+        _ = NSApplication.shared
+        func icon(_ name: String) -> NSImage {
+            let path = "/nonexistent/\(name).app"
+            return Icons.icon(for: ProcessGroup(id: path, name: name, kind: .app(bundlePath: path), processes: []))
+        }
+        #expect(icon("One") === icon("Two"))
+    }
+
     @Test func aNewGroupStartsBelowColumnHeadersButLiveReadingsKeepTheScrollPosition() throws {
         _ = NSApplication.shared
         let panel = ProcessPanelView(frame: NSRect(x: 0, y: 0, width: 900, height: 450))
@@ -39,6 +66,18 @@ import Testing
         show(batch)
         #expect(scroll.contentView.bounds.origin.y == offset)
         show(single)
+        #expect(firstRowIsVisible())
+        // 640 pt detail pane, minus the card's outer and inner margins.
+        window.setContentSize(NSSize(width: 576, height: 450))
+        window.contentView?.layoutSubtreeIfNeeded()
+        show(batch)
+        let last = table.rect(ofColumn: table.numberOfColumns - 1)
+        #expect(last.maxX <= table.visibleRect.maxX)
+        panel.setMetric(.physical)
+        show(single)
+        #expect(firstRowIsVisible())
+        panel.setMetric(.gpu)
+        show(batch)
         #expect(firstRowIsVisible())
     }
 

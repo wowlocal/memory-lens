@@ -150,14 +150,13 @@ private final class OverviewCard: HoverButton {
 
 private final class ProgramRow: HoverButton {
     private(set) var group: ProcessGroup?
-    private let icon = NSImageView()
+    private let icon = ProgramIconView()
     private let name = NSTextField.label(size: 13)
     private let value = NSTextField.label(size: 13, weight: .medium, monospacedDigits: true)
     private let bar = ShareBarView()
 
     init() {
         super.init(radius: 8)
-        icon.imageScaling = .scaleProportionallyUpOrDown
         value.alignment = .right
         [icon, name, value, bar].forEach(addSubview)
     }

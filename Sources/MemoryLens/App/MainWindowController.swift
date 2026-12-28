@@ -22,7 +22,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let splitController = NSSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
-    private let overview: OverviewViewController
+    private lazy var overview: OverviewViewController = {
+        let page = OverviewViewController(monitor: monitor)
+        page.onOpen = { [weak self] in self?.show($0, selecting: $1) }
+        return page
+    }()
     private lazy var disks = DiskViewController(monitor: monitor)
     private lazy var agents = AgentsViewController(monitor: monitor)
     private let content = NSViewController()
@@ -37,6 +41,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var historyLoadedAt = Date.distantPast
     private var appliedTerms: MemoryTerms?
     private var readings: (system: SystemMemory?, history: [SwapPoint])?
+    private var readingDisplayPending = false
     private let overviewSidebarKey: String
     private let preferences: UserDefaults
     private var showsComputers: Bool
@@ -63,7 +68,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } else {
             monitor = MemoryMonitor()
         }
-        overview = OverviewViewController(monitor: monitor)
         let lists = NSViewController()
         lists.view = NSView()
         sidebarItem = NSSplitViewItem(sidebarWithViewController: lists)
@@ -109,7 +113,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
-        presentPage(overview)
         sidebarObservation = sidebarItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.sidebarChanged() }
         }
@@ -119,7 +122,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sections.action = #selector(chooseSection(_:))
         sections.setAccessibilityLabel("Раздел")
         for section in MachineSection.allCases { sections.setToolTip("\(section.title) (⌘\(section.rawValue + 1))", forSegment: section.rawValue) }
-        overview.onOpen = { [weak self] in self?.show($0, selecting: $1) }
         detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
         sidebar.isLocal = monitor.isLocal
         detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
@@ -137,18 +139,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
-            applyTerms()
+            let first = readings == nil
             readings = (sample, history)
-            if section.listsPrograms { detail.update(system: sample, latest: monitor.system, history: history) }
-            // Here processes always follow a moment later. An agent sends them only when they changed,
-            // and then in the same packet.
-            if !monitor.isLocal, section == .memory { DispatchQueue.main.async { self.reconcileRAM() } }
             if sample != nil {
-                detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot, visible: section == .cpu || section == .gpu)
+                detail.loadCard.record(monitor.sample, cores: monitor.cores, snapshot: snapshot)
             }
-            if section == .overview { overview.updateReadings() }
-            refreshHistoryIfDue()
-            pressureView.update(monitor.system?.pressure)
+            if first {
+                displayReading()
+            } else if !readingDisplayPending {
+                // A drag can release several samples at once. Keep every chart
+                // point and only lay out the last set of labels and bars.
+                readingDisplayPending = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    readingDisplayPending = false
+                    if monitor.isActive { displayReading() }
+                }
+            }
         }
         monitor.onWork = { [weak self] in self?.showWork() }
         monitor.onProcesses = { [weak self] result, privilegedError in
@@ -176,6 +183,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     required init?(coder: NSCoder) { fatalError() }
 
     override func showWindow(_ sender: Any?) {
+        // Opening a specific resource from Computers can skip the overview.
+        if currentPage == nil { presentPage(overview) }
         isPresented = true
         super.showWindow(sender)
         updateActivity()
@@ -183,6 +192,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     // MARK: State
+
+    private func displayReading() {
+        guard let readings else { return }
+        applyTerms()
+        if section.listsPrograms {
+            detail.update(system: readings.system, latest: monitor.system, history: readings.history)
+            if section == .memory {
+                // An agent sends processes only when they changed, in the same packet.
+                if !monitor.isLocal { reconcileRAM() }
+            } else if readings.system != nil {
+                detail.loadCard.displayLatest()
+            }
+        } else if section == .overview {
+            overview.updateReadings()
+        }
+        refreshHistoryIfDue()
+        pressureView.update(monitor.system?.pressure)
+    }
 
     private func rebuildGroups() {
         guard let snapshot else {

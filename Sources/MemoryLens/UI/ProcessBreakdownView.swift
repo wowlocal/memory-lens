@@ -23,11 +23,11 @@ private extension ProcessBreakdown.Band {
 
 @MainActor
 final class ProcessBreakdownView: NSView {
-    private let groupScope = NSButton(title: "Группа", target: nil, action: nil)
-    private let allProcessesScope = NSButton(title: "Все процессы", target: nil, action: nil)
-    private let summary = NSTextField.label(size: 11, color: .secondaryLabelColor, monospacedDigits: true)
-    private let bar = ProcessShareBar()
-    private let values = ProcessBreakdown.Band.allCases.map { _ in
+    private lazy var groupScope = NSButton(title: "Группа", target: nil, action: nil)
+    private lazy var allProcessesScope = NSButton(title: "Все процессы", target: nil, action: nil)
+    private lazy var summary = NSTextField.label(size: 11, color: .secondaryLabelColor, monospacedDigits: true)
+    private lazy var bar = ProcessShareBar()
+    private lazy var values = ProcessBreakdown.Band.allCases.map { _ in
         NSTextField.label(size: 11, weight: .medium, monospacedDigits: true)
     }
     private var group: ProcessGroup?
@@ -35,8 +35,8 @@ final class ProcessBreakdownView: NSView {
     private var metric: Metric = .physical
     var terms = MemoryTerms.mac { didSet { if terms != oldValue { update() } } }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    /// Only the RAM section needs this legend and its scope buttons.
+    private func installContents() {
         for button in [groupScope, allProcessesScope] {
             button.setButtonType(.pushOnPushOff)
             button.bezelStyle = .glass
@@ -85,10 +85,13 @@ final class ProcessBreakdownView: NSView {
         bar.toolTip = "Длина сегмента показывает его долю в выбранном итоге."
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
+    func clear() {
+        group = nil
+        snapshot = nil
+    }
 
     func show(group: ProcessGroup, snapshot: ProcessSnapshot, metric: Metric) {
+        if subviews.isEmpty { installContents() }
         self.group = group
         self.snapshot = snapshot
         self.metric = metric
@@ -117,12 +120,12 @@ final class ProcessBreakdownView: NSView {
             ? Format.processes(breakdown.processCount)
             : "Данные по \(Format.count(breakdown.measuredCount)) из \(Format.count(breakdown.processCount))"
         let label = terms.title(metric)
-        summary.stringValue = "\(label) · \(total) · \(count)"
+        summary.show("\(label) · \(total) · \(count)")
         summary.toolTip = terms.help(metric)
         for (band, value) in zip(ProcessBreakdown.Band.allCases, values) {
             let bucket = breakdown[band]
             let size = Format.bytes(bucket.bytes)
-            value.stringValue = "\(size) · \(Format.count(bucket.count)) проц."
+            value.show("\(size) · \(Format.count(bucket.count)) проц.")
             value.toolTip = "\(band.title) на процесс · \(Format.processes(bucket.count)) · \(size) в сумме"
             value.setAccessibilityLabel(band.title)
             value.setAccessibilityValue("\(size) · \(Format.processes(bucket.count))")

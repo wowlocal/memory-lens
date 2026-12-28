@@ -62,7 +62,7 @@ final class ShareBarView: NSView {
 final class GroupCellView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("group")
 
-    private let icon = NSImageView()
+    private let icon = ProgramIconView()
     private let name = NSTextField.label(size: 13, weight: .medium)
     private let value = NSTextField.label(size: 12, weight: .medium, monospacedDigits: true)
     private let detail = NSTextField.label(size: 10, color: .secondaryLabelColor, monospacedDigits: true)
@@ -71,12 +71,10 @@ final class GroupCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         identifier = Self.identifier
-        icon.imageScaling = .scaleProportionallyUpOrDown
         name.lineBreakMode = .byTruncatingMiddle
         value.alignment = .right
         detail.alignment = .right
         [icon, name, value, detail, bar].forEach(addSubview)
-        imageView = icon
         textField = name
     }
 
@@ -91,8 +89,7 @@ final class GroupCellView: NSTableCellView {
         let amount = metric.value(group)
         let fraction = scale > 0 ? Double(amount ?? 0) / Double(scale) : 0
         name.show(group.name)
-        let image = Icons.icon(for: group)
-        if icon.image !== image { icon.image = image }
+        icon.image = Icons.icon(for: group)
         value.show(metric.format(amount))
         if metric == .cpu, group.processes.isEmpty {
             detail.show(group.id == "cpu.kernel" ? "оценка" : group.id == "cpu.rest" ? "разница" : "завершены")
@@ -333,7 +330,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         } else {
             tableView.deselectAll(nil)
         }
-        if !revealSelection, let origin { scrollView?.restoreScrollOrigin(origin) }
+        // An in-place refresh with the same rows leaves the clip untouched.
+        // Avoid forcing an extra layout in the middle of the update.
+        if !revealSelection, let origin,
+           !canRefresh || old.count != rows.count || origin != scrollView?.contentView.bounds.origin {
+            scrollView?.restoreScrollOrigin(origin)
+        }
     }
 
     @objc private func toggleSection(_ sender: NSButton) {

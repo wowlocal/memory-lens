@@ -1,5 +1,6 @@
 import AppKit
 import MemoryLensCore
+import MemoryLensFleet
 
 // MARK: - Physical RAM
 
@@ -117,34 +118,49 @@ final class LegendItemView: NSView {
     private let caption: NSTextField
     private let category: RAMCategory
     private let value = NSTextField.label(size: 15, weight: .semibold, monospacedDigits: true)
+    private var title = "", compactTitle = ""
+    private var titleWidth: CGFloat = 0
 
     init(segment: RAMSegment) {
         category = segment.category
         caption = NSTextField.label(size: 11, color: .secondaryLabelColor)
         super.init(frame: .zero)
         let swatch = SwatchView(color: segment.color)
-        let column = NSStackView(views: [caption, value])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 1
-        let row = NSStackView(views: [swatch, column])
-        row.alignment = .top
-        row.spacing = 7
-        swatch.topAnchor.constraint(equalTo: caption.topAnchor, constant: 3).isActive = true
-        pinned(row)
+        [swatch, caption, value].forEach(addSubview)
+        NSLayoutConstraint.activate([
+            swatch.leadingAnchor.constraint(equalTo: leadingAnchor),
+            swatch.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+        ])
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setTerms(.mac)
     }
 
     func setTerms(_ terms: MemoryTerms) {
-        caption.stringValue = terms.title(category)
+        title = terms.title(category)
+        compactTitle = terms.isLinux && category.id == "compressed" ? "Сжатый swap" : category.shortTitle
+        caption.show(title)
+        titleWidth = caption.intrinsicContentSize.width
         toolTip = terms.explanation(category)
-        setAccessibilityLabel(caption.stringValue)
+        setAccessibilityLabel(title)
+        needsLayout = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    // The grid determines the column width. A change of numbers should not
+    // force AppKit to recalculate the sizes of all six legend entries.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 34) }
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let width = max(0, bounds.width - 16)
+        caption.show(width < titleWidth ? compactTitle : title)
+        caption.frame = NSRect(x: 16, y: 0, width: width, height: 14)
+        value.frame = NSRect(x: 16, y: 15, width: width, height: 19)
+    }
 
     func update(_ bytes: UInt64) {
         let text = Format.bytes(bytes)
@@ -217,7 +233,7 @@ final class RAMCardView: NSView {
     }
 
     func update(_ memory: PhysicalMemory) {
-        summary.stringValue = "\(Format.bytes(memory.total - memory.free)) занято из \(Format.bytes(memory.total))"
+        summary.show("\(Format.bytes(memory.total - memory.free)) занято из \(Format.bytes(memory.total))")
         bar.update(memory)
         for (segment, item) in zip(RAMSegment.all, legend) { item.update(segment.bytes(memory)) }
     }
@@ -401,8 +417,8 @@ final class SwapCardView: NSView {
         sparkline.update(history, uptime: uptime)
         placeholder.isHidden = !history.isEmpty
         let latest = history.last.flatMap { uptime - $0.time < MemoryMonitor.interval ? $0.rates : nil }
-        readRate.stringValue = latest.map { Format.rate($0.read) } ?? "—"
-        writeRate.stringValue = latest.map { Format.rate($0.written) } ?? "—"
+        readRate.show(latest.map { Format.rate($0.read) } ?? "—")
+        writeRate.show(latest.map { Format.rate($0.written) } ?? "—")
         setAccessibilityValue("\(text), чтение \(readRate.stringValue), запись \(writeRate.stringValue) страниц в секунду")
     }
 }
@@ -412,6 +428,7 @@ final class SwapCardView: NSView {
 /// Toolbar status: a coloured dot and the current memory pressure.
 final class PressureView: NSView {
     var terms = MemoryTerms.mac
+    private var displayed: (pressure: Pressure?, terms: MemoryTerms)?
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 8))
     private let label = NSTextField.label("Нет данных", size: 12, weight: .medium)
 
@@ -431,6 +448,8 @@ final class PressureView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(_ pressure: Pressure?) {
+        if let displayed, displayed.pressure == pressure, displayed.terms == terms { return }
+        displayed = (pressure, terms)
         dot.contentTintColor = Palette.pressure(pressure)
         let title = pressure?.title ?? "Нет данных"
         label.stringValue = "Нагрузка: \(title.lowercased())"

@@ -51,7 +51,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         var identifier: NSUserInterfaceItemIdentifier { NSUserInterfaceItemIdentifier(rawValue) }
     }
 
-    private let icon = NSImageView()
+    private let icon = ProgramIconView()
     private let name = NSTextField.label(size: 18, weight: .semibold)
     private let subtitle = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let footprintStat = NSTextField.label(size: 16, weight: .semibold, monospacedDigits: true)
@@ -98,7 +98,6 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         statusStack.orientation = .vertical
         statusStack.spacing = 10
 
-        icon.imageScaling = .scaleProportionallyUpOrDown
         name.lineBreakMode = .byTruncatingMiddle
         subtitle.lineBreakMode = .byTruncatingMiddle
         let titles = NSStackView(views: [name, subtitle])
@@ -213,9 +212,13 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             let key = sortKey(of: column)
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key.defaultAscending)
             switch column {
-            case .name: tableColumn.minWidth = 140; tableColumn.width = 230; tableColumn.resizingMask = .autoresizingMask
+            case .name: tableColumn.minWidth = 108; tableColumn.width = 230; tableColumn.resizingMask = .autoresizingMask
             case .pid: tableColumn.width = 70; tableColumn.minWidth = 60; tableColumn.maxWidth = 90
-            case .parent: tableColumn.width = 160; tableColumn.minWidth = 100; tableColumn.maxWidth = 260
+            case .parent:
+                tableColumn.width = 160
+                tableColumn.minWidth = 80
+                tableColumn.maxWidth = 220
+                tableColumn.resizingMask = [.autoresizingMask, .userResizingMask]
             case .cpu: tableColumn.width = 66; tableColumn.minWidth = 56; tableColumn.maxWidth = 90
             case .physical: tableColumn.width = 100; tableColumn.minWidth = 84; tableColumn.maxWidth = 150
             case .compressed: tableColumn.width = 118; tableColumn.minWidth = 100; tableColumn.maxWidth = 160
@@ -228,7 +231,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.intercellSpacing = NSSize(width: 10, height: 0)
         tableView.backgroundColor = .clear
         tableView.usesAlternatingRowBackgroundColors = false
-        tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        // Share the remaining width between both names. At the smallest
+        // window size the last numeric column must still fit next to them.
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         tableView.allowsMultipleSelection = true
         tableView.dataSource = self
         tableView.delegate = self
@@ -257,7 +262,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             column.title = load == .gpu ? "GPU" : "CPU"
             column.sortDescriptorPrototype = NSSortDescriptor(key: load.sortKey.rawValue, ascending: false)
         }
-        breakdownHeight.isActive = !metric.isMemory
+        if !metric.isMemory { breakdown.clear() }
+        breakdownHeight.isActive = !metric.isMemory || group == nil
         breakdown.isHidden = !metric.isMemory || group == nil
         tableView.sortDescriptors = [NSSortDescriptor(key: metric.sortKey.rawValue, ascending: false)]
     }
@@ -300,21 +306,22 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .system, .files: break
         case .executable(nil): break
         }
-        subtitle.stringValue = details.joined(separator: " · ")
+        subtitle.show(details.joined(separator: " · "))
         let current = Format.bytes(group.physical ?? group.footprint)
         let peakText = Format.bytes(peak)
         if metric.isMemory {
-            footprintStat.stringValue = "В RAM \(current)"
+            footprintStat.show("В RAM \(current)")
             footprintStat.toolTip = Metric.physical.help
+            compressedStat.show("·  \(terms.compressedColumn.lowercased()) \(Format.bytes(terms.secondary.value(group)))")
+            peakStat.show("·  Пик \(peakText)")
+            breakdownHeight.isActive = false
+            breakdown.show(group: group, snapshot: snapshot, metric: metric)
         } else {
-            footprintStat.stringValue = "\(metric == .gpu ? "GPU" : "CPU") \(metric.format(metric.value(group)))  ·  память \(current)"
+            footprintStat.show("\(metric == .gpu ? "GPU" : "CPU") \(metric.format(metric.value(group)))  ·  память \(current)")
             footprintStat.toolTip = metric.help
         }
         compressedStat.isHidden = !metric.isMemory
-        compressedStat.stringValue = "·  \(terms.compressedColumn.lowercased()) \(Format.bytes(terms.secondary.value(group)))"
-        peakStat.stringValue = "·  Пик \(peakText)"
         peakStat.isHidden = !metric.isMemory || peak == nil || peakText == current
-        breakdown.show(group: group, snapshot: snapshot, metric: metric)
 
         let (key, ascending) = sortKey
         let filtered = MemoryQuery.processes(in: group, search: query, sort: key, ascending: ascending)
@@ -344,6 +351,8 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         tableView.reloadData()
         header.isHidden = true
         breakdown.isHidden = true
+        breakdown.clear()
+        breakdownHeight.isActive = true
         chain.isHidden = true
         scrollView.isHidden = true
         statusStack.isHidden = false
@@ -367,6 +376,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             updateChain()
         }
         let origin = preservePosition && !rows.isEmpty ? scrollView.contentView.bounds.origin : nil
+        let countChanged = rows.count != updated.count
         let selectedPIDs = preservePosition ? Set(selectedProcesses.map(\.id)) : []
         rows = updated
         tableView.refreshRows { [self] row in
@@ -380,7 +390,9 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         if tableView.selectedRowIndexes != selection {
             tableView.selectRowIndexes(selection, byExtendingSelection: false)
         }
-        scrollView.restoreScrollOrigin(origin)
+        if countChanged || origin != scrollView.contentView.bounds.origin {
+            scrollView.restoreScrollOrigin(origin)
+        }
     }
 
     @discardableResult

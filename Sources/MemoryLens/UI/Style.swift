@@ -108,7 +108,7 @@ enum Icons {
         case let .app(bundlePath):
             // An app of another machine may not be installed here.
             image = FileManager.default.fileExists(atPath: bundlePath)
-                ? NSWorkspace.shared.icon(forFile: bundlePath) : NSWorkspace.shared.icon(for: .applicationBundle)
+                ? NSWorkspace.shared.icon(forFile: bundlePath) : applicationIcon
         case .simulator:
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iphonesimulator") {
                 image = NSWorkspace.shared.icon(forFile: url.path)
@@ -128,12 +128,48 @@ enum Icons {
         return image
     }
 
+    // Keep a single image per generic icon. Reordering unknown remote apps then
+    // leaves the image view alone, even though its process group changed.
+    private static let applicationIcon = NSWorkspace.shared.icon(for: .applicationBundle)
     private static let executableIcon = NSWorkspace.shared.icon(for: .unixExecutable)
 
     static func symbol(_ name: String, size: CGFloat = 15, weight: NSFont.Weight = .regular) -> NSImage {
         let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(configuration) ?? NSImage()
+    }
+}
+
+/// A fixed-size icon for live rankings. Changing the image never changes the
+/// layout of the row. AppKit still manages the tint of template symbols.
+final class ProgramIconView: NSView {
+    private var symbol: NSImageView?
+    var image: NSImage? {
+        didSet {
+            guard image !== oldValue else { return }
+            if let image, image.isTemplate {
+                if symbol == nil {
+                    let view = NSImageView(frame: bounds)
+                    view.imageScaling = .scaleProportionallyUpOrDown
+                    view.autoresizingMask = [.width, .height]
+                    view.setAccessibilityElement(false)
+                    addSubview(view)
+                    symbol = view
+                }
+                symbol?.image = image
+                symbol?.isHidden = false
+            } else {
+                symbol?.isHidden = true
+            }
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, !image.isTemplate, image.size.width > 0, image.size.height > 0 else { return }
+        let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+        let w = image.size.width * scale, h = image.size.height * scale
+        image.draw(in: NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h))
     }
 }
 
@@ -145,6 +181,7 @@ extension NSTableView {
         let count = dataSource?.numberOfRows?(in: self) ?? 0
         if count != numberOfRows { noteNumberOfRowsChanged() }
         let visible = rows(in: visibleRect)
+        guard visible.length > 0, visible.location < count else { return }
         for row in visible.lowerBound..<min(count, visible.upperBound) { fill(row) }
     }
 }
