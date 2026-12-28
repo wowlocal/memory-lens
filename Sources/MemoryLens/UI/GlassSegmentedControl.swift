@@ -5,12 +5,36 @@ import AppKit
 final class GlassSegmentedControl: NSGlassEffectView {
     var onChange: ((Int) -> Void)?
     var selected = 0 { didSet { if selected != oldValue { update(animated: window != nil) } } }
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            segments.forEach { $0.isEnabled = isEnabled }
+            setAccessibilityEnabled(isEnabled)
+        }
+    }
 
     private final class Segment: NSButton {
-        override var intrinsicContentSize: NSSize { NSSize(width: super.intrinsicContentSize.width + 26, height: 26) }
+        var padding: CGFloat = 26
+        override var intrinsicContentSize: NSSize { NSSize(width: super.intrinsicContentSize.width + padding, height: 26) }
         override var focusRingMaskBounds: NSRect { bounds }
         override func drawFocusRingMask() { NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill() }
-        override func mouseDown(with event: NSEvent) { sendAction(action, to: target) }
+        override func mouseDown(with event: NSEvent) { if isEnabled { sendAction(action, to: target) } }
+        override func accessibilityPerformPress() -> Bool { isEnabled && sendAction(action, to: target) }
+
+        override func keyDown(with event: NSEvent) {
+            guard let control = target as? GlassSegmentedControl, isEnabled,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  event.specialKey == .leftArrow || event.specialKey == .rightArrow else {
+                super.keyDown(with: event)
+                return
+            }
+            let step = (event.specialKey == .rightArrow) == (userInterfaceLayoutDirection == .leftToRight) ? 1 : -1
+            let next = tag + step
+            guard control.segments.indices.contains(next) else { return }
+            let button = control.segments[next]
+            window?.makeFirstResponder(button)
+            control.choose(button)
+        }
     }
 
     /// Glass on glass hardly shows, so the capsule has a fill and a rim, as the cards of the disks.
@@ -41,8 +65,10 @@ final class GlassSegmentedControl: NSGlassEffectView {
     private let row = NSStackView()
     private let pill = Pill()
     private var segments: [Segment] = []
+    private let titleFont: NSFont
 
-    init(labels: [String]) {
+    init(labels: [String], fitsSidebar: Bool = false) {
+        titleFont = .systemFont(ofSize: fitsSidebar ? 12 : 13, weight: .medium)
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         cornerRadius = 16
@@ -51,16 +77,24 @@ final class GlassSegmentedControl: NSGlassEffectView {
         host.addSubview(pill)
         host.pinned(row, insets: NSEdgeInsets(top: 3, left: 3, bottom: 3, right: 3))
         row.spacing = 0
+        // The sidebar varies from 290 to 420 pt. Give longer labels their
+        // share of the available width instead of five equal slots.
+        if fitsSidebar { row.distribution = .fillProportionally }
         for (index, label) in labels.enumerated() {
             let segment = Segment(title: label, target: self, action: #selector(choose(_:)))
             segment.isBordered = false
+            if fitsSidebar {
+                segment.padding = 12
+                segment.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            }
             segment.tag = index
             segment.setAccessibilityRole(.radioButton)
+            segment.setAccessibilityLabel(label)
             segments.append(segment)
             row.addArrangedSubview(segment)
         }
         contentView = host
-        setContentHuggingPriority(.required, for: .horizontal)
+        if !fitsSidebar { setContentHuggingPriority(.required, for: .horizontal) }
         setAccessibilityElement(true)
         setAccessibilityRole(.radioGroup)
         update(animated: false)
@@ -69,13 +103,17 @@ final class GlassSegmentedControl: NSGlassEffectView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func setToolTip(_ text: String, forSegment index: Int) { segments[index].toolTip = text }
+
+    override func accessibilityChildren() -> [Any]? { segments }
+
     override func layout() {
         super.layout()
         place(animated: false)
     }
 
     @objc private func choose(_ sender: NSButton) {
-        guard sender.tag != selected else { return }
+        guard isEnabled, sender.tag != selected else { return }
         selected = sender.tag
         onChange?(selected)
     }
@@ -84,7 +122,7 @@ final class GlassSegmentedControl: NSGlassEffectView {
         for segment in segments {
             let isSelected = segment.tag == selected
             segment.attributedTitle = NSAttributedString(string: segment.title, attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: isSelected ? NSColor.labelColor : Self.dimmed,
+                .font: titleFont, .foregroundColor: isSelected ? NSColor.labelColor : Self.dimmed,
             ])
             segment.setAccessibilityValue(isSelected ? 1 : 0)
         }

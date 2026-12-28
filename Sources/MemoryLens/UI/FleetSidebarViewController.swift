@@ -10,8 +10,7 @@ final class FleetSidebarViewController: NSViewController, NSTableViewDataSource,
     private let observation = FleetObservation()
     private let table = MachineTableView()
     private let totals = SidebarMeters()
-    private let picker = NSSegmentedControl(labels: OverviewFocus.allCases.map(\.title),
-                                            trackingMode: .selectOne, target: nil, action: nil)
+    private let picker = GlassSegmentedControl(labels: OverviewFocus.allCases.map(\.title), fitsSidebar: true)
     private let preferences: UserDefaults
     private let focusKey: String
     private(set) var focus: OverviewFocus
@@ -42,13 +41,9 @@ final class FleetSidebarViewController: NSViewController, NSTableViewDataSource,
         open.contentTintColor = .secondaryLabelColor
         open.toolTip = "Открыть окно «Компьютеры» (⌘0)"
         open.setAccessibilityLabel("Открыть окно «Компьютеры»")
-        picker.font = .systemFont(ofSize: 12, weight: .medium)
-        picker.segmentDistribution = .fillProportionally
-        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         picker.setAccessibilityLabel("Что показать подробно по компьютерам")
-        picker.selectedSegment = focus.place
-        picker.target = self
-        picker.action = #selector(changeFocus)
+        picker.selected = focus.place
+        picker.onChange = { [weak self] in self?.setFocus(OverviewFocus.allCases[$0]) }
         for option in OverviewFocus.allCases {
             let title = option.section?.title ?? MachineSection.overview.title
             picker.setToolTip("При выборе компьютера открыть «\(title)»", forSegment: option.place)
@@ -136,18 +131,12 @@ final class FleetSidebarViewController: NSViewController, NSTableViewDataSource,
         coordinator = nil
     }
 
-    @objc private func changeFocus() {
-        let index = picker.selectedSegment
-        guard OverviewFocus.allCases.indices.contains(index) else { return }
-        setFocus(OverviewFocus.allCases[index])
-    }
-
     func setFocus(_ next: OverviewFocus) {
         guard next != focus else { return }
         focus = next
         preferences.set(next.rawValue, forKey: focusKey)
         guard isViewLoaded else { return }
-        picker.selectedSegment = next.place
+        picker.selected = next.place
         coordinator?.sidebarVisibility(next, owner: ObjectIdentifier(self))
         let oldHeight = table.rowHeight
         if oldHeight != 42 + meterHeight {

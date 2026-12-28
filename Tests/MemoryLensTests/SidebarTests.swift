@@ -128,14 +128,33 @@ import Testing
         }
         let page = sidebar()
         #expect(page.focus == .all)
-        let picker = try #require(page.view.subviews.compactMap { $0 as? NSSegmentedControl }.first)
-        #expect(picker.segmentCount == 5 && picker.selectedSegment == 0)
+        let picker = try #require(page.view.subviews.compactMap { $0 as? GlassSegmentedControl }.first)
+        let segments = try #require(picker.accessibilityChildren() as? [NSButton])
+        #expect(segments.map(\.title) == OverviewFocus.allCases.map(\.title))
+        #expect(picker.selected == 0)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 290, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = page.view
+        for width in [CGFloat(290), 420, 325] {
+            window.setContentSize(NSSize(width: width, height: 750))
+            page.view.layoutSubtreeIfNeeded()
+            for segment in segments {
+                let frame = segment.convert(segment.bounds, to: picker)
+                #expect(frame.width >= ceil(segment.attributedTitle.size().width) + 6)
+                #expect(frame.minX >= 0 && frame.maxX <= picker.bounds.width)
+            }
+        }
+        try #require(segments.count == OverviewFocus.allCases.count)
         for mode in [OverviewFocus.memory, .cpu, .gpu, .disk, .all] {
-            picker.selectedSegment = mode.place
-            #expect(picker.sendAction(picker.action, to: picker.target))
+            let button = segments[mode.place]
+            #expect(button.accessibilityPerformPress())
+            #expect(picker.selected == mode.place)
             #expect(page.focus == mode && sidebar().focus == mode)
             #expect(prefs.integer(forKey: OverviewFocus.key) == OverviewFocus.disk.rawValue)
         }
+        picker.isEnabled = false
+        #expect(!segments[1].accessibilityPerformPress())
+        #expect(page.focus == .all)
         prefs.set(999, forKey: key)
         #expect(sidebar().focus == .all)
     }
