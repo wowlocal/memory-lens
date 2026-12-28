@@ -20,7 +20,6 @@ struct MachineOverview: View {
     private func page(isWide: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                SectionPicker(section: $section)
                 if let problem = machine.problem {
                     Card { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
                 }

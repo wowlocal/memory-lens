@@ -7,7 +7,7 @@ class HoverTableView: NSTableView {
     var onHover: ((Int?) -> Void)?
     var canOpen: (Int) -> Bool = { _ in true }
     private var pointed: Int?
-    private var highlighted: Int?
+    private var hoveredIndex: Int?
     private var trackingPointer = false
 
     override init(frame: NSRect) {
@@ -60,11 +60,11 @@ class HoverTableView: NSTableView {
 
     func highlight(_ row: Int?, reveal: Bool = false) {
         let next = row.flatMap { (0..<numberOfRows).contains($0) ? $0 : nil }
-        guard next != highlighted else { return }
-        if let old = highlighted, old < numberOfRows {
+        guard next != hoveredIndex else { return }
+        if let old = hoveredIndex, old < numberOfRows {
             (rowView(atRow: old, makeIfNecessary: false) as? MachineRowView)?.isHovered = false
         }
-        highlighted = next
+        hoveredIndex = next
         guard let next else { return }
         if reveal {
             let rect = rect(ofRow: next)

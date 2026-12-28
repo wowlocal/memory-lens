@@ -4,7 +4,7 @@ import MemoryLensFleet
 import SwiftUI
 import UIKit
 
-/// The picker and charts keep their state. The ranking reuses cells by position
+/// The charts keep their state. The ranking reuses cells by position
 /// and updates only the rows on screen when the ordering changes.
 struct ProgramList: UIViewControllerRepresentable {
     let machine: RemoteMachine
@@ -34,7 +34,6 @@ private struct ProgramHeader: View {
             if let problem = machine.problem {
                 Card { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
             }
-            SectionPicker(section: $section)
             if let memory = machine.memory {
                 switch section {
                 case .memory:
@@ -49,7 +48,6 @@ private struct ProgramHeader: View {
             }
         }
         .padding(.horizontal, 20)
-        .padding(.top, 8)
         .environment(\.locale, Locale(identifier: "ru_RU"))
     }
 }

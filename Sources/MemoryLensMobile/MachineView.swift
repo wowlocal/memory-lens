@@ -7,6 +7,7 @@ import SwiftUI
 struct MachineView: View {
     let machine: RemoteMachine
     @Environment(Fleet.self) private var fleet
+    @Environment(\.horizontalSizeClass) private var width
     @State private var section: MachineSection
     @State private var search = ""
     @State private var selectedProgram: ProcessGroup.ID?
@@ -18,15 +19,25 @@ struct MachineView: View {
     }
 
     var body: some View {
-        Group {
-            if section == .overview, search.isEmpty {
-                MachineOverview(machine: machine, section: $section)
-            } else if section.listsPrograms || section == .overview {
-                ProgramList(machine: machine, section: $section, query: search, selection: $selectedProgram)
-            } else {
-                list
+        // Keep one control above the scroll containers. UIKit's table
+        // header, a SwiftUI List and a ScrollView have different insets.
+        VStack(spacing: 0) {
+            SectionPicker(section: $section)
+                .padding(.horizontal, width == .compact ? 16 : 20)
+                .padding(.top, 6)
+                .padding(.bottom, 12)
+            Group {
+                if section == .overview, search.isEmpty {
+                    MachineOverview(machine: machine, section: $section)
+                } else if section.listsPrograms || section == .overview {
+                    ProgramList(machine: machine, section: $section, query: search, selection: $selectedProgram)
+                } else {
+                    list
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .background(Color(.systemGroupedBackground))
         .onChange(of: section) { fleet.opened[machine.id] = section }
         .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }
         #if DEBUG
@@ -37,6 +48,7 @@ struct MachineView: View {
         }
         #endif
         .navigationTitle(machine.name)
+        .navigationBarTitleDisplayMode(.inline)
         .navigationSubtitle(subtitle)
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
         .refreshable { await fleet.refreshAndWait(machine) }
@@ -49,7 +61,6 @@ struct MachineView: View {
             if let problem = machine.problem {
                 Section { Label(problem, systemImage: "wifi.exclamationmark").font(.callout) }
             }
-            SectionPicker(section: $section).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             if section == .agents {
                 AgentsSection(machine: machine)
             } else if machine.memory != nil {
@@ -59,6 +70,7 @@ struct MachineView: View {
             }
         }
         .listSectionSpacing(14)
+        .contentMargins(.top, 0, for: .scrollContent)
         .holdReadingsWhileScrolling()
     }
 
@@ -74,6 +86,8 @@ struct SectionPicker: View {
     var body: some View {
         Picker("Раздел", selection: $section) { ForEach(MachineSection.allCases, id: \.self) { Text($0.title) } }
             .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
     }
 }
 
