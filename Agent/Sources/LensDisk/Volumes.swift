@@ -41,6 +41,10 @@ public enum DiskVolumes {
         #endif
     }
 
+    /// Reads only the startup volume. The Foundation query can block for
+    /// tens of milliseconds. Call on a worker, never on a UI or socket loop.
+    public static func root() -> DiskReply.Volume? { volume(path: "/", name: "") }
+
     private static func volume(path: String, name: String) -> DiskReply.Volume? {
         var info = statvfs()
         guard statvfs(path, &info) == 0, info.f_frsize > 0, info.f_blocks > 0 else { return nil }
@@ -48,7 +52,6 @@ public enum DiskVolumes {
         let total = UInt64(info.f_blocks) * unit, free = min(UInt64(info.f_bavail), UInt64(info.f_blocks)) * unit
         var disk = DiskReply.Volume(path: path, name: name, total: total, free: free)
         #if os(macOS)
-        // Query this in the disk worker only, never on a sampling or UI timer.
         let url = URL(fileURLWithPath: path, isDirectory: true)
         if let available = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, available >= 0, UInt64(available) <= total {
@@ -84,6 +87,49 @@ public enum DiskVolumes {
     }
     #endif
 }
+
+#if os(macOS)
+/// Per host, shared by every live subscriber. The slow estimate is the
+/// difference between available and free, so ordinary writes still show
+/// up at the rate of the cheap statvfs counter. No timer runs in idle.
+public struct DiskSpaceCache: Sendable {
+    private var reading: (time: UInt64, total: UInt64, free: UInt64, extra: UInt64)?
+    private var lastAttempt: UInt64?
+    private static let largeChange: UInt64 = 256 << 20
+
+    public init() {}
+
+    public mutating func beginIfDue(at now: UInt64, sample: SystemSample, refresh: Bool) -> Bool {
+        guard let total = sample.diskTotal, total > 0, let free = sample.diskFree else { return false }
+        if let lastAttempt {
+            let changed = reading.map {
+                total != $0.total || max($0.free, free) - min($0.free, free) >= Self.largeChange
+            } ?? false
+            // A burst of subscriptions, including a manual pull, gets one lookup.
+            guard now >= lastAttempt + (refresh || changed ? 3_000 : 60_000) else { return false }
+        }
+        lastAttempt = now
+        return true
+    }
+
+    public mutating func update(_ volume: DiskReply.Volume, at now: UInt64) {
+        guard volume.path == "/", volume.free <= volume.total,
+              let available = volume.availableForImportantUsage, available <= volume.total else { return }
+        reading = (now, volume.total, volume.free, available - min(available, volume.free))
+        lastAttempt = now
+    }
+
+    public func reclaimable(for sample: SystemSample, at now: UInt64) -> UInt64? {
+        guard let reading, reading.total == sample.diskTotal, let free = sample.diskFree,
+              free <= reading.total, now <= reading.time + 120_000 else { return nil }
+        // A sudden rise can be reclaimed blocks becoming physically free.
+        // Don't add them twice while awaiting a new estimate.
+        let increase = free - min(free, reading.free)
+        if increase >= Self.largeChange { return reading.extra - min(increase, reading.extra) }
+        return min(reading.extra, reading.total - free)
+    }
+}
+#endif
 
 /// macOS asks the person at the Mac before a program may read certain folders. A scan started
 /// from another device must not make such questions pop up there, so without Full Disk Access

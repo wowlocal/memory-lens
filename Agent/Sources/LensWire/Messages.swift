@@ -477,13 +477,17 @@ public struct SystemSample: Equatable, Sendable {
     /// Hundredths.
     public var load: UInt64?
     public var diskTotal: UInt64?
+    /// Blocks available now, without evicting any data.
     public var diskFree: UInt64?
+    /// Additional space the OS estimates it can make available for important writes.
+    /// Sent separately so older clients and scans keep the physical free-space counter.
+    public var diskReclaimable: UInt64?
     public var gpus: [GPUSample]
 
     public init(uptimeMilliseconds: UInt64, total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64,
                 files: UInt64, free: UInt64, pressure: UInt8? = nil, swapUsed: UInt64? = nil, swapTotal: UInt64? = nil,
                 swapIns: UInt64 = 0, swapOuts: UInt64 = 0, cpu: UInt64? = nil, load: UInt64? = nil,
-                diskTotal: UInt64? = nil, diskFree: UInt64? = nil, gpus: [GPUSample] = []) {
+                diskTotal: UInt64? = nil, diskFree: UInt64? = nil, diskReclaimable: UInt64? = nil, gpus: [GPUSample] = []) {
         self.uptimeMilliseconds = uptimeMilliseconds
         self.total = total
         self.anonymous = anonymous
@@ -500,6 +504,7 @@ public struct SystemSample: Equatable, Sendable {
         self.load = load
         self.diskTotal = diskTotal
         self.diskFree = diskFree
+        self.diskReclaimable = diskReclaimable
         self.gpus = gpus
     }
 }

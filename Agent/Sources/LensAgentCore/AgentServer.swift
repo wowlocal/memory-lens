@@ -1,3 +1,4 @@
+import LensDisk
 import LensSampling
 import LensWire
 import LensWork
@@ -12,7 +13,7 @@ nonisolated(unsafe) private var checksAccess: sig_atomic_t = 0
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it wakes once a minute for the history, or never when that is turned off.
 public final class AgentServer {
-    public static let version = "2.7"
+    public static let version = "2.8"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
@@ -29,6 +30,11 @@ public final class AgentServer {
     let top: Helper?
     /// `ps`, for the CPU time of other users' processes.
     let clock: Helper?
+    /// Reads the OS estimate independently of directory scans and the network loop.
+    var capacity: Helper?
+    #if os(macOS)
+    var space = DiskSpaceCache()
+    #endif
     /// Nil when it was turned off.
     let history: HistoryKeeper?
     /// The history waits for this minute's CPU times without blocking other clients.
@@ -84,6 +90,11 @@ public final class AgentServer {
     public var publicKey: [UInt8] { identity.publicKey }
 
     public func run() -> Never {
+        #if os(macOS)
+        if let program = try? Service.programPath() {
+            capacity = Helper(path: program, arguments: ["disk-worker", "capacity"], timeout: 3_000)
+        }
+        #endif
         // The service manager asks politely before it kills. `poll` returns early on a signal.
         signal(SIGTERM) { _ in isStopping = 1 }
         // `memory-lens-agent access` asks this way. Only the agent itself can tell what macOS lets it read.
@@ -103,7 +114,7 @@ public final class AgentServer {
     public func step(limit: UInt64? = nil) {
         var now = Clock.monotonic()
         let checks = connections.flatMap { connection in (connection.ownerCheck?.helpers ?? []).map { ($0, connection) } }.filter { $0.0.isRunning }
-        let helpers = [nvidia, top, clock].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
+        let helpers = [nvidia, top, clock, capacity].compactMap { $0 }.filter(\.isRunning) + checks.map(\.0)
         let disks = diskJobs
         let accepting = acceptAgainAt.map { now >= $0 } ?? true
         if accepting { acceptAgainAt = nil }

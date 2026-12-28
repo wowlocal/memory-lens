@@ -78,6 +78,7 @@ public struct SystemFrameEncoder: Sendable {
     private var sent: [UInt64] = []
     private var names: [String] = []
     private var time: UInt64 = 0
+    private var reclaimable: UInt64?
 
     public init() {}
 
@@ -91,6 +92,7 @@ public struct SystemFrameEncoder: Sendable {
             sent = [UInt64](repeating: 0, count: fields.values.count)
             names = fields.names
             time = 0
+            reclaimable = nil
         }
         var changed = fields.values.indices.filter { index in
             let old = sent[index], new = fields.values[index]
@@ -103,7 +105,11 @@ public struct SystemFrameEncoder: Sendable {
         if memory > fields.values[0] {
             changed = fields.values.indices.filter { sent[$0] != fields.values[$0] && (changed.contains($0) || SystemFields.memory.contains($0)) }
         }
-        guard isFirst || always || !changed.isEmpty else { return nil }
+        // The extra estimate can change even when APFS retains exactly the
+        // same number of blocks (for example after emptying the Trash).
+        let extra = sample.diskReclaimable.map { $0 >> 12 }
+        let hasEstimateUpdate = extra != reclaimable
+        guard isFirst || always || !changed.isEmpty || hasEstimateUpdate else { return nil }
         // If a packet is already going out (including a heartbeat), keep the
         // free-space counter exact. Values follow the mask in field order.
         let disk = SystemFields.diskFree
@@ -112,7 +118,9 @@ public struct SystemFrameEncoder: Sendable {
         }
 
         var writer = WireWriter()
-        writer.byte(isFirst ? 1 : 0)
+        // Earlier readers test bit 0 and stop after the last GPU. Keep all
+        // field offsets intact and append a trailer only when it changes.
+        writer.byte((isFirst ? 1 : 0) | (hasEstimateUpdate ? 2 : 0))
         writer.varint(sample.uptimeMilliseconds - min(time, sample.uptimeMilliseconds))
         time = sample.uptimeMilliseconds
         if isFirst {
@@ -126,6 +134,10 @@ public struct SystemFrameEncoder: Sendable {
             writer.signed(Int64(bitPattern: fields.values[index] &- sent[index]))
             sent[index] = fields.values[index]
         }
+        if hasEstimateUpdate {
+            writer.optional(extra)
+            reclaimable = extra
+        }
         return SystemFrame(bytes: writer.bytes)
     }
 }
@@ -133,12 +145,14 @@ public struct SystemFrameEncoder: Sendable {
 public struct SystemFrameDecoder: Sendable {
     private var fields = SystemFields()
     private var time: UInt64 = 0
+    private var reclaimable: UInt64?
 
     public init() {}
 
     public mutating func apply(_ frame: SystemFrame) throws -> SystemSample {
         var reader = WireReader(frame.bytes)
-        if try reader.byte() & 1 != 0 {
+        let flags = try reader.byte()
+        if flags & 1 != 0 {
             self = Self()
             time = try reader.varint()
             fields.names = try (0..<reader.count()).map { _ in try reader.string(limit: 512).singleLine() }
@@ -155,6 +169,13 @@ public struct SystemFrameDecoder: Sendable {
             guard value < 1 << 50 else { throw WireError.malformed }
             fields.values[index] = value
         }
-        return fields.sample(uptimeMilliseconds: time)
+        if flags & 2 != 0 {
+            let pages = try reader.optional()
+            guard (pages ?? 0) < 1 << 50 else { throw WireError.malformed }
+            reclaimable = pages.map { $0 << 12 }
+        }
+        var sample = fields.sample(uptimeMilliseconds: time)
+        sample.diskReclaimable = reclaimable
+        return sample
     }
 }

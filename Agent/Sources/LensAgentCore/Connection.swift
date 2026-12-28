@@ -32,8 +32,9 @@ final class Connection {
     var subscription = Subscription()
     /// When each subscribed topic is due.
     var due: [Topic: UInt64] = [:]
-    /// A CPU subscriber waits briefly for the current ps reading, without blocking the poll loop.
-    var awaitingClockUntil: UInt64?
+    /// A new subscription can wait briefly for a helper without blocking other clients.
+    var awaitingHelperUntil: UInt64?
+    var needsCapacityRefresh = false
     var system = SystemFrameEncoder()
     var processes = ProcessFrameEncoder()
     /// The next process list must be complete, sleeping processes included.
@@ -68,7 +69,7 @@ final class Connection {
             hasOutput ? progressAt + Self.stallTimeout : nil,
         ]
         // A client that still has unread data gets no new samples, so its topics do not wake us.
-        let readings = awaitingClockUntil.map { [$0] } ?? Array(due.values)
+        let readings = awaitingHelperUntil.map { [$0] } ?? Array(due.values)
         return (limits.compactMap { $0 } + (hasOutput ? [] : readings)).min()
     }
 
@@ -120,7 +121,8 @@ final class Connection {
     }
 
     func subscribe(_ subscription: Subscription, now: UInt64) {
-        awaitingClockUntil = nil
+        awaitingHelperUntil = nil
+        needsCapacityRefresh = subscription[.system] != nil
         self.subscription = subscription
         due = subscription.intervals.mapValues { _ in now }
         system.reset()

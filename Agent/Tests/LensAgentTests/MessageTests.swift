@@ -89,6 +89,39 @@ private func sample(_ time: UInt64, anonymous: UInt64 = 90, cpu: UInt64? = 473, 
     #expect(try decoder.apply(afterRefresh).diskFree == current.diskFree)
 }
 
+@Test func reclaimableSpaceChangesWithoutFreeBlocksAndSurvivesGPUUpdates() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    var current = sample(1000)
+    current.diskTotal = 4 << 40
+    current.diskFree = 41 * gibibyte
+    let legacy = try present(encoder.encode(current, isCoarse: true, always: false))
+    #expect(try decoder.apply(legacy).diskReclaimable == nil)
+    for extra in [UInt64(0), 1406 * gibibyte, 400 * gibibyte] {
+        current.diskReclaimable = extra
+        let update = try present(encoder.encode(current, isCoarse: true, always: false))
+        #expect(update.bytes.count < 12)
+        let received = try decoder.apply(update)
+        #expect(received.diskFree == current.diskFree && received.diskReclaimable == extra)
+        #expect(!isPresent(encoder.encode(current, isCoarse: true, always: false)))
+    }
+    current.gpus[0].utilization = 75
+    let next = try present(encoder.encode(current, isCoarse: true, always: true))
+    #expect(next.bytes.first == 0)
+    let received = try decoder.apply(next)
+    #expect(received.diskReclaimable == current.diskReclaimable && received.gpus[0].utilization == 75)
+    encoder.reset()
+    let full = try present(encoder.encode(current, isCoarse: true, always: false))
+    #expect(full.bytes.first == 3)
+    #expect(try decoder.apply(full).diskReclaimable == current.diskReclaimable)
+    current.diskReclaimable = nil
+    let missing = try present(encoder.encode(current, isCoarse: true, always: false))
+    #expect(try decoder.apply(missing).diskReclaimable == nil)
+    _ = try decoder.apply(full)
+    #expect(try decoder.apply(legacy).diskReclaimable == nil)
+    var broken = SystemFrameDecoder()
+    #expect(throws: WireError.self) { try broken.apply(SystemFrame(bytes: Array(full.bytes.dropLast()))) }
+}
+
 @Test func driftNeverExceedsTheInstalledMemory() throws {
     var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
     var parts: [UInt64] = [40, 10, 20, 20, 10].map { $0 << 20 }

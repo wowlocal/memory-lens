@@ -1,3 +1,4 @@
+import LensDisk
 import LensSampling
 import LensWire
 import LensWork
@@ -43,7 +44,7 @@ extension AgentServer {
         // Updates due within a moment of each other share one wake-up.
         let horizon = now + 20
         func isDue(_ connection: Connection) -> Bool {
-            connection.phase == .open && !connection.hasOutput && (connection.awaitingClockUntil ?? 0) <= now
+            connection.phase == .open && !connection.hasOutput && (connection.awaitingHelperUntil ?? 0) <= now
                 && connection.due.values.contains { $0 <= horizon }
         }
         if work != nil, !connections.contains(where: { $0.due[.work] != nil }) { (work, workCache) = (nil, nil) }
@@ -54,10 +55,25 @@ extension AgentServer {
         // tick must not populate it before ps has supplied the CPU client's counters.
         let detailed = connections.contains { $0.subscription[.cores] != nil && $0.subscription[.processes] != nil }
         for connection in connections where isDue(connection) {
-            connection.awaitingClockUntil = nil
+            connection.awaitingHelperUntil = nil
+            #if os(macOS)
+            if let capacity, let due = connection.due[.system], due <= horizon, let sample = freshSystemSample(now: now) {
+                if !capacity.isRunning, space.beginIfDue(at: now, sample: sample, refresh: connection.needsCapacityRefresh) {
+                    capacity.start(now: now)
+                }
+                // Avoid flashing a full drive when the first estimate is about
+                // to arrive. A slow or failed OS call must not stall monitoring.
+                if capacity.isRunning, let start = capacity.lastStart, now < start + 180,
+                   connection.needsCapacityRefresh || space.reclaimable(for: sample, at: now) == nil {
+                    connection.awaitingHelperUntil = start + 180
+                    continue
+                }
+                connection.needsCapacityRefresh = false
+            }
+            #endif
             if detailed, let due = connection.due[.processes], due <= horizon,
                let clock, clock.isRunning, let start = clock.lastStart, now < start + 250 {
-                connection.awaitingClockUntil = start + 250
+                connection.awaitingHelperUntil = start + 250
                 continue
             }
             for topic in Topic.allCases {
@@ -80,7 +96,10 @@ extension AgentServer {
     private func send(_ topic: Topic, to connection: Connection, now: UInt64) -> Bool {
         switch topic {
         case .system:
-            guard let sample = freshSystemSample(now: now) else { return true }
+            guard var sample = freshSystemSample(now: now) else { return true }
+            #if os(macOS)
+            sample.diskReclaimable = space.reclaimable(for: sample, at: now)
+            #endif
             // In detail every sample is a point of a chart. An overview hears only of changes.
             let isCoarse = connection.subscription.isCoarse
             let interval = UInt64(connection.subscription[.system] ?? 0)
@@ -133,6 +152,19 @@ extension AgentServer {
 
     // MARK: Helpers
 
+    #if os(macOS)
+    /// A volume inventory or a capacity-only worker can both supply the
+    /// estimate. A change to it alone matters, even with no change in free blocks.
+    func acceptCapacity(_ reply: DiskReply, now: UInt64) {
+        guard case let .volumes(volumes, _, _, _) = reply,
+              let root = volumes.first(where: { $0.path == "/" }) else { return }
+        let previous = systemCache.flatMap { space.reclaimable(for: $0.sample, at: now) }
+        space.update(root, at: now)
+        guard let sample = systemCache?.sample, space.reclaimable(for: sample, at: now) != previous else { return }
+        for connection in connections where connection.due[.system] != nil { connection.due[.system] = now }
+    }
+    #endif
+
     private func startHelpers(now: UInt64) {
         func start(_ helper: Helper?, for topic: Topic, every interval: UInt64) {
             guard let helper, !helper.isRunning, connections.contains(where: { $0.due[topic] != nil }) else { return }
@@ -162,8 +194,14 @@ extension AgentServer {
         guard let output = helper.collect() else { return }
         let topic: Topic, isFirst: Bool
         #if os(macOS)
+        if helper === capacity {
+            for connection in connections { connection.awaitingHelperUntil = nil }
+            var bytes = output
+            if let reply = try? DiskWorker.replies(from: &bytes).first { acceptCapacity(reply, now: now) }
+            return
+        }
         if helper === clock {
-            for connection in connections { connection.awaitingClockUntil = nil }
+            for connection in connections { connection.awaitingHelperUntil = nil }
             return sampler.updateOthers(String(decoding: output, as: UTF8.self))
         }
         #endif

@@ -12,6 +12,12 @@ public enum DiskWorker {
 
     public static func run(_ arguments: [String]) -> Never {
         if arguments == ["access"] { exit(ProtectedFolders.isLimited ? 1 : 0) }
+        #if os(macOS)
+        if arguments == ["capacity"] {
+            guard let volume = DiskVolumes.root() else { finish(.failed) }
+            finish(.volumes([volume], home: "", places: []))
+        }
+        #endif
         guard arguments.count == 3, let limit = Int(arguments[1]) else { exit(2) }
         var path = arguments[0]
         if path.isEmpty {

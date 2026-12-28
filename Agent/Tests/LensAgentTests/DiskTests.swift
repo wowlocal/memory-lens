@@ -205,6 +205,30 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     }
 }
 
+#if os(macOS)
+@Test func capacityLookupsAreSharedBoundedAndNeverDoubleCountReleasedBlocks() {
+    let gb: UInt64 = 1 << 30
+    var cache = DiskSpaceCache()
+    var sample = SystemSample(uptimeMilliseconds: 0, total: gb, anonymous: 0, compressed: 0, wired: 0, files: 0,
+                              free: gb, diskTotal: 3722 * gb, diskFree: 41 * gb)
+    let first = cache.beginIfDue(at: 0, sample: sample, refresh: false)
+    let second = cache.beginIfDue(at: 1, sample: sample, refresh: true)
+    #expect(first && !second)
+    cache.update(.init(path: "/", name: "", total: 3722 * gb, free: 41 * gb, availableForImportantUsage: 1448 * gb), at: 100)
+    let quiet = cache.beginIfDue(at: 30_000, sample: sample, refresh: false)
+    #expect(!quiet)
+    sample.diskFree = 41 * gb - (32 << 20)
+    #expect(cache.reclaimable(for: sample, at: 30_000) == 1407 * gb)
+    sample.diskFree = (41 + 1024) * gb
+    let changed = cache.beginIfDue(at: 31_000, sample: sample, refresh: false)
+    #expect(changed)
+    #expect(cache.reclaimable(for: sample, at: 31_000) == (1407 - 1024) * gb)
+    #expect(cache.reclaimable(for: sample, at: 120_101) == nil)
+    sample.diskTotal = 2 * gb
+    #expect(cache.reclaimable(for: sample, at: 35_000) == nil)
+}
+#endif
+
 @Test func placesExistAndTheLargestComeFirst() throws {
     let home = try makeFolder(), store = try makeFolder()
     defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }

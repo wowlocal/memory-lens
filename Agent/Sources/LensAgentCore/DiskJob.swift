@@ -88,6 +88,9 @@ extension AgentServer {
 
     func finish(_ job: DiskJob, with reply: DiskReply, now: UInt64) {
         diskJobs.removeAll { $0 === job }
+        #if os(macOS)
+        if job.path.isEmpty { acceptCapacity(reply, now: now) }
+        #endif
         if case .folder = reply, job.progress != nil, job.listeners.isEmpty { unheardDisks[job.path] = now }
         var others: [DiskJob.Listener] = []
         for listener in job.listeners {
