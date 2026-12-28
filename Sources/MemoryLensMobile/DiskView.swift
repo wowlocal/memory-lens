@@ -28,6 +28,9 @@ struct DiskSection: View {
     @State private var places: [DiskReply.Place] = []
     @State private var progress: String?
     @State private var stamp = 0
+    @State private var inventoryID = -1
+    @State private var isVisible = false
+    @State private var recountFailed = false
     @State private var hasFailed = false
     @State private var lacksAccess = ""
     @State private var showsAccess = false
@@ -49,37 +52,52 @@ struct DiskSection: View {
         Section {
             if machine.isOutdated {
                 Text("Агент на этом компьютере нужно обновить до версии 2.1.").foregroundStyle(.secondary)
-            } else if hasFailed {
-                Button("Повторить", action: load)
+            } else if hasFailed && home.isEmpty {
+                Button("Повторить", action: reload)
             } else if home.isEmpty {
                 HStack { ProgressView(); Text("Узнаём, какие есть диски…").foregroundStyle(.secondary) }
             } else {
                 NavigationLink(value: DiskPath(path: home)) {
-                    LabeledContent { size(places.first { $0.kind == .home }) } label: { Label("Домашняя папка", systemImage: "house.fill") }
+                    let place = places.first { $0.kind == .home }
+                    LabeledContent { size(place) } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Домашняя папка")
+                                if let place, place.scannedAt > 0 {
+                                    Text("Подсчёт \(Format.age(since: place.scannedAt))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: { Image(systemName: "house.fill") }
+                    }
                 }
                 .contextMenu { CopyButton(title: "Скопировать путь") { home } }
                 ForEach(volumes, id: \.path) { volume in
-                    NavigationLink(value: DiskPath(path: volume.path)) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(volume.name.isEmpty ? "Весь диск" : volume.name, systemImage: "internaldrive.fill")
-                            ShareBar(fraction: volume.total > 0 ? 1 - Double(volume.free) / Double(volume.total) : 0, color: Palette.anonymous)
-                            Text("свободно \(Format.bytes(volume.free)) из \(Format.bytes(volume.total))").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                    NavigationLink(value: DiskPath(path: volume.path)) { DiskCapacityRow(machine: machine, volume: volume) }
                     .contextMenu { CopyButton(title: "Скопировать путь") { volume.path } }
                 }
+                if hasFailed { Button("Повторить обновление дисков", action: reload) }
             }
         } footer: {
-            Text("Компьютер обойдёт папки с низким приоритетом. По сети передаётся только открытая папка.")
+            Text("Свободное место обновляется автоматически. Размеры папок можно пересчитать внизу списка.")
         }
-        .task {
-            load()
+        .onAppear {
+            isVisible = true
+            if progress != nil {
+                if !machine.hasPendingDiskRequest { recountAll() }
+            } else if home.isEmpty || stamp != machine.diskStamp || inventoryID != machine.refreshID {
+                reload()
+            }
             #if DEBUG
             if ProcessInfo.processInfo.environment["MEMORY_LENS_ACCESS"] != nil { showsAccess = true }
             #endif
         }
-        .onAppear {
-            if progress != nil { recountAll() } else if !home.isEmpty, stamp != machine.diskStamp { reload() }
+        .onDisappear { isVisible = false }
+        .onChange(of: machine.refreshID) {
+            // Browsing has a single listener. Never replace a folder scan
+            // with a mount-list request when the phone reconnects.
+            guard isVisible, inventoryID != machine.refreshID, !machine.hasPendingDiskRequest else { return }
+            reload()
         }
         if !home.isEmpty {
             Section {
@@ -89,7 +107,8 @@ struct DiskSection: View {
                             Image(systemName: place.symbol).foregroundStyle(DiskKind.of(place.path, isFolder: true).color).frame(width: 26)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(place.title)
-                                Text(place.shortPath(home: home)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                Text(place.shortPath(home: home)).font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(DiskReply.Origin.list(place.path) == nil ? 1 : 3).truncationMode(.middle)
                             }
                             Spacer(minLength: 8)
                             size(place)
@@ -108,6 +127,7 @@ struct DiskSection: View {
             } header: {
                 Text("Часто занимают место")
             } footer: {
+                if recountFailed { Text("Пересчёт не удался. Показаны предыдущие размеры.").foregroundStyle(.orange) }
                 if let counted { Text("Размеры посчитаны \(Format.age(since: counted.scannedAt)).") }
             }
         }
@@ -117,31 +137,74 @@ struct DiskSection: View {
     private var counted: DiskReply.Place? { places.first { $0.kind == .wholeDisk } ?? places.first { $0.kind == .home } }
 
     @ViewBuilder private func size(_ place: DiskReply.Place?) -> some View {
-        if let size = place?.allocated { Text(Format.bytes(size)).foregroundStyle(.secondary).monospacedDigit() }
+        if let size = place?.allocated { Text(Format.diskBytes(size)).foregroundStyle(.secondary).monospacedDigit() }
     }
 
     private func recountAll() {
+        recountFailed = false
         progress = "Пересчитываем…"
         machine.browse(counted?.kind == .wholeDisk ? "/" : home, limit: 1, refresh: true) { reply in
             if case let .scanning(files, allocated, _) = reply {
                 progress = "\(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
-            } else {
+            } else if case .folder = reply {
                 progress = nil
                 machine.diskStamp += 1
-                reload()
+                machine.refresh()
+                if isVisible { reload() }
+            } else {
+                progress = nil
+                recountFailed = true
             }
         }
     }
 
-    private func load() { if home.isEmpty { reload() } }
-
     private func reload() {
         guard progress == nil else { return }
         hasFailed = false
-        stamp = machine.diskStamp
+        inventoryID = machine.refreshID
         machine.browse("") { reply in
-            if case let .volumes(volumes, home, places, lacksAccess) = reply { (self.volumes, self.home, self.places, self.lacksAccess) = (volumes, home, places, lacksAccess) } else { hasFailed = true }
+            guard case let .volumes(volumes, home, places, lacksAccess) = reply else {
+                hasFailed = true
+                return
+            }
+            (self.volumes, self.home, self.places, self.lacksAccess) = (volumes, home, places, lacksAccess)
+            inventoryID = machine.refreshID
+            stamp = machine.diskStamp
         }
+    }
+}
+
+/// Scope observation of the live sample to the root row. The other drives
+/// and the folder list change only when the inventory is requested.
+private struct DiskCapacityRow: View {
+    let machine: RemoteMachine
+    let volume: DiskReply.Volume
+
+    var body: some View {
+        let current = volume.path == "/" ? volume.updatingRoot(from: machine.sample) : volume
+        let usage = current.usage
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                HStack(spacing: 10) {
+                    if volume.path == "/", let at = machine.sampledAt {
+                        Text(Format.time(at)).font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Замер в \(Format.time(at))")
+                    }
+                    Text(usage.value)
+                }
+                .monospacedDigit()
+            } label: {
+                Label(current.name.isEmpty ? "Весь диск" : current.name, systemImage: "internaldrive.fill")
+            }
+            if let fraction = usage.fraction {
+                ShareBar(fraction: fraction, color: fraction > 0.9 ? .orange : Palette.anonymous)
+                Text("Занято \(usage.amount) · \(usage.note)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            if let estimate = current.estimate {
+                Text(estimate).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -170,6 +233,10 @@ struct FolderView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .navigationTitle(path == "/" ? "Весь диск" : DiskReply.Origin.list(path).map { $0.origin == .rebuildable ? "Сборки проектов" : "Вне git" } ?? String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            guard !isGrowing, !isRecounting else { return }
+            load(refresh: true)
+        }
         .toolbar {
             if isRecounting || isGrowing {
                 Button("Остановить", systemImage: "stop.fill") { stop() }
@@ -223,7 +290,7 @@ struct FolderView: View {
 
     private func summary(_ folder: DiskReply.Folder) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Format.bytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+            Text(Format.diskBytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
             HStack {
                 if isGrowing { ProgressView().controlSize(.small) }
                 Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(isGrowing ? "ещё считаем" : "посчитано \(Format.age(since: folder.scannedAt))")")
@@ -280,12 +347,16 @@ struct FolderView: View {
                 }
                 progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
             case let .folder(folder):
+                let changed = refresh || isGrowing
                 withAnimation(isGrowing ? .smooth(duration: 0.45) : nil) {
                     kinds = DiskKind.all(in: folder)
                     self.folder = folder
                     isGrowing = false
                 }
-                if refresh { machine.diskStamp += 1 }
+                if changed {
+                    machine.diskStamp += 1
+                    machine.refresh()
+                }
                 (isRecounting, stamp) = (false, machine.diskStamp)
             default:
                 if isGrowing { folder = nil }

@@ -134,7 +134,7 @@ struct FleetView: View {
             }
             .background(Color(.systemGroupedBackground))
             .holdReadingsWhileScrolling()
-            .refreshable { fleet.refresh() }
+            .refreshable { await fleet.refreshAndWait() }
         } else {
             List(selection: $selection) {
                 names
@@ -142,7 +142,7 @@ struct FleetView: View {
             }
             .listSectionSpacing(14)
             .holdReadingsWhileScrolling()
-            .refreshable { fleet.refresh() }
+            .refreshable { await fleet.refreshAndWait() }
         }
     }
 

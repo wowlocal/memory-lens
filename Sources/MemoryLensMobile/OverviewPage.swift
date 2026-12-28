@@ -63,7 +63,7 @@ struct OverviewPage: View {
             .animation(isStill ? nil : .smooth(duration: 0.3), value: focus)
         }
         .holdReadingsWhileScrolling()
-        .refreshable { fleet.refresh() }
+        .refreshable { await fleet.refreshAndWait() }
     }
 
     private func button(_ machine: RemoteMachine, @ViewBuilder label: () -> some View) -> some View {

@@ -151,6 +151,7 @@ final class MemoryMonitor: MachineMonitor {
 
     func refreshNow() {
         sampleSystem()
+        guard section != .disk else { return }
         sampleProcesses()
         samplePrivileged()
     }

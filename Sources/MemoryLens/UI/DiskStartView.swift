@@ -17,6 +17,7 @@ final class DiskPlacesView: NSStackView {
 
     var onChoose: ((Place) -> Void)?
     private let list = NSStackView()
+    private var volumeButtons: [String: DiskPlaceButton] = [:]
     private let folderTitle = NSTextField.label("Часто занимают место", size: 14, weight: .semibold)
     private let folderList = NSStackView()
     private let age = NSTextField.label(size: 13, color: .secondaryLabelColor)
@@ -79,6 +80,7 @@ final class DiskPlacesView: NSStackView {
     func show(_ places: [Place], folders: [Place], counted: String?) {
         age.stringValue = counted ?? "Размеры папок ещё не посчитаны"
         recount.title = counted == nil ? "Посчитать" : "Пересчитать всё"
+        volumeButtons.removeAll(keepingCapacity: true)
         (list.arrangedSubviews + folderList.arrangedSubviews).forEach { $0.removeFromSuperview() }
         folderTitle.isHidden = folders.isEmpty
         folderList.isHidden = folders.isEmpty
@@ -97,14 +99,30 @@ final class DiskPlacesView: NSStackView {
         }
         for place in places {
             let card = DiskPlaceButton(place)
+            if place.used != nil { volumeButtons[place.path] = card }
             card.onClick = { [weak self] in self?.onChoose?(place) }
             list.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
     }
+
+    func updateVolume(_ place: Place) { volumeButtons[place.path]?.updateVolume(place) }
 }
 
 private final class DiskPlaceButton: HoverButton {
+    private var capacity: NSTextField?
+    private var meter: FillBar?
+
+    func updateVolume(_ place: DiskPlacesView.Place) {
+        guard let used = place.used, let capacity, let meter else { return }
+        if capacity.stringValue != place.detail {
+            capacity.show(place.detail)
+            setAccessibilityLabel("\(place.title). \(place.detail)")
+        }
+        meter.fraction = used
+        meter.color = used > 0.9 ? .systemOrange : Palette.anonymous
+    }
+
     init(_ place: DiskPlacesView.Place, isCompact: Bool = false) {
         super.init(radius: isCompact ? 10 : 14)
         setAccessibilityLabel("\(place.title). \(place.detail)")
@@ -122,11 +140,16 @@ private final class DiskPlaceButton: HoverButton {
         text.orientation = .vertical
         text.alignment = .leading
         text.spacing = 4
-        if let used = place.used {
+        if place.used != nil {
             let bar = FillBar(height: 6)
-            bar.fraction = used
-            // Little room left is worth noticing before anything is scanned.
-            bar.color = used > 0.9 ? .systemOrange : Palette.anonymous
+            meter = bar
+            capacity = detail
+            detail.maximumNumberOfLines = 2
+            detail.usesSingleLineMode = false
+            detail.cell?.wraps = true
+            detail.lineBreakMode = .byWordWrapping
+            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            updateVolume(place)
             text.insertArrangedSubview(bar, at: 1)
             text.setCustomSpacing(8, after: name)
             text.setCustomSpacing(7, after: bar)

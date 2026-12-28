@@ -39,7 +39,7 @@ struct MachineView: View {
         .navigationTitle(machine.name)
         .navigationSubtitle(subtitle)
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
-        .refreshable { fleet.refresh() }
+        .refreshable { await fleet.refreshAndWait(machine) }
         .navigationDestination(item: $selectedProgram) { GroupView(machine: machine, groupID: $0) }
         .navigationDestination(for: ProcessGroup.ID.self) { GroupView(machine: machine, groupID: $0) }
     }

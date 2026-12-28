@@ -215,6 +215,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             }
         } else if section == .overview {
             overview.updateReadings()
+        } else if section == .disk, readings.system != nil {
+            disks.updateCapacity(monitor.sample)
         }
         refreshHistoryIfDue()
         pressureView.update(monitor.system?.pressure)
@@ -596,12 +598,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { monitor.isActive = true }
         #endif
         updateComputerList()
+        if !wasActive, monitor.isActive, section == .disk { disks.activate() }
         if wasActive != monitor.isActive { onVisibility?() }
     }
 
     // MARK: Actions
 
-    @objc func refresh(_ sender: Any?) { section == .disk ? disks.rescan() : monitor.refreshNow() }
+    @objc func refresh(_ sender: Any?) {
+        if section == .overview, !sidebarItem.isCollapsed, let fleet = fleetCoordinator?()?.fleet {
+            fleet.refresh()
+            if monitor.isLocal { monitor.refreshNow() }
+        } else {
+            monitor.refreshNow()
+        }
+        if section == .disk { disks.rescan() }
+    }
     @objc func goUp(_ sender: Any?) { if section == .disk { disks.goUp(sender) } }
 
     @objc func focusSearch(_ sender: Any?) {

@@ -1,6 +1,11 @@
 import AppKit
 import LensWire
 import MemoryLensCore
+import MemoryLensFleet
+
+private final class DiskPlacesDocument: NSView {
+    override var isFlipped: Bool { true }
+}
 
 /// What fills a disk. The machine scans itself; only the folder on screen is asked for.
 @MainActor
@@ -8,6 +13,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let monitor: any MachineMonitor
     private let placesButton = NSButton()
     private let places = DiskPlacesView()
+    private let placesScroll = NSScrollView()
     private let progress = DiskProgressView()
     /// The path, the legend, the map and the list. Out of sight until there is a folder to show.
     private var parts: [NSView] = []
@@ -23,6 +29,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let warning = NSTextField.label(size: 12, color: .secondaryLabelColor)
 
     private var volumes: [DiskReply.Volume] = []
+    private var loadingVolumes = false
     private var folders: [DiskReply.Place] = []
     private var home = "/"
     /// Path of the program macOS keeps out of some folders, or empty.
@@ -142,8 +149,22 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             constraint.priority = .defaultHigh
             return constraint
         }
+        // Keep short lists centered, but let a long list of volumes and
+        // large directories scroll inside the card at the minimum window size.
+        let document = DiskPlacesDocument()
+        placesScroll.hasVerticalScroller = true
+        placesScroll.autohidesScrollers = true
+        placesScroll.automaticallyAdjustsContentInsets = false
+        placesScroll.drawsBackground = false
+        placesScroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        places.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(places)
+        let viewport = placesScroll.contentView
+        let fitHeight = document.heightAnchor.constraint(equalTo: viewport.heightAnchor)
+        fitHeight.priority = .init(1)
         let body = NSView()
-        for view in [map, scroll, overlay, places, progress] as [NSView] {
+        for view in [map, scroll, overlay, placesScroll, progress] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(view)
         }
@@ -154,8 +175,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: body.topAnchor), scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             scroll.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.42),
-            places.centerXAnchor.constraint(equalTo: body.centerXAnchor), places.centerYAnchor.constraint(equalTo: body.centerYAnchor),
-            preferred(places.widthAnchor.constraint(equalToConstant: 560)), places.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor),
+            placesScroll.leadingAnchor.constraint(equalTo: body.leadingAnchor), placesScroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            placesScroll.topAnchor.constraint(equalTo: body.topAnchor), placesScroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            document.leadingAnchor.constraint(equalTo: viewport.leadingAnchor), document.topAnchor.constraint(equalTo: viewport.topAnchor),
+            document.widthAnchor.constraint(equalTo: viewport.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor), fitHeight,
+            places.centerXAnchor.constraint(equalTo: document.centerXAnchor), places.centerYAnchor.constraint(equalTo: document.centerYAnchor),
+            places.topAnchor.constraint(greaterThanOrEqualTo: document.topAnchor, constant: 8),
+            preferred(places.widthAnchor.constraint(equalToConstant: 560)), places.widthAnchor.constraint(lessThanOrEqualTo: document.widthAnchor),
             progress.centerXAnchor.constraint(equalTo: body.centerXAnchor), progress.centerYAnchor.constraint(equalTo: body.centerYAnchor),
             overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
         ])
@@ -189,11 +216,18 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Nothing is scanned until this section is opened, and then only after a click.
     func activate() {
-        guard volumes.isEmpty else { return }
-        wait("Узнаём, какие есть диски…")
+        guard !loadingVolumes, pending == nil, folder == nil, volumes.isEmpty || !places.isHidden else { return }
+        if volumes.isEmpty { wait("Узнаём, какие есть диски…") }
+        loadingVolumes = true
         monitor.browse("", refresh: false) { [weak self] reply in
             guard let self else { return }
-            guard case let .volumes(volumes, home, folders, lacksAccess) = reply else { return fail() }
+            loadingVolumes = false
+            guard pending == nil, folder == nil else { return }
+            guard case let .volumes(volumes, home, folders, lacksAccess) = reply else {
+                if self.volumes.isEmpty { fail() }
+                return
+            }
+            if self.folders != folders { seen = [:] }
             self.volumes = volumes
             self.folders = folders
             self.home = home
@@ -202,8 +236,28 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    /// Only the root volume is in the live system stream. Updating its
+    /// single row must not launch a disk worker or replace an ongoing scan.
+    func updateCapacity(_ sample: SystemSample?) {
+        guard let index = volumes.firstIndex(where: { $0.path == "/" }) else { return }
+        let current = volumes[index].updatingRoot(from: sample)
+        guard current != volumes[index] else { return }
+        volumes[index] = current
+        if !places.isHidden { places.updateVolume(diskPlace(current)) }
+    }
+
+    private func diskPlace(_ volume: DiskReply.Volume) -> DiskPlacesView.Place {
+        let usage = volume.usage
+        let detail = "Занято \(usage.amount) · \(usage.note)"
+        return .init(title: volume.name.isEmpty ? "Весь диск" : volume.name,
+                     detail: volume.estimate.map { detail + "\n" + $0 } ?? detail,
+                     symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill",
+                     path: volume.path, used: usage.fraction)
+    }
+
     /// Puts one of the states on screen: the places, a scan, a message, or with nil the folder.
     private func display(_ state: NSView?) {
+        placesScroll.isHidden = state !== places
         for view in [places, progress, overlay] as [NSView] { view.isHidden = view !== state }
         parts.forEach { $0.isHidden = state != nil }
         // A folder that cannot be read must leave a way back to the other places.
@@ -216,16 +270,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         folder = nil
         show()
         func known(_ kind: DiskReply.Place.Kind) -> DiskReply.Place? { folders.first { $0.kind == kind } }
-        let main = known(.home).map { "\(home) · \(Format.bytes($0.allocated ?? 0)), посчитано \(Format.age(since: $0.scannedAt))" } ?? home
+        let main = known(.home).map { "\(home) · \(Format.diskBytes($0.allocated ?? 0)), посчитано \(Format.age(since: $0.scannedAt))" } ?? home
         let counted = known(.wholeDisk) ?? known(.home)
-        places.show([.init(title: "Домашняя папка", detail: main, symbol: "house.fill", path: home, used: nil)] + volumes.map { volume in
-            let used = volume.total - min(volume.free, volume.total)
-            return .init(title: volume.name.isEmpty ? "Весь диск" : volume.name,
-                         detail: "Занято \(Format.bytes(used)) из \(Format.bytes(volume.total)) · свободно \(Format.bytes(volume.free))",
-                         symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill", path: volume.path,
-                         used: volume.total > 0 ? Double(used) / Double(volume.total) : 0)
-        }, folders: folders.filter { $0.kind != .home && $0.kind != .wholeDisk }.map { folder in
-            .init(title: folder.title, detail: folder.allocated.map(Format.bytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil,
+        places.show([.init(title: "Домашняя папка", detail: main, symbol: "house.fill", path: home, used: nil)] + volumes.map(diskPlace),
+        folders: folders.filter { $0.kind != .home && $0.kind != .wholeDisk }.map { folder in
+            .init(title: folder.title, detail: folder.allocated.map(Format.diskBytes) ?? "", symbol: folder.symbol, path: folder.path, used: nil,
                   hint: DiskReply.Origin.list(folder.path) == nil ? nil : folder.shortPath(home: home))
         }, counted: counted.map { "Размеры посчитаны \(Format.age(since: $0.scannedAt))" })
         places.lacksAccess = !lacksAccess.isEmpty
@@ -254,6 +303,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func choose(_ place: DiskPlacesView.Place) {
+        loadingVolumes = false
         root = place.path
         rootName = place.title
         expected = volumes.first { $0.path == place.path }.map { $0.total - min($0.free, $0.total) }
@@ -275,7 +325,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     #endif
 
     @objc private func start() { load(root) }
-    @objc private func choosePlace() { isGrowing ? cancelScan() : offer() }
+    @objc private func choosePlace() {
+        if isGrowing { return cancelScan() }
+        offer()
+        activate()
+    }
 
     @objc func rescan() {
         guard !isGrowing else { return }
@@ -298,6 +352,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Counts a folder again. The old sizes stay on screen until the new ones are there.
     private func recount(_ path: String) {
+        loadingVolumes = false
         let shown = folder?.path
         report(path, files: 0, allocated: 0)
         pending = path
@@ -439,7 +494,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             summary.stringValue = ""
             return
         }
-        summary.stringValue = "\(Format.bytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
+        summary.stringValue = "\(Format.diskBytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
 
         var path = "", steps: [(String, String)] = [("/", "/")]
         for part in folder.path.split(separator: "/") {

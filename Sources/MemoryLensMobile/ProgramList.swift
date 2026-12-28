@@ -16,7 +16,7 @@ struct ProgramList: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ProgramTable {
         let table = ProgramTable(machine: machine, section: $section)
         table.open = { selection = $0 }
-        table.refresh = { fleet.refresh() }
+        table.refresh = { await fleet.refreshAndWait(machine) }
         return table
     }
 
@@ -57,7 +57,7 @@ private struct ProgramHeader: View {
 @MainActor
 final class ProgramTable: UITableViewController {
     var open: ((ProcessGroup.ID) -> Void)?
-    var refresh: (() -> Void)?
+    var refresh: (() async -> Void)?
     private let machine: RemoteMachine
     private let header: UIHostingController<ProgramHeader>
     private var headerWidth: CGFloat = 0
@@ -107,8 +107,10 @@ final class ProgramTable: UITableViewController {
     }
 
     @objc private func reloadReadings() {
-        refresh?()
-        refreshControl?.endRefreshing()
+        Task { [weak self] in
+            await self?.refresh?()
+            self?.refreshControl?.endRefreshing()
+        }
     }
 
     override func preferredContentSizeDidChange(forChildContentContainer container: any UIContentContainer) {
