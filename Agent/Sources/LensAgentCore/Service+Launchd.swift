@@ -106,9 +106,20 @@ extension Service {
     /// A launchd job does not normally register with the window server. Ask only in
     /// the console user's session. This loads no NSApplication and creates no window.
     static func registerIcon() {
-        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "memory-lens-agent" else { return }
         var uid: uid_t = 0
         guard SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil, uid == getuid() else { return }
+        // LaunchServices looks at the launch path, not the target of a CLI symlink.
+        // Enter the same executable by its kernel-reported bundle path, once. This
+        // keeps the launchd PID and its existing arguments, including custom state.
+        if let path = KernelProcesses.executablePath(for: getpid()),
+           path.hasSuffix("/Tyto Agent.app" + bundleBinary), CommandLine.arguments.first != path {
+            var argv = Array(UnsafeBufferPointer(start: CommandLine.unsafeArgv, count: Int(CommandLine.argc) + 1))
+            path.withCString { name in
+                argv[0] = UnsafeMutablePointer(mutating: name)
+                _ = execv(name, &argv)
+            }
+        }
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "memory-lens-agent" else { return }
         var process = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: UInt32(kCurrentProcess))
         _ = TransformProcessType(&process, ProcessApplicationTransformState(kProcessTransformToUIElementApplication))
     }
