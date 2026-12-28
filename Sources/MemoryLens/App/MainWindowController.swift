@@ -23,8 +23,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
     private let overview: OverviewViewController
-    private let disks: DiskViewController
-    private let agents: AgentsViewController
+    private lazy var disks = DiskViewController(monitor: monitor)
+    private lazy var agents = AgentsViewController(monitor: monitor)
+    private let content = NSViewController()
+    private weak var currentPage: NSViewController?
     private let sidebarItem: NSSplitViewItem
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private var section = MachineSection.overview
@@ -62,13 +64,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             monitor = MemoryMonitor()
         }
         overview = OverviewViewController(monitor: monitor)
-        disks = DiskViewController(monitor: monitor)
-        agents = AgentsViewController(monitor: monitor)
         let lists = NSViewController()
         lists.view = NSView()
-        lists.addChild(sidebar)
-        lists.view.pinned(sidebar.view)
-        sidebar.view.isHidden = true
         sidebarItem = NSSplitViewItem(sidebarWithViewController: lists)
         let frameName = machine == nil ? "MemoryLensMain" : "MemoryLensRemote"
         overviewSidebarKey = frameName + ".showsComputers"
@@ -76,7 +73,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1220, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-            backing: .buffered, defer: false
+            backing: .buffered, defer: true
         )
         super.init(window: window)
 
@@ -84,15 +81,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.maximumThickness = 420
         sidebarItem.canCollapse = true
         sidebarItem.canCollapseFromWindowResize = false
-        let content = NSViewController()
+        sidebarItem.preferredThicknessFraction = 0.25
+        sidebarItem.isCollapsed = !showsComputers
         content.view = NSView()
-        for child in [overview, detail, disks, agents] as [NSViewController] {
-            content.addChild(child)
-            content.view.pinned(child.view)
-        }
-        detail.view.isHidden = true
-        disks.view.isHidden = true
-        agents.view.isHidden = true
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 640
         contentItem.automaticallyAdjustsSafeAreaInsets = true
@@ -110,10 +101,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.delegate = self
         window.setContentSize(NSSize(width: 1220, height: 820))
         if !window.setFrameUsingName(frameName) { window.center() }
-        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames MemoryLensSplit") == nil {
-            splitController.splitView.layoutSubtreeIfNeeded()
-            splitController.splitView.setPosition(310, ofDividerAt: 0)
-        }
         window.setFrameAutosaveName(frameName)
         sidebarItem.isCollapsed = !showsComputers
 
@@ -122,6 +109,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        presentPage(overview)
         sidebarObservation = sidebarItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.sidebarChanged() }
         }
@@ -298,6 +286,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Sections
 
+    /// AppKit lays out every attached glass pane while restoring a window's size,
+    /// including hidden panes. Only mount a page the first time someone needs it.
+    private func presentPage(_ next: NSViewController) {
+        guard currentPage !== next else { return }
+        currentPage?.view.isHidden = true
+        if next.parent == nil {
+            content.addChild(next)
+            content.view.pinned(next.view)
+        }
+        next.view.isHidden = false
+        currentPage = next
+    }
+
     /// `group` is the program to begin with.
     func show(_ section: MachineSection, selecting group: ProcessGroup.ID? = nil) {
         guard section != self.section else { return }
@@ -305,10 +306,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         self.section = section
         sections.selectedSegment = section.rawValue
         monitor.section = section
-        overview.view.isHidden = section != .overview
-        disks.view.isHidden = section != .disk
-        agents.view.isHidden = section != .agents
-        detail.view.isHidden = !section.listsPrograms
+        switch section {
+        case .overview: presentPage(overview)
+        case .disk: presentPage(disks)
+        case .agents: presentPage(agents)
+        case .memory, .cpu, .gpu:
+            // Choose the correct cards before the first layout of the detail page.
+            detail.show(section)
+            presentPage(detail)
+        }
         updateSidebar()
         searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
         if section == .overview {
@@ -320,7 +326,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             agents.activate()
             return showWork()
         }
-        detail.show(section)
         if let readings { detail.update(system: readings.system, latest: monitor.system, history: readings.history) }
         if let metric = section.metric { self.metric = metric }
         selectedGroupID = group
@@ -334,13 +339,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func updateSidebar() {
         adjustingSidebar = true
-        sidebar.view.isHidden = !section.listsPrograms
+        if section.listsPrograms, sidebar.parent == nil {
+            let container = sidebarItem.viewController
+            container.addChild(sidebar)
+            container.view.pinned(sidebar.view)
+        }
+        if sidebar.isViewLoaded { sidebar.view.isHidden = !section.listsPrograms }
         computers?.view.isHidden = section != .overview
         let expanded = section == .overview ? showsComputers : section.listsPrograms && showsPrograms
         if sidebarItem.isCollapsed == expanded { sidebarItem.isCollapsed = !expanded }
         adjustingSidebar = false
         for item in window?.toolbar?.items ?? [] where item.itemIdentifier == .toggleSidebar || item.itemIdentifier == .sidebarTrackingSeparator {
-            item.isHidden = !hasSidebar
+            if item.isHidden == hasSidebar { item.isHidden = !hasSidebar }
         }
         updateComputerList()
     }

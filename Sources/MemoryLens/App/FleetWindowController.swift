@@ -30,7 +30,7 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         self.coordinator = coordinator
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 620),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
+                              backing: .buffered, defer: true)
         super.init(window: window)
         window.title = "Компьютеры"
         window.titlebarAppearsTransparent = true
@@ -39,13 +39,13 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         window.delegate = self
-        window.contentView = makeContent()
         if !window.setFrameUsingName("MemoryLensFleet") { window.center() }
         window.setFrameAutosaveName("MemoryLensFleet")
         let toolbar = NSToolbar(identifier: "MemoryLensFleetToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
+        window.contentView = makeContent()
     }
 
     @available(*, unavailable)

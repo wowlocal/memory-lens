@@ -38,6 +38,7 @@ final class AgentsViewController: NSViewController {
     private var bottom = NSLayoutConstraint()
     private var gap: CGFloat = 18
     private var board: WorkBoard?
+    private var measurement: Task<Void, Never>?
 
     init(monitor: any MachineMonitor) {
         self.monitor = monitor
@@ -135,8 +136,12 @@ final class AgentsViewController: NSViewController {
     func activate() { setup?.refresh() }
 
     func update(_ report: WorkReport?, snapshot: ProcessSnapshot?, memory: PhysicalMemory?) {
+        measurement?.cancel()
         guard let report, let snapshot else { return show(nil, memory: memory) }
-        show(WorkBoard(report, processes: snapshot.groups.flatMap(\.processes)), memory: memory)
+        measurement = Task { [weak self] in
+            guard let board = await WorkBoard.make(report, snapshot: snapshot), !Task.isCancelled else { return }
+            self?.show(board, memory: memory)
+        }
     }
 
     private func show(_ board: WorkBoard?, memory: PhysicalMemory?) {

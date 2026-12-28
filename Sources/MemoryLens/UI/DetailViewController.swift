@@ -66,10 +66,13 @@ final class DetailViewController: NSViewController {
         self.section = section
         guard isViewLoaded || !memoryLayout.isEmpty else { return }
         let isMemory = section == .memory
-        NSLayoutConstraint.deactivate(isMemory ? loadLayout : memoryLayout)
-        NSLayoutConstraint.activate(isMemory ? memoryLayout : loadLayout)
-        memoryGlass.forEach { $0.isHidden = !isMemory }
-        loadGlass?.isHidden = isMemory
+        let wanted = isMemory ? memoryLayout : loadLayout
+        if wanted.first?.isActive != true {
+            NSLayoutConstraint.deactivate(isMemory ? loadLayout : memoryLayout)
+            NSLayoutConstraint.activate(wanted)
+            memoryGlass.forEach { $0.isHidden = !isMemory }
+            loadGlass?.isHidden = isMemory
+        }
         if !isMemory { loadCard.show(section) }
         if let metric = section.metric { processPanel.setMetric(metric) }
     }

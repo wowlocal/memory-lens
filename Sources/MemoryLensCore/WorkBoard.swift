@@ -108,6 +108,24 @@ package struct WorkBoard: Equatable, Sendable {
     package init() {}
 
     @MainActor package init(_ report: WorkReport, processes: [ProcessMemory]) {
+        self.init(report, activity: Self.collect(report, processes))
+    }
+
+    /// Walk potentially thousands of PIDs away from the UI. Only the small set
+    /// of resulting rows needs the main actor's localized formatters.
+    @concurrent package static func make(_ report: WorkReport, snapshot: ProcessSnapshot) async -> Self? {
+        guard !Task.isCancelled else { return nil }
+        let activity = collect(report, snapshot.groups.flatMap(\.processes))
+        guard !Task.isCancelled else { return nil }
+        return await Self(report, activity: activity)
+    }
+
+    private struct Activity: Sendable {
+        let usage: WorkUsage
+        let members: [[ProcessMemory]]
+    }
+
+    private static func collect(_ report: WorkReport, _ processes: [ProcessMemory]) -> Activity {
         var members = [[ProcessMemory]](repeating: [], count: report.sessions.count)
         let usage = WorkUsage(report, processes: processes.map {
             .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0,
@@ -115,6 +133,11 @@ package struct WorkBoard: Equatable, Sendable {
         }) { session, offset in
             members[session].append(processes[offset])
         }
+        return Activity(usage: usage, members: members)
+    }
+
+    @MainActor private init(_ report: WorkReport, activity: Activity) {
+        let usage = activity.usage, members = activity.members
         let names = Dictionary(report.devices.map { ($0.resource.key, $0.name) }) { first, _ in first }
         let ports = Self.portLabels(report, members: members)
         isLimited = report.isLimited

@@ -49,15 +49,19 @@ package struct LoadBars: Equatable, Sendable {
 
     /// All machines together, each with its own weight. Every part must be made at the same moment.
     package init(_ parts: [(bars: LoadBars, weight: Double)]) {
-        end = parts.map(\.bars.end).max() ?? 0
+        end = parts.lazy.map(\.bars.end).max() ?? 0
         values = (0..<Self.count).map { bar in
-            let known = parts.compactMap { part in part.bars.values[bar].map { (value: $0, weight: part.weight) } }
-            let weight = known.reduce(0) { $0 + $1.weight }
-            return weight > 0 ? known.reduce(0) { $0 + $1.value * $1.weight } / weight : nil
+            var sum = 0.0, weight = 0.0
+            for part in parts {
+                guard let value = part.bars.values[bar] else { continue }
+                sum += value * part.weight
+                weight += part.weight
+            }
+            return weight > 0 ? sum / weight : nil
         }
     }
 
-    package var peak: Double? { values.compactMap { $0 }.max() }
+    package var peak: Double? { values.lazy.compactMap { $0 }.max() }
     package var average: Double? {
         let known = values.compactMap { $0 }
         return known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
@@ -67,14 +71,20 @@ package struct LoadBars: Equatable, Sendable {
     package func fitted(to width: Double, pitch: Double = 4.5) -> [Double?] {
         let size = [1, 2, 3].first { width * Double($0) / Double(Self.count) >= pitch } ?? 4
         guard size > 1 else { return values }
-        var bars: [Double?] = []
+        let count = Self.count / size
+        var bars = [Double?](repeating: nil, count: count)
         // Joined at round moments too, or every bar would change with each step.
-        for stop in stride(from: (end + size - 1) / size * size, to: end - Self.count, by: -size) {
+        var stop = (end + size - 1) / size * size
+        for i in bars.indices.reversed() {
             let range = max(0, stop - size - end + Self.count)..<min(Self.count, stop - end + Self.count)
-            let known = values[range].compactMap { $0 }
-            bars.append(known.isEmpty ? nil : known.reduce(0, +) / Double(known.count))
+            var sum = 0.0, known = 0
+            for index in range {
+                if let value = values[index] { sum += value; known += 1 }
+            }
+            if known > 0 { bars[i] = sum / Double(known) }
+            stop -= size
         }
-        return bars.prefix(Self.count / size).reversed()
+        return bars
     }
 }
 

@@ -136,6 +136,13 @@ final class FleetSidebarViewController: NSViewController, NSTableViewDataSource,
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: SidebarMachineCell.identifier, owner: nil) as? SidebarMachineCell ?? SidebarMachineCell()
+        cell.onPress = { [weak self, weak cell] in
+            guard let self, let cell else { return false }
+            let index = self.table.row(for: cell)
+            guard self.rows.indices.contains(index) else { return false }
+            self.open(index)
+            return true
+        }
         cell.show(rows[row])
         return cell
     }
@@ -152,6 +159,7 @@ final class FleetSidebarViewController: NSViewController, NSTableViewDataSource,
 
 private final class SidebarMachineCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("sidebarMachine")
+    var onPress: (() -> Bool)?
     private let symbol = NSImageView()
     private let name = NSTextField.label(size: 13, weight: .semibold)
     private let dot = NSImageView(image: Icons.symbol("circle.fill", size: 7))
@@ -174,6 +182,7 @@ private final class SidebarMachineCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+    override func accessibilityPerformPress() -> Bool { onPress?() ?? false }
 
     func show(_ machine: RemoteMachine) {
         if currentSymbol != machine.symbol {

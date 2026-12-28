@@ -155,8 +155,9 @@ final class ResourceColumnView: NSView {
             if isLoad {
                 let axis: CGFloat = isTotal ? 17 : 0
                 picture.frame = CGRect(x: x, y: top, width: rest, height: height - axis)
-                place(legend, x, height - 14, rest / 2, 14)
-                place(now, x + rest / 2, height - 14, rest / 2, 14)
+                let endWidth = min(50, rest * 0.4)
+                place(legend, x, height - 14, rest - endWidth, 14)
+                place(now, x + rest - endWidth, height - 14, endWidth, 14)
             } else {
                 picture.frame = CGRect(x: x, y: top + start + (section == .disk ? 19 : 5), width: rest, height: 24)
                 place(legend, x, start + 34, rest, 28)
