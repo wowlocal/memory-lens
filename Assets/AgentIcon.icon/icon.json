@@ -1,0 +1,79 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.020,0.610,0.565,1.000",
+      "extended-srgb:0.008,0.120,0.214,1.000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.15,
+        "y": 0.03
+      },
+      "stop": {
+        "x": 0.85,
+        "y": 0.97
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Gaze.svg",
+          "name": "Gaze"
+        },
+        {
+          "glass": false,
+          "image-name": "Beacon.svg",
+          "name": "Beacon"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.1
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Face.svg",
+          "name": "Face"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.24
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    },
+    {
+      "layers": [
+        {
+          "glass": true,
+          "image-name": "Plumage.svg",
+          "name": "Plumage"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.34
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.14
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
