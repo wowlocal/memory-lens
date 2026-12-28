@@ -3,10 +3,59 @@ import MemoryLensCore
 import MemoryLensFleet
 
 private extension NSToolbarItem.Identifier {
+    static let listToggle = Self("machineSidebar")
     static let pressure = Self("pressure")
     static let refresh = Self("refresh")
     static let search = Self("search")
     static let sections = Self("sections")
+}
+
+/// Keep the entire name on NSWindow for the Window menu, accessibility
+/// and copy actions. Only the visible heading is fitted to the sidebar.
+private final class MachineHeading: NSView {
+    private let name = NSTextField.label(size: 13, weight: .semibold)
+    private let detail = NSTextField.label(size: 11, weight: .medium, color: .secondaryLabelColor)
+    private var summary = ""
+    private var compact = ""
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 146, height: 52))
+        addSubview(name)
+        addSubview(detail)
+        name.lineBreakMode = .byTruncatingTail
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    func show(_ title: String, summary: String, compact: String) {
+        guard title != name.stringValue || self.summary != summary || self.compact != compact else { return }
+        name.show(title)
+        self.summary = summary
+        self.compact = compact
+        toolTip = [title, summary].filter { !$0.isEmpty }.joined(separator: "\n")
+        name.toolTip = toolTip
+        detail.toolTip = toolTip
+        setAccessibilityLabel(title)
+        setAccessibilityValue(summary)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let leading: CGFloat = 14
+        let width = max(0, bounds.width - leading)
+        let font = detail.font ?? NSFont.systemFont(ofSize: 11)
+        let fits = (summary as NSString).size(withAttributes: [.font: font]).width + 4 <= width
+        detail.show(fits || compact.isEmpty ? summary : compact)
+        let y = floor(bounds.midY)
+        name.frame = NSRect(x: leading, y: y - 1, width: width, height: 17)
+        detail.frame = NSRect(x: leading, y: y - 15, width: width, height: 15)
+    }
 }
 
 /// Use the system toolbar and responder chain, but resize the glass cards once.
@@ -60,6 +109,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private var section = MachineSection.overview
     private let statusView = MachineStatusView()
+    private let heading = MachineHeading()
+    private let listToggle = NSToolbarItem(itemIdentifier: .listToggle)
     private var searchItem: NSSearchToolbarItem?
 
     private var metric: Metric = .physical
@@ -71,6 +122,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let preferences: UserDefaults
     private var showsComputers: Bool
     private var showsPrograms = true
+    /// Disks and Agents start full-width. Opening Computers here doesn't
+    /// change the user's persisted preference on the overview.
+    private var extraSidebars = Set<MachineSection>()
     private var computers: FleetSidebarViewController?
     private var sidebarObservation: NSKeyValueObservation?
     private var adjustingSidebar = false
@@ -128,7 +182,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         splitController.splitView.autosaveName = "MemoryLensSplit"
 
         window.title = machine?.name ?? "Этот Mac"
-        window.subtitle = "Состояние RAM и вклад приложений"
+        window.titleVisibility = .hidden
+        heading.show(window.title, summary: "Ждём замер", compact: "")
         window.contentViewController = splitController
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
@@ -146,6 +201,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .leading
+        accessory.view = heading
+        window.addTitlebarAccessoryViewController(accessory)
+        NotificationCenter.default.addObserver(self, selector: #selector(fitHeading(_:)),
+                                              name: NSSplitView.didResizeSubviewsNotification, object: splitController.splitView)
         sidebarObservation = sidebarItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.sidebarChanged() }
         }
@@ -357,8 +418,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if let cpu = machine?.cpuUse { parts.append("CPU \(Format.percent((cpu * 100).rounded() / 100))") }
         if let gpu = machine?.gpuUse { parts.append("GPU \(Format.percent(gpu))") }
-        let subtitle = parts.joined(separator: " · ")
-        if window?.subtitle != subtitle { window?.subtitle = subtitle }
+        let subtitle = parts.isEmpty ? section.title : parts.joined(separator: " · ")
+        let compact: String
+        if let snapshot, section.listsPrograms || machine == nil {
+            compact = Format.processes(snapshot.processCount) + " · " + Format.plural(snapshot.groups.count, "группа", "группы", "групп")
+        } else if let machine, !machine.isOnline {
+            compact = machine.stateText
+        } else {
+            compact = machine?.info?.systemVersion ?? ""
+        }
+        heading.show(window?.title ?? "", summary: subtitle, compact: compact)
     }
 
     private func showSelectedGroup() {
@@ -434,7 +503,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             overview.updateReadings()
             return showPrograms()
         }
-        if section == .disk { return disks.activate() }
+        if section == .disk {
+            updateSubtitle()
+            return disks.activate()
+        }
         if section == .agents {
             agents.activate()
             return showWork()
@@ -448,7 +520,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Sidebars
 
-    private var hasSidebar: Bool { section == .overview || section.listsPrograms }
+    @objc private func fitHeading(_ notification: Notification) {
+        guard let window else { return }
+        let limit = sidebarItem.isCollapsed ? window.frame.width : sidebarItem.viewController.view.frame.width
+        // Reserve room to the left of the centered picker for the toggle,
+        // its system margins and the gap between the two controls.
+        let pickerWidth = sections.frame.width > 0 ? sections.frame.width : sections.fittingSize.width
+        let end = min(limit - 14, (window.frame.width - pickerWidth) / 2 - 58)
+        let origin = heading.window == nil ? 108 : heading.convert(heading.bounds, to: nil).minX
+        let width = min(390, max(100, floor(end - origin)))
+        if heading.frame.width != width { heading.setFrameSize(NSSize(width: width, height: 52)) }
+    }
+
+    private func describeToggle() {
+        listToggle.toolTip = sidebarItem.isCollapsed ? "Показать боковую панель" : "Скрыть боковую панель"
+    }
 
     private func updateSidebar() {
         adjustingSidebar = true
@@ -459,18 +545,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if memoryList.isViewLoaded { memoryList.view.isHidden = section != .memory }
         if loadList.isViewLoaded { loadList.view.isHidden = section != .cpu && section != .gpu }
-        computers?.view.isHidden = section != .overview
-        let expanded = section == .overview ? showsComputers : section.listsPrograms && showsPrograms
+        computers?.view.isHidden = section.listsPrograms
+        let expanded = switch section {
+        case .overview: showsComputers
+        case .memory, .cpu, .gpu: showsPrograms
+        case .disk, .agents: extraSidebars.contains(section)
+        }
         if sidebarItem.isCollapsed == expanded { sidebarItem.isCollapsed = !expanded }
         adjustingSidebar = false
-        for item in window?.toolbar?.items ?? [] where item.itemIdentifier == .toggleSidebar {
-            item.autovalidates = false
-            item.isEnabled = hasSidebar
-        }
+        describeToggle()
         updateComputerList()
     }
 
-    /// Observing the item covers the system toolbar, the menu and divider drags alike.
+    /// The toolbar, the menu and divider drags share the same state.
     private func sidebarChanged() {
         guard !adjustingSidebar else { return }
         let expanded = !sidebarItem.isCollapsed
@@ -480,13 +567,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         } else if section.listsPrograms {
             showsPrograms = expanded
         } else if expanded {
-            sidebarItem.isCollapsed = true
+            extraSidebars.insert(section)
+        } else {
+            extraSidebars.remove(section)
         }
+        describeToggle()
         updateComputerList()
     }
 
     private func updateComputerList() {
-        guard monitor.isActive, section == .overview, !sidebarItem.isCollapsed else {
+        guard monitor.isActive, !section.listsPrograms, !sidebarItem.isCollapsed else {
             computers?.stop()
             return
         }
@@ -501,7 +591,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     @objc func toggleList(_ sender: Any?) {
-        guard hasSidebar else { return }
         splitController.toggleSidebar(sender)
     }
 
@@ -725,7 +814,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(goUp(_:)): return section == .disk
         case #selector(toggleList(_:)):
             menuItem.title = sidebarItem.isCollapsed ? "Показать боковую панель" : "Скрыть боковую панель"
-            return hasSidebar
+            return true
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
             return monitor.isLocal && section.listsPrograms && detail.processPanel.terminationTargets != nil
         default: break
@@ -749,7 +838,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The toolbar belongs to the window. Tracking the split divider
         // here moved the control under the pointer when the sidebar closed.
-        [.toggleSidebar, .flexibleSpace, .sections, .flexibleSpace, .pressure, .refresh, .search]
+        [.flexibleSpace, .listToggle, .sections, .flexibleSpace, .pressure, .refresh, .search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -759,6 +848,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch identifier {
+        case .listToggle:
+            // A collapsed sidebar is no longer in the responder chain.
+            // Route the toolbar action directly to this window.
+            listToggle.label = "Боковая панель"
+            listToggle.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: listToggle.label)
+            listToggle.target = self
+            listToggle.action = #selector(toggleList(_:))
+            listToggle.autovalidates = false
+            listToggle.visibilityPriority = .user
+            describeToggle()
+            return listToggle
         case .pressure:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.view = statusView

@@ -6,6 +6,36 @@ import Testing
 @testable import MemoryLensFleet
 
 @MainActor @Suite(.serialized) struct SidebarTests {
+    @Test func toolbarCanReopenTheSidebarWithoutAResponderInsideIt() throws {
+        _ = NSApplication.shared
+        let suite = "TytoToggleTests." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let controller = MainWindowController(preferences: prefs)
+        let window = try #require(controller.window)
+        let split = try #require(window.contentViewController as? NSSplitViewController)
+        let sidebar = try #require(split.splitViewItems.first)
+        let item = try #require(window.toolbar?.items.first { $0.action == #selector(MainWindowController.toggleList(_:)) })
+        let action = try #require(item.action)
+        #expect(item.target === controller)
+        var connections = 0
+        controller.fleetCoordinator = { connections += 1; return nil }
+        for page in [MachineSection.overview, .cpu, .memory, .gpu, .overview] {
+            controller.show(page)
+            for _ in 0..<2 {
+                let old = sidebar.isCollapsed
+                window.makeFirstResponder(nil)
+                window.toolbar?.validateVisibleItems()
+                #expect(item.isEnabled)
+                // Invoke the item's actual action, not the controller method.
+                #expect(NSApp.sendAction(action, to: item.target, from: item))
+                #expect(sidebar.isCollapsed != old)
+            }
+        }
+        #expect(sidebar.isCollapsed)
+        #expect(connections == 0)
+    }
+
     @Test func statusUsesTheOpenResourceAndReportsTheWorstKnownConditionInOverview() {
         let gb: UInt64 = 1_000_000_000
         var sample = SystemSample(uptimeMilliseconds: 10, total: 1000, anonymous: 700, compressed: 20,

@@ -476,7 +476,7 @@ struct CLI {
 
 enum AppLocator {
     static var version: String {
-        appURL().flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String } ?? "4.2.1"
+        appURL().flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String } ?? "4.2.2"
     }
 
     /// The app this CLI ships in, a `Tyto.app` beside it, or the one LaunchServices knows.
