@@ -42,7 +42,15 @@ package final class Fleet {
     /// Whether the app is on screen. Everything disconnects while it is not.
     package var isActive = false { didSet { if isActive != oldValue { isActive ? resume() : suspend() } } }
     /// Whether all machines are visible, or only the ones opened in detail.
-    package var showsOverview = true { didSet { if showsOverview != oldValue { updateDemand() } } }
+    package var showsOverview = true {
+        didSet {
+            guard showsOverview != oldValue else { return }
+            updateDemand()
+            #if os(macOS)
+            if isActive { updateSearch() }
+            #endif
+        }
+    }
     /// Whether the overview draws the load of the last minutes. Machines then tell once about the
     /// minutes nobody watched. Their streams stay the same.
     package var overviewShowsLoad = false { didSet { if overviewShowsLoad != oldValue { updateDemand() } } }
@@ -88,7 +96,6 @@ package final class Fleet {
         if Self.isDemo { return }
         #endif
         updateDemand()
-        machines.forEach(start)
         let monitor = NWPathMonitor()
         knowsPath = false
         monitor.pathUpdateHandler = { [weak self] path in
@@ -106,6 +113,18 @@ package final class Fleet {
         }
         monitor.start(queue: .main)
         self.monitor = monitor
+        updateSearch()
+    }
+
+    private func updateSearch() {
+        search?.cancel()
+        #if os(macOS)
+        guard showsOverview else {
+            discovery?.cancel()
+            return
+        }
+        #endif
+        guard discoversMachines else { return }
         search = Task { [weak self] in
             while !Task.isCancelled {
                 if self?.showsOverview == true { self?.discover() }
@@ -139,19 +158,36 @@ package final class Fleet {
     }
 
     func reconnect(_ machine: RemoteMachine) {
-        guard isActive, !machine.isOnline else { return }
+        guard isActive, !machine.isOnline, wantsConnection(to: machine) else { return }
         machine.stop()
         start(machine)
     }
 
     package func refresh() {
-        machines.filter(\.isOnline).forEach { $0.refresh() }
+        machines.filter { $0.isOnline && wantsConnection(to: $0) }.forEach { $0.refresh() }
         reconnect()
         discover(retryingAll: true)
     }
 
+    private func wantsConnection(to machine: RemoteMachine) -> Bool {
+        #if os(macOS)
+        showsOverview || opened[machine.id] != nil
+        #else
+        true
+        #endif
+    }
+
+    /// Keep a warm connection briefly after the last view of a machine disappears.
+    /// An offline machine must not keep trying to connect in the meantime.
+    package func closeIdleConnections() {
+        #if DEBUG
+        if Self.isDemo { return }
+        #endif
+        for machine in machines where !wantsConnection(to: machine) { machine.stop() }
+    }
+
     private func start(_ machine: RemoteMachine) {
-        guard isActive else { return }
+        guard isActive, wantsConnection(to: machine) else { return }
         machine.start(identity: identity, deviceName: deviceName) { [weak self] machine, event in
             switch event {
             case let .welcomed(info): self?.update(machine, from: info)
@@ -162,12 +198,21 @@ package final class Fleet {
     }
 
     private func updateDemand() {
+        #if DEBUG
+        if Self.isDemo { return }
+        #endif
         for machine in machines {
             machine.fillsGaps = showsOverview && overviewShowsLoad || opened[machine.id] == .overview
             if let section = opened[machine.id] {
                 machine.demand = .opened(section)
             } else {
                 machine.demand = showsOverview ? .overview(every: .seconds(overviewInterval)) : Demand()
+            }
+            guard isActive else { continue }
+            if wantsConnection(to: machine) {
+                if machine.worker == nil { start(machine) }
+            } else if !machine.isOnline, machine.worker != nil {
+                machine.stop()
             }
         }
     }
@@ -184,7 +229,6 @@ package final class Fleet {
         } else {
             let machine = RemoteMachine(host: host, address: address, ssh: ssh)
             machines.append(machine)
-            start(machine)
         }
         if isShared { sharing.insert(id) }
         sort()

@@ -2,7 +2,6 @@ import AppKit
 import LensWire
 import MemoryLensCore
 import MemoryLensFleet
-import Observation
 
 private extension NSToolbarItem.Identifier {
     static let add = Self("add")
@@ -24,9 +23,8 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
     private var whenFilled: [NSView] = []
     private let empty = NSStackView()
     private var rows: [MachineID] = []
-    private var isUpdateScheduled = false
-    /// Never shown. Reading a machine through it registers interest in the machine.
-    private let probe = MachineCellView()
+    private let observation = FleetObservation()
+    private var isPresented = false
 
     init(coordinator: FleetCoordinator) {
         self.coordinator = coordinator
@@ -48,7 +46,6 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
-        track()
     }
 
     @available(*, unavailable)
@@ -100,7 +97,6 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
         focusControl.setAccessibilityLabel("Что показать подробно")
         focusControl.onChange = { [weak self] in self?.setFocus(OverviewFocus.allCases[$0]) }
         totals.focus = focus
-        fleet.overviewShowsLoad = focus.showsLoad
 
         // The summary is part of the window header. Only computers are inside the list.
         let listLabel = NSTextField.label("По компьютерам", size: 13, weight: .semibold, color: .secondaryLabelColor)
@@ -137,24 +133,6 @@ final class FleetWindowController: NSWindowController, NSWindowDelegate, NSToolb
 // MARK: - Updates
 
 extension FleetWindowController {
-    /// Redraws when anything read during the last redraw changes. Several machines report within
-    /// a moment, so changes are gathered into one pass.
-    private func track() {
-        withObservationTracking { update() } onChange: { [weak self] in
-            Task { @MainActor in self?.scheduleUpdate() }
-        }
-    }
-
-    private func scheduleUpdate() {
-        guard !isUpdateScheduled else { return }
-        isUpdateScheduled = true
-        Task {
-            try? await Task.sleep(for: .milliseconds(150))
-            isUpdateScheduled = false
-            track()
-        }
-    }
-
     private func update() {
         let machines = fleet.machines
         totals.update(fleet)
@@ -163,19 +141,12 @@ extension FleetWindowController {
         window?.subtitle = fleet.storageError ?? Format.plural(machines.count, "компьютер", "компьютера", "компьютеров")
         rows = machines.map(\.id)
         // Any row can show any machine, so a new or renamed one does not rebuild the list.
-        var shown = IndexSet()
+        // The totals already observe the readings of all machines. Offscreen rows
+        // get current readings when AppKit requests them, without building charts here.
         tableView.refreshRows { row in
             guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView else { return }
-            shown.insert(row)
             cell.focus = focus
             cell.configure(machines[row], isHome: machines[row].id == fleet.home)
-        }
-        // Reads the others too, so that a change in any of them is noticed.
-        for (row, machine) in machines.enumerated() where !shown.contains(row) {
-            let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MachineCellView
-            let view = cell ?? probe
-            view.focus = focus
-            view.configure(machine, isHome: machine.id == fleet.home)
         }
     }
 
@@ -217,9 +188,9 @@ extension FleetWindowController {
         UserDefaults.standard.set(focus.rawValue, forKey: OverviewFocus.key)
         focusControl.selected = focus.place
         totals.focus = focus
-        fleet.overviewShowsLoad = focus.showsLoad
+        if observation.isActive { coordinator.overviewVisibility(focus) }
         // Fills the new pictures before they widen, and follows what they are made of.
-        track()
+        observation.refresh()
         let everyRow = IndexSet(integersIn: 0..<tableView.numberOfRows)
         NSAnimationContext.runAnimationGroup { context in
             let isStill = window?.isVisible != true || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -245,20 +216,27 @@ extension FleetWindowController {
     // MARK: Window
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
-    func windowWillClose(_ notification: Notification) { coordinator.overviewVisibility(false) }
+    func windowWillClose(_ notification: Notification) {
+        isPresented = false
+        observation.stop()
+        coordinator.overviewVisibility(nil)
+    }
 
     override func showWindow(_ sender: Any?) {
+        isPresented = true
         super.showWindow(sender)
         updateVisibility()
     }
 
     private func updateVisibility() {
-        guard let window else { return }
-        var isVisible = window.isVisible && window.occlusionState.contains(.visible)
+        guard isPresented, let window else { return }
+        var isVisible = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
         #if DEBUG
         if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { isVisible = true }
         #endif
-        coordinator.overviewVisibility(isVisible)
+        coordinator.overviewVisibility(isVisible ? focus : nil)
+        if isVisible { observation.start { [weak self] in self?.update() } }
+        else { observation.stop() }
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

@@ -28,11 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         holdReadingsWhileScrolling()
         let controller = MainWindowController()
         windowController = controller
-        controller.showWindow(nil)
-        NSApp.activate()
-
+        controller.fleetCoordinator = { [weak self] in self?.coordinator }
         let launchRequest = AppCommand.Request(arguments: CommandLine.arguments)
         if !launchRequest.isEmpty { controller.apply(launchRequest) }
+        controller.showWindow(nil)
+        NSApp.activate()
         // `tyto open …` drives a running app through this notification.
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(AppCommand.notificationName), object: nil, queue: .main
@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         #if DEBUG
         if let window = controller.window { DebugCapture.install(window: window) }
-        if let coordinator, Fleet.isDemo || ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil { DebugCapture.showFleet(coordinator) }
+        if Fleet.isDemo || ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil, let coordinator { DebugCapture.showFleet(coordinator) }
         #endif
     }
 
@@ -115,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(withTitle: "Обновить", action: #selector(MainWindowController.refresh(_:)), keyEquivalent: "r")
         view.addItem(.separator())
         view.addItem(withTitle: "Показать или скрыть боковую панель",
-                     action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
+                     action: #selector(MainWindowController.toggleList(_:)), keyEquivalent: "s")
             .keyEquivalentModifierMask = [.command, .control]
         view.addItem(withTitle: "Полноэкранный режим", action: #selector(NSWindow.toggleFullScreen(_:)),
                      keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]

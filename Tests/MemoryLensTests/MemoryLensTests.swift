@@ -131,6 +131,22 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(MemoryQuery.leaders(in: snapshot, metric: .cpu, count: 9).isEmpty)
 }
 
+@Test func limitedLeadersKeepTheSameOrderAndCutoffAsTheFullRanking() throws {
+    let records = (1...240).map { n in
+        let process = WireProcess(pid: Int32(200 + n), parent: 1, identity: "/usr/bin/worker\(n)",
+                                  footprint: UInt64(n % 17) * mib, compressed: UInt64(n % 7) * mib, cpu: UInt64(n % 19))
+        return ProcessRecord(process, graphics: UInt64(n % 23))
+    }
+    let snapshot = try ProcessSnapshot.build(records)
+    for metric in [Metric.footprint, .compressed, .cpu, .gpu] {
+        let sorted = MemoryQuery.groups(in: snapshot, metric: metric, least: metric.isMemory ? 1 : 10)
+        for limit in [0, 1, 3, 10, 64, 300] {
+            let actual = MemoryQuery.leaders(in: snapshot, metric: metric, count: limit)
+            #expect(actual.map(\.id) == sorted.prefix(limit).map(\.id))
+        }
+    }
+}
+
 @Test func ranksAndFiltersGroupsLikeTheApp() throws {
     let snapshot = try sampleSnapshot()
     #expect(MemoryQuery.groups(in: snapshot, metric: .compressed).map(\.name)

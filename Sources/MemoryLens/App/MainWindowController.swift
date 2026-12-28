@@ -16,7 +16,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The machine this window shows, or nil for this Mac.
     let machine: RemoteMachine?
     var onClose: (() -> Void)?
-    var onVisibility: ((Bool) -> Void)?
+    var onVisibility: (() -> Void)?
+    /// Keep a purely local launch independent of the fleet, its identity and the network.
+    var fleetCoordinator: (() -> FleetCoordinator?)?
     private let splitController = NSSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
@@ -31,8 +33,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private var metric: Metric = .physical
     private var historyLoadedAt = Date.distantPast
-    /// The sections with the whole window hid it, so the others bring it back.
-    private var hidSidebar = true
+    private var appliedTerms: MemoryTerms?
+    private var readings: (system: SystemMemory?, history: [SwapPoint])?
+    private let overviewSidebarKey: String
+    private let preferences: UserDefaults
+    private var showsComputers: Bool
+    private var showsPrograms = true
+    private var computers: FleetSidebarViewController?
+    private var sidebarObservation: NSKeyValueObservation?
+    private var adjustingSidebar = false
+    private var isPresented = false
     private var query = ""
     private var snapshot: ProcessSnapshot?
     private var processError: String?
@@ -43,8 +53,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var pendingGroupQuery: String?
 
     /// Shows this Mac, or another machine through its agent.
-    init(machine: RemoteMachine? = nil, fleet: Fleet? = nil) {
+    init(machine: RemoteMachine? = nil, fleet: Fleet? = nil, preferences: UserDefaults = .standard) {
         self.machine = machine
+        self.preferences = preferences
         if let machine, let fleet {
             monitor = RemoteMonitor(machine: machine, fleet: fleet)
         } else {
@@ -53,8 +64,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         overview = OverviewViewController(monitor: monitor)
         disks = DiskViewController(monitor: monitor)
         agents = AgentsViewController(monitor: monitor)
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        let lists = NSViewController()
+        lists.view = NSView()
+        lists.addChild(sidebar)
+        lists.view.pinned(sidebar.view)
+        sidebar.view.isHidden = true
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: lists)
         let frameName = machine == nil ? "MemoryLensMain" : "MemoryLensRemote"
+        overviewSidebarKey = frameName + ".showsComputers"
+        showsComputers = preferences.bool(forKey: overviewSidebarKey)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1220, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -65,6 +83,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.minimumThickness = 290
         sidebarItem.maximumThickness = 420
         sidebarItem.canCollapse = true
+        sidebarItem.canCollapseFromWindowResize = false
         let content = NSViewController()
         content.view = NSView()
         for child in [overview, detail, disks, agents] as [NSViewController] {
@@ -96,13 +115,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             splitController.splitView.setPosition(310, ofDividerAt: 0)
         }
         window.setFrameAutosaveName(frameName)
-        sidebarItem.isCollapsed = true
+        sidebarItem.isCollapsed = !showsComputers
 
         let toolbar = NSToolbar(identifier: "MemoryLensToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        sidebarObservation = sidebarItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.sidebarChanged() }
+        }
 
         sections.selectedSegment = 0
         sections.target = self
@@ -128,11 +150,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
             applyTerms()
-            detail.update(system: sample, latest: monitor.system, history: history)
+            readings = (sample, history)
+            if section.listsPrograms { detail.update(system: sample, latest: monitor.system, history: history) }
             // Here processes always follow a moment later. An agent sends them only when they changed,
             // and then in the same packet.
-            if !monitor.isLocal { DispatchQueue.main.async { self.reconcileRAM() } }
-            if sample != nil { detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot) }
+            if !monitor.isLocal, section == .memory { DispatchQueue.main.async { self.reconcileRAM() } }
+            if sample != nil {
+                detail.loadCard.update(monitor.sample, cores: monitor.cores, snapshot: snapshot, visible: section == .cpu || section == .gpu)
+            }
             if section == .overview { overview.updateReadings() }
             refreshHistoryIfDue()
             pressureView.update(monitor.system?.pressure)
@@ -153,7 +178,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             switch section {
             case .overview: showPrograms()
             case .agents: showWork()
-            default: rebuildGroups()
+            case .disk: updateSubtitle()
+            case .memory, .cpu, .gpu: rebuildGroups()
             }
         }
     }
@@ -162,9 +188,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     required init?(coder: NSCoder) { fatalError() }
 
     override func showWindow(_ sender: Any?) {
+        isPresented = true
         super.showWindow(sender)
         updateActivity()
-        if section.listsPrograms { sidebar.focus() }
+        if section.listsPrograms && !sidebarItem.isCollapsed { sidebar.focus() }
     }
 
     // MARK: State
@@ -215,10 +242,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// The system behind an agent is known only after it answers.
     private func applyTerms() {
-        detail.setTerms(monitor.terms)
-        pressureView.terms = monitor.terms
+        if appliedTerms != monitor.terms {
+            appliedTerms = monitor.terms
+            detail.setTerms(monitor.terms)
+            pressureView.terms = monitor.terms
+        }
         if let machine {
-            window?.title = machine.name
+            if window?.title != machine.name { window?.title = machine.name }
             updateSubtitle()
         }
     }
@@ -235,7 +265,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if let cpu = machine?.cpuUse { parts.append("CPU \(Format.percent((cpu * 100).rounded() / 100))") }
         if let gpu = machine?.gpuUse { parts.append("GPU \(Format.percent(gpu))") }
-        window?.subtitle = parts.joined(separator: " · ")
+        let subtitle = parts.joined(separator: " · ")
+        if window?.subtitle != subtitle { window?.subtitle = subtitle }
     }
 
     private func showSelectedGroup() {
@@ -278,9 +309,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         disks.view.isHidden = section != .disk
         agents.view.isHidden = section != .agents
         detail.view.isHidden = !section.listsPrograms
-        // Some sections take the whole window. Come back to what the user had before.
-        if !section.listsPrograms, wasListing { hidSidebar = !sidebarItem.isCollapsed }
-        if hidSidebar { sidebarItem.animator().isCollapsed = !section.listsPrograms }
+        updateSidebar()
         searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
         if section == .overview {
             overview.updateReadings()
@@ -292,10 +321,63 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return showWork()
         }
         detail.show(section)
+        if let readings { detail.update(system: readings.system, latest: monitor.system, history: readings.history) }
         if let metric = section.metric { self.metric = metric }
         selectedGroupID = group
         rebuildGroups()
-        if !wasListing, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
+        if !wasListing, !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
+    }
+
+    // MARK: Sidebars
+
+    private var hasSidebar: Bool { section == .overview || section.listsPrograms }
+
+    private func updateSidebar() {
+        adjustingSidebar = true
+        sidebar.view.isHidden = !section.listsPrograms
+        computers?.view.isHidden = section != .overview
+        let expanded = section == .overview ? showsComputers : section.listsPrograms && showsPrograms
+        if sidebarItem.isCollapsed == expanded { sidebarItem.isCollapsed = !expanded }
+        adjustingSidebar = false
+        for item in window?.toolbar?.items ?? [] where item.itemIdentifier == .toggleSidebar || item.itemIdentifier == .sidebarTrackingSeparator {
+            item.isHidden = !hasSidebar
+        }
+        updateComputerList()
+    }
+
+    /// Observing the item covers the system toolbar, the menu and divider drags alike.
+    private func sidebarChanged() {
+        guard !adjustingSidebar else { return }
+        let expanded = !sidebarItem.isCollapsed
+        if section == .overview {
+            showsComputers = expanded
+            preferences.set(expanded, forKey: overviewSidebarKey)
+        } else if section.listsPrograms {
+            showsPrograms = expanded
+        } else if expanded {
+            sidebarItem.isCollapsed = true
+        }
+        updateComputerList()
+    }
+
+    private func updateComputerList() {
+        guard monitor.isActive, section == .overview, !sidebarItem.isCollapsed else {
+            computers?.stop()
+            return
+        }
+        if computers == nil {
+            let list = FleetSidebarViewController()
+            let container = sidebarItem.viewController
+            container.addChild(list)
+            container.view.pinned(list.view)
+            computers = list
+        }
+        computers?.start(fleetCoordinator?())
+    }
+
+    @objc func toggleList(_ sender: Any?) {
+        guard hasSidebar else { return }
+        splitController.toggleSidebar(sender)
     }
 
     private func showPrograms() {
@@ -461,12 +543,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func updateActivity() {
-        guard let window else { return }
-        monitor.isActive = window.isVisible && window.occlusionState.contains(.visible)
+        guard isPresented, let window else { return }
+        let wasActive = monitor.isActive
+        monitor.isActive = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
         #if DEBUG
         if ProcessInfo.processInfo.environment["MEMORY_LENS_ALWAYS_ACTIVE"] != nil { monitor.isActive = true }
         #endif
-        onVisibility?(monitor.isActive)
+        updateComputerList()
+        if wasActive != monitor.isActive { onVisibility?() }
     }
 
     // MARK: Actions
@@ -487,7 +571,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func searchFieldDidEndSearching(_ sender: NSSearchField) {
-        sidebar.focus()
+        if section.listsPrograms && !sidebarItem.isCollapsed { sidebar.focus() }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -496,6 +580,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             menuItem.state = menuItem.tag == section.rawValue ? .on : .off
             if let section = MachineSection(rawValue: menuItem.tag) { menuItem.title = section.title }
         case #selector(goUp(_:)): return section == .disk
+        case #selector(toggleList(_:)):
+            menuItem.title = sidebarItem.isCollapsed ? "Показать боковую панель" : "Скрыть боковую панель"
+            return hasSidebar
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
             return monitor.isLocal && section.listsPrograms && detail.processPanel.terminationTargets != nil
         default: break
@@ -507,7 +594,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateActivity() }
     func windowWillClose(_ notification: Notification) {
+        isPresented = false
         monitor.isActive = false
+        computers?.stop()
         onClose?()
     }
 

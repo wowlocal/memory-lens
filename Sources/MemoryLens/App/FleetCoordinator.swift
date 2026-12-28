@@ -10,15 +10,21 @@ final class FleetCoordinator {
     let fleet: Fleet
     private var overview: FleetWindowController?
     private var windows: [MachineID: MainWindowController] = [:]
-    private var visibleOwners: Set<String> = []
+    private var visibleOverview: OverviewFocus?
+    private var visibleSidebars: Set<ObjectIdentifier> = []
     private var suspension: Task<Void, Never>?
 
     /// Hidden windows stop their streams at once; the connections stay a little longer, so that
     /// switching between windows does not reconnect everything.
-    private static let linger: Duration = .seconds(60)
+    private let linger: Duration
 
-    init() throws {
-        fleet = try Fleet(storage: .standard, deviceName: Host.current().localizedName ?? "Mac")
+    convenience init() throws {
+        try self.init(fleet: Fleet(storage: .standard, deviceName: Host.current().localizedName ?? "Mac"))
+    }
+
+    init(fleet: Fleet, linger: Duration = .seconds(60)) {
+        self.fleet = fleet
+        self.linger = linger
         fleet.showsOverview = false
     }
 
@@ -40,30 +46,42 @@ final class FleetCoordinator {
         }
         let controller = MainWindowController(machine: machine, fleet: fleet)
         windows[machine.id] = controller
-        controller.onVisibility = { [weak self] in self?.setVisible($0, owner: machine.id) }
+        controller.fleetCoordinator = { [weak self] in self }
+        controller.onVisibility = { [weak self] in self?.updateActivity() }
         controller.onClose = { [weak self] in
-            self?.setVisible(false, owner: machine.id)
+            self?.updateActivity()
             self?.windows[machine.id] = nil
         }
         if let section { controller.show(section) }
         controller.showWindow(nil)
     }
 
-    func overviewVisibility(_ isVisible: Bool) {
-        fleet.showsOverview = isVisible
-        setVisible(isVisible, owner: "overview")
+    func overviewVisibility(_ focus: OverviewFocus?) {
+        guard focus != visibleOverview else { return }
+        visibleOverview = focus
+        updateActivity()
     }
 
-    private func setVisible(_ isVisible: Bool, owner: String) {
-        if isVisible { visibleOwners.insert(owner) } else { visibleOwners.remove(owner) }
+    func sidebarVisibility(_ visible: Bool, owner: ObjectIdentifier) {
+        let changed = visible ? visibleSidebars.insert(owner).inserted : visibleSidebars.remove(owner) != nil
+        if changed { updateActivity() }
+    }
+
+    /// The small list needs just the current totals. History is requested only
+    /// by windows that draw charts. Every window shares the same connections.
+    private func updateActivity() {
+        let all = visibleOverview != nil || !visibleSidebars.isEmpty
+        fleet.overviewShowsLoad = visibleOverview?.showsLoad == true
+        fleet.showsOverview = all
         suspension?.cancel()
-        if !visibleOwners.isEmpty {
-            fleet.isActive = true
-        } else if fleet.isActive {
-            suspension = Task { [weak self] in
-                guard (try? await Task.sleep(for: Self.linger)) != nil else { return }
-                self?.fleet.isActive = false
-            }
+        suspension = nil
+        if all || !fleet.opened.isEmpty { fleet.isActive = true }
+        guard !all, fleet.isActive else { return }
+        suspension = Task { [weak self, linger] in
+            guard (try? await Task.sleep(for: linger)) != nil, let self else { return }
+            if fleet.opened.isEmpty { fleet.isActive = false }
+            else { fleet.closeIdleConnections() }
+            suspension = nil
         }
     }
 

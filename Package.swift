@@ -33,7 +33,7 @@ let package = Package(
         // The iPhone and iPad app. `Mobile/` holds the Xcode project that wraps it.
         .target(name: "MemoryLensMobile", dependencies: ["MemoryLensCore", "MemoryLensFleet"]),
         .testTarget(name: "MemoryLensTests", dependencies: [
-            "MemoryLensCore", "MemoryLensFleet", .product(name: "LensAgentCore", package: "MemoryLensAgent"),
+            "MemoryLens", "MemoryLensCore", "MemoryLensFleet", .product(name: "LensAgentCore", package: "MemoryLensAgent"),
         ]),
     ]
 )

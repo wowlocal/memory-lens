@@ -55,6 +55,51 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct FleetTests {
+    #if os(macOS)
+    @Test func aHiddenComputerListDoesNotConnectOrDisturbAnOpenMachine() async throws {
+        let a = try TestAgent("A"), b = try TestAgent("B")
+        defer { a.stop(); b.stop() }
+        let folder = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Pair in a separate session, then simulate launching with a saved list.
+        let setup = try makeFleet("Setup", at: folder)
+        try await setup.pair(try a.link())
+        try await setup.pair(try b.link())
+        setup.isActive = false
+        let fleet = try Fleet(storage: FleetStorage(directory: folder), deviceName: "Mac")
+        fleet.discoversMachines = false
+        fleet.showsOverview = false
+        let first = try #require(fleet.machines.first { $0.name == "A" })
+        let second = try #require(fleet.machines.first { $0.name == "B" })
+        #expect(fleet.machines.allSatisfy { $0.worker == nil })
+        fleet.opened = [first.id: .memory]
+        fleet.isActive = true
+        defer { fleet.isActive = false }
+        try await eventually("an open detail window") { first.snapshot != nil }
+        #expect(second.worker == nil && second.link == nil)
+        let firstConnection = try #require(first.link)
+        fleet.showsOverview = true
+        try await eventually("a summary without process details") { second.memory != nil }
+        #expect(second.demand == .overview(every: .seconds(5)))
+        #expect(!second.fillsGaps && second.snapshot == nil)
+        let connection = try #require(second.link)
+        fleet.showsOverview = false
+        #expect(second.demand == Demand())
+        #expect(first.demand == .opened(.memory) && first.link === firstConnection)
+        fleet.showsOverview = true
+        #expect(second.link === connection)
+        fleet.showsOverview = false
+        fleet.closeIdleConnections()
+        #expect(second.link == nil && second.worker == nil)
+        fleet.reconnect()
+        #expect(second.worker == nil && first.link === firstConnection)
+        fleet.opened = [:]
+        #expect(first.demand == Demand())
+        fleet.closeIdleConnections()
+        #expect(fleet.machines.allSatisfy { $0.link == nil && $0.worker == nil })
+    }
+    #endif
+
     @Test func streamsMemoryAndProcessesOfAPairedMachine() async throws {
         let agent = try TestAgent("mini")
         defer { agent.stop() }

@@ -18,11 +18,13 @@ extension Fleet {
         let addresses = machine.host.addresses.filter(Introduction.isTailnet)
         guard !addresses.isEmpty else { return }
         unanswered[machine.id] = .now + 600
-        Task {
+        machine.accessRequest?.cancel()
+        machine.accessRequest = Task {
             for address in addresses {
+                guard !Task.isCancelled else { return }
                 guard let link = try? await Introducer.introduce(to: address, port: machine.host.port) else { continue }
                 // The address may have moved to another machine of the account.
-                guard link.host.key == machine.host.key, isActive, self.machine(machine.id) != nil else { return }
+                guard !Task.isCancelled, link.host.key == machine.host.key, isActive, self.machine(machine.id) != nil else { return }
                 guard (try? await pair(link)) != nil else { return }
                 return reconnect(machine)
             }
@@ -80,11 +82,19 @@ extension Fleet {
     /// for them, an iPhone or iPad the person's other devices. An address without an agent is
     /// left alone for a while, so a large tailnet stays quiet.
     package func discover(retryingAll: Bool = false) {
+        #if os(macOS)
+        guard showsOverview else { return }
+        #endif
         guard isActive, discoversMachines, discovery == nil else { return }
         if retryingAll { unanswered = [:] }
         followSharedHome()
         discovery = Task {
-            defer { discovery = nil }
+            defer {
+                discovery = nil
+                // A quick reopen may have raced the cancellation of the previous search.
+                if Task.isCancelled, isActive, showsOverview { discover() }
+            }
+            guard !Task.isCancelled else { return }
             let candidates = await candidates().filter { unanswered[$0.address, default: .distantPast] < .now }
             guard !Task.isCancelled, !candidates.isEmpty else { return }
             // On a new Mac some machine may already keep the list of the other devices. Decide

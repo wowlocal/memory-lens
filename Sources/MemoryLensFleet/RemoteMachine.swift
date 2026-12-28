@@ -99,6 +99,7 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored var demand = Demand() { didSet { if demand != oldValue { subscribe() } } }
     @ObservationIgnored var fillsGaps = false { didSet { if fillsGaps != oldValue { fillGap() } } }
     @ObservationIgnored var worker: Task<Void, Never>?
+    @ObservationIgnored var accessRequest: Task<Void, Never>?
     @ObservationIgnored var lastMessage = ContinuousClock.now
     @ObservationIgnored var requests: [UInt64: CheckedContinuation<AgentMessage, any Error>] = [:]
     @ObservationIgnored var nextRequest: UInt64 = 1

@@ -49,6 +49,8 @@ final class LoadCardView: NSView {
     private var section = MachineSection.cpu
     private var live: [HistoryPoint] = []
     private var liveTimes: [TimeInterval] = []
+    private var latest: (sample: SystemSample, cores: [UInt8])?
+    private var needsRecentHistory = true
     private var recorded: [Period: History] = [:]
     private var shown: [HistoryPoint] = []
     private var shownTimes: [TimeInterval] = []
@@ -96,37 +98,51 @@ final class LoadCardView: NSView {
         bars.isHidden = section == .gpu
         chart.color = (section.metric ?? .cpu).color
         if period != .live { onNeedHistory?(period) }
+        if let latest { display(latest.sample, cores: latest.cores) }
         redraw()
     }
 
     /// One live reading, with the programs of the last process sample.
-    func update(_ sample: SystemSample?, cores: [UInt8], snapshot: ProcessSnapshot?) {
+    func update(_ sample: SystemSample?, cores: [UInt8], snapshot: ProcessSnapshot?, visible: Bool) {
         guard let sample else { return }
+        latest = (sample, cores)
         let gpu = sample.gpus.compactMap(\.utilization).max()
         func top(_ metric: Metric) -> [HistoryPoint.Share] {
-            (snapshot?.groups ?? []).compactMap { group in metric.value(group).map { (group.name, $0) } }.filter { $0.1 >= 10 }
-                .sorted { $0.1 > $1.1 }.prefix(History.topCount).map { HistoryPoint.Share(name: $0.0, load: UInt32(clamping: $0.1)) }
+            guard let snapshot else { return [] }
+            return MemoryQuery.leaders(in: snapshot, metric: metric, count: History.topCount, programsOnly: false).map {
+                HistoryPoint.Share(name: $0.name, load: UInt32(clamping: metric.value($0) ?? 0))
+            }
         }
         let now = Date().timeIntervalSince1970
         // Nobody measured here for a while. The agent did.
-        if now - (liveTimes.last ?? 0) > 30 { onNeedHistory?(.live) }
+        if now - (liveTimes.last ?? 0) > 30 { needsRecentHistory = true }
         live.append(HistoryPoint(minute: UInt32(now / 60), cpu: sample.cpu.map { UInt16(clamping: $0) }, gpu: gpu.map { UInt16(clamping: $0 * 10) },
                                  memory: 0, swap: 0, topCPU: top(.cpu), topGPU: top(.gpu)))
         liveTimes.append(now)
         let old = liveTimes.partitioningIndex { $0 >= now - Period.live.length }
         live.removeFirst(old)
         liveTimes.removeFirst(old)
+        // Keep the measurements, but skip chart layout and formatting offscreen.
+        guard visible else { return }
+        display(sample, cores: cores)
+        if period == .live { redraw() }
+    }
 
+    private func display(_ sample: SystemSample, cores: [UInt8]) {
+        if period == .live, needsRecentHistory {
+            needsRecentHistory = false
+            onNeedHistory?(.live)
+        }
         if section == .cpu {
             value.stringValue = sample.cpu.map { Format.percent(Double($0) / 1000) } ?? "—"
             let load = sample.load.map { "средняя нагрузка за минуту \(Format.rate(Double($0) / 100))" }
             details.stringValue = [cores.isEmpty ? nil : Format.plural(cores.count, "ядро", "ядра", "ядер"), load].compactMap { $0 }.joined(separator: " · ")
             bars.loads = cores
         } else {
+            let gpu = sample.gpus.compactMap(\.utilization).max()
             value.stringValue = gpu.map { "\($0) %" } ?? "—"
             details.stringValue = sample.gpus.isEmpty ? "Видеокарта не найдена" : sample.gpus.map(describe).joined(separator: "   ")
         }
-        if period == .live { redraw() }
     }
 
     private func describe(_ gpu: GPUSample) -> String {
@@ -141,11 +157,12 @@ final class LoadCardView: NSView {
 
     func update(_ history: History, for period: Period) {
         recorded[period] = history
-        if period == self.period { redraw() }
+        if period == self.period, !isHiddenOrHasHiddenAncestor { redraw() }
     }
 
     private func changePeriod() {
         hovered = nil
+        if period == .live, let latest { display(latest.sample, cores: latest.cores) }
         redraw()
         if period != .live { onNeedHistory?(period) }
     }

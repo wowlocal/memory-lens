@@ -19,17 +19,20 @@ final class RemoteMonitor: MachineMonitor {
         self.machine = machine
         self.fleet = fleet
         machine.onSystem = { [weak self] in
-            guard let self, let memory = self.machine.memory else { return }
+            guard let self, isActive, let memory = self.machine.memory else { return }
             swapHistory.add(memory)
             onSystem?(memory, swapHistory.points)
         }
         machine.onProcesses = { [weak self] in
-            guard let self, let snapshot = self.machine.snapshot else { return }
+            guard let self, isActive, let snapshot = self.machine.snapshot else { return }
             onProcesses?(.success(snapshot), nil)
         }
-        machine.onWork = { [weak self] in self?.onWork?() }
+        machine.onWork = { [weak self] in
+            guard let self, isActive else { return }
+            onWork?()
+        }
         machine.onState = { [weak self] in
-            guard let self, let problem = self.machine.problem else { return }
+            guard let self, isActive, let problem = self.machine.problem else { return }
             swapHistory.pause()
             onSystem?(nil, swapHistory.points)
             onProcesses?(.failure(RemoteError(message: problem)), nil)
@@ -46,7 +49,13 @@ final class RemoteMonitor: MachineMonitor {
         didSet {
             guard isActive != oldValue else { return }
             fleet.opened[machine.id] = isActive ? section : nil
-            if !isActive { swapHistory.pause() }
+            if isActive {
+                machine.onSystem?()
+                machine.onProcesses?()
+                machine.onState?()
+            } else {
+                swapHistory.pause()
+            }
         }
     }
 

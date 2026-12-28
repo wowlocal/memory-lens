@@ -197,16 +197,37 @@ package enum MemoryQuery {
         return snapshot.groups.filter { matches($0, term) && (!$0.processes.isEmpty || metric.value($0) != nil) && (least == 0 || (metric.value($0) ?? 0) >= least || $0.id == kept) }.sorted { lhs, rhs in
             let a = metric.value(lhs) ?? 0, b = metric.value(rhs) ?? 0
             if a != b { return a > b }
-            let order = lhs.name.localizedStandardCompare(rhs.name)
-            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+            return byName(lhs, rhs)
         }
     }
 
-    /// The programs that take the most, for a summary. What stands for no program is left out.
-    package static func leaders(in snapshot: ProcessSnapshot, metric: Metric, count: Int) -> [ProcessGroup] {
-        // A load is counted in thousandths of a core. Less than a hundredth is no load.
+    private static func byName(_ lhs: ProcessGroup, _ rhs: ProcessGroup) -> Bool {
+        let order = lhs.name.localizedStandardCompare(rhs.name)
+        return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+    }
+
+    /// Only three to ten groups fit a summary. Once full, skip all readings below
+    /// the last visible one without sorting or comparing the names of the rest.
+    package static func leaders(in snapshot: ProcessSnapshot, metric: Metric, count: Int, programsOnly: Bool = true) -> [ProcessGroup] {
+        guard count > 0 else { return [] }
         let least: UInt64 = metric.isMemory ? 1 : 10
-        return Array(groups(in: snapshot, metric: metric, least: least).lazy.filter { !$0.processes.isEmpty }.prefix(count))
+        var best: [(group: ProcessGroup, value: UInt64)] = []
+        best.reserveCapacity(min(snapshot.groups.count, count))
+        var cutoff = least
+        for group in snapshot.groups {
+            guard !programsOnly || !group.processes.isEmpty, let value = metric.value(group), value >= cutoff else { continue }
+            var index = best.count
+            while index > 0 {
+                let other = best[index - 1]
+                guard value > other.value || (value == other.value && byName(group, other.group)) else { break }
+                index -= 1
+            }
+            guard index < count else { continue }
+            if best.count == count { best.removeLast() }
+            best.insert((group, value), at: index)
+            if best.count == count { cutoff = best[count - 1].value }
+        }
+        return best.map(\.group)
     }
 
     /// Processes of a group shown for a search: all of them when the group name matches,

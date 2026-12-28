@@ -22,6 +22,14 @@ extension RemoteMachine {
                     }
                 } catch {
                     if Task.isCancelled { return }
+                    #if os(macOS)
+                    // A connection left warm by a hidden window can simply go away.
+                    if demand.intervals.isEmpty {
+                        worker = nil
+                        change(to: .paused)
+                        return
+                    }
+                    #endif
                     change(to: .offline(error as? LinkError ?? .closed))
                     if error as? LinkError == .rejected(.notPaired) { onEvent(self, .refused) }
                     // The first failure is often only a changed network. After the second one say so.
@@ -38,6 +46,8 @@ extension RemoteMachine {
     func stop() {
         worker?.cancel()
         worker = nil
+        accessRequest?.cancel()
+        accessRequest = nil
         disconnect(CancellationError())
         change(to: .paused)
     }
@@ -69,6 +79,7 @@ extension RemoteMachine {
 
         try await withTaskCancellationHandler {
             for try await update in Self.updates(from: link, cores: greeting?.info.cores) {
+                try Task.checkCancellation()
                 lastMessage = .now
                 switch update {
                 case let .message(.welcome(info)):

@@ -82,6 +82,7 @@ final class DetailViewController: NSViewController {
 
     func update(system: SystemMemory?, latest: SystemMemory?, history: [SwapPoint]) {
         backdrop.pressure = latest?.pressure
+        guard section == .memory else { return }
         if let latest {
             ramCard.update(latest.physical)
             swapCard.update(used: latest.swapUsed, history: history, uptime: latest.uptime)
