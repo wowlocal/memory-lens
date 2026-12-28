@@ -95,7 +95,7 @@ struct ResourcePanel: View {
             let style = lines == 1 ? Self.singleLine : NSParagraphStyle.default
             let attr: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: primary ? UIColor.label : UIColor.secondaryLabel, .paragraphStyle: style]
             let value = text as NSString
-            let size = primary ? min(width, ceil(value.size(withAttributes: attr).width)) : width
+            let size = primary || right ? min(width, ceil(value.size(withAttributes: attr).width)) : width
             let rect = CGRect(x: x + (right ? width - size : 0), y: y, width: right ? size : width, height: ceil(font.lineHeight) * CGFloat(lines) + 1)
             value.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attr, context: nil)
             return size

@@ -5,40 +5,20 @@ import MemoryLensCore
 final class DetailViewController: NSViewController {
     let processPanel = ProcessPanelView()
     private let backdrop = AmbientBackgroundView()
-    private let ramCard = RAMCardView()
-    private let swapCard = SwapCardView()
+    private lazy var ramCard = RAMCardView()
+    private lazy var swapCard = SwapCardView()
+    private var terms = MemoryTerms.mac
     let loadCard = LoadCardView()
-    private var memoryLayout: [NSLayoutConstraint] = []
-    private var loadLayout: [NSLayoutConstraint] = []
+    private let stage = NSView()
+    private lazy var processGlass = GlassCard(content: processPanel, padding: NSEdgeInsets(top: 16, left: 14, bottom: 12, right: 14))
     private var memoryGlass: [NSView] = []
     private var loadGlass: NSView?
+    private var headerConstraint: NSLayoutConstraint?
     private var section = MachineSection.memory
 
     override func loadView() {
-        let ramGlass = GlassCard(content: ramCard)
-        let swapGlass = GlassCard(content: swapCard)
-        let processGlass = GlassCard(content: processPanel,
-                                     padding: NSEdgeInsets(top: 16, left: 14, bottom: 12, right: 14))
-
-        // One container: the glass panes share a single sampling pass instead of three.
-        let stage = NSView()
-        let loadGlass = GlassCard(content: loadCard)
-        for glass in [ramGlass, swapGlass, loadGlass, processGlass] { stage.addSubview(glass) }
-        memoryGlass = [ramGlass, swapGlass]
-        self.loadGlass = loadGlass
-        memoryLayout = [processGlass.topAnchor.constraint(equalTo: ramGlass.bottomAnchor, constant: 14)]
-        loadLayout = [processGlass.topAnchor.constraint(equalTo: loadGlass.bottomAnchor, constant: 14)]
+        stage.addSubview(processGlass)
         NSLayoutConstraint.activate([
-            loadGlass.topAnchor.constraint(equalTo: stage.topAnchor),
-            loadGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
-            loadGlass.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
-            ramGlass.topAnchor.constraint(equalTo: stage.topAnchor),
-            ramGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
-            swapGlass.topAnchor.constraint(equalTo: stage.topAnchor),
-            swapGlass.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
-            swapGlass.leadingAnchor.constraint(equalTo: ramGlass.trailingAnchor, constant: 14),
-            swapGlass.widthAnchor.constraint(equalToConstant: 270),
-            swapGlass.heightAnchor.constraint(equalTo: ramGlass.heightAnchor),
             processGlass.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
             processGlass.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
             processGlass.bottomAnchor.constraint(equalTo: stage.bottomAnchor),
@@ -61,15 +41,51 @@ final class DetailViewController: NSViewController {
         show(section)
     }
 
+    // Build the two types of header independently. The memory card has its
+    // own grid of legends, which CPU and GPU would otherwise have to lay out.
+    private func header(memory: Bool) -> NSView {
+        if memory {
+            if let ram = memoryGlass.first { return ram }
+            ramCard.setTerms(terms)
+            swapCard.setTitle(terms.isLinux ? "Swap" : "Swap на SSD")
+            let ram = GlassCard(content: ramCard), swap = GlassCard(content: swapCard)
+            stage.addSubview(ram)
+            stage.addSubview(swap)
+            NSLayoutConstraint.activate([
+                ram.topAnchor.constraint(equalTo: stage.topAnchor),
+                ram.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+                swap.topAnchor.constraint(equalTo: stage.topAnchor),
+                swap.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+                swap.leadingAnchor.constraint(equalTo: ram.trailingAnchor, constant: 14),
+                swap.widthAnchor.constraint(equalToConstant: 270),
+                swap.heightAnchor.constraint(equalTo: ram.heightAnchor),
+            ])
+            memoryGlass = [ram, swap]
+            return ram
+        }
+        if let loadGlass { return loadGlass }
+        let load = GlassCard(content: loadCard)
+        stage.addSubview(load)
+        NSLayoutConstraint.activate([
+            load.topAnchor.constraint(equalTo: stage.topAnchor),
+            load.leadingAnchor.constraint(equalTo: stage.leadingAnchor),
+            load.trailingAnchor.constraint(equalTo: stage.trailingAnchor),
+        ])
+        loadGlass = load
+        return load
+    }
+
     /// Memory, CPU and GPU share this screen; the cards at the top differ.
     func show(_ section: MachineSection) {
-        self.section = section
-        guard isViewLoaded || !memoryLayout.isEmpty else { return }
         let isMemory = section == .memory
-        let wanted = isMemory ? memoryLayout : loadLayout
-        if wanted.first?.isActive != true {
-            NSLayoutConstraint.deactivate(isMemory ? loadLayout : memoryLayout)
-            NSLayoutConstraint.activate(wanted)
+        let changesHeader = (self.section == .memory) != isMemory
+        self.section = section
+        guard isViewLoaded else { return }
+        if changesHeader || headerConstraint == nil {
+            let top = header(memory: isMemory)
+            headerConstraint?.isActive = false
+            headerConstraint = processGlass.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 14)
+            headerConstraint?.isActive = true
             memoryGlass.forEach { $0.isHidden = !isMemory }
             loadGlass?.isHidden = isMemory
         }
@@ -78,9 +94,12 @@ final class DetailViewController: NSViewController {
     }
 
     func setTerms(_ terms: MemoryTerms) {
-        ramCard.setTerms(terms)
+        self.terms = terms
         processPanel.setTerms(terms)
-        swapCard.setTitle(terms.isLinux ? "Swap" : "Swap на SSD")
+        if !memoryGlass.isEmpty {
+            ramCard.setTerms(terms)
+            swapCard.setTitle(terms.isLinux ? "Swap" : "Swap на SSD")
+        }
     }
 
     func update(system: SystemMemory?, latest: SystemMemory?, history: [SwapPoint]) {
