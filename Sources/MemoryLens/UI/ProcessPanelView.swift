@@ -366,7 +366,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             replacingRows = false
             updateChain()
         }
-        let origin = preservePosition ? scrollView.contentView.bounds.origin : .zero
+        let origin = preservePosition && !rows.isEmpty ? scrollView.contentView.bounds.origin : nil
         let selectedPIDs = preservePosition ? Set(selectedProcesses.map(\.id)) : []
         rows = updated
         tableView.refreshRows { [self] row in

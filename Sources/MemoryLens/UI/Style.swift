@@ -62,9 +62,12 @@ extension NSView {
 }
 
 extension NSScrollView {
-    func restoreScrollOrigin(_ origin: NSPoint) {
+    /// AppKit positions the first row below a floating header or toolbar by
+    /// using a negative origin. Ask for the actual top after layout on reset.
+    func restoreScrollOrigin(_ saved: NSPoint?) {
         layoutSubtreeIfNeeded()
         let clip = contentView
+        let origin = saved ?? NSPoint(x: -clip.contentInsets.left, y: -clip.contentInsets.top)
         let destination = clip.constrainBoundsRect(NSRect(origin: origin, size: clip.bounds.size)).origin
         guard clip.bounds.origin != destination else { return }
         clip.scroll(to: destination)

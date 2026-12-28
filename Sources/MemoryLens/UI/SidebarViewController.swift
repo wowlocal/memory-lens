@@ -326,7 +326,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             if tableView.selectedRow != row {
                 tableView.selectRowIndexes([row], byExtendingSelection: false)
             }
-            if revealSelection { tableView.scrollRowToVisible(row) }
+            if revealSelection {
+                if row == 1 { scrollView?.restoreScrollOrigin(nil) }
+                else { tableView.scrollRowToVisible(row) }
+            }
         } else {
             tableView.deselectAll(nil)
         }
