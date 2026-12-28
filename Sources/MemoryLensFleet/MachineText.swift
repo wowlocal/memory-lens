@@ -44,12 +44,13 @@ extension RemoteMachine {
         }
     }
 
+    /// Connection state only. Resource labels come from status(for:).
     package var stateText: String {
         switch state {
         case .paused: "Пауза"
         case .connecting: "Подключаемся…"
         case .online where sample != nil && !hasLiveReading: "Обновляем…"
-        case .online: memory?.pressure?.status ?? "На связи"
+        case .online: "На связи"
         case .offline(.rejected): "Нет доступа"
         case .offline(.localNetworkDenied): "Запрещена локальная сеть"
         case .offline: "Не в сети"

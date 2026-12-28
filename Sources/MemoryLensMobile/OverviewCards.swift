@@ -19,6 +19,7 @@ struct FocusPicker: View {
 /// The name of a machine, its state and something at the end of the line.
 struct MachineTitle<Trailing: View>: View {
     let machine: RemoteMachine
+    let focus: OverviewFocus
     @ViewBuilder var trailing: Trailing
     @ScaledMetric(relativeTo: .title3) private var iconWidth = 32
 
@@ -27,7 +28,7 @@ struct MachineTitle<Trailing: View>: View {
             Image(systemName: machine.symbol).font(.title3).frame(width: iconWidth).foregroundStyle(Color(.label)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(machine.name).font(.headline).lineLimit(1).foregroundStyle(Color(.label))
-                StateLabel(machine: machine)
+                StateLabel(machine: machine, focus: focus)
             }
             Spacer(minLength: 8)
             trailing
@@ -41,7 +42,7 @@ struct MachineCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            MachineTitle(machine: machine) { MachineDisclosure() }
+            MachineTitle(machine: machine, focus: focus) { MachineDisclosure() }
             if machine.sample != nil && machine.state != .offline(.localNetworkDenied) {
                 // The last reading of a machine that went away stays, visibly out of date.
                 ResourceCards(source: .machine(machine), focus: focus).opacity(machine.hasLiveReading ? 1 : 0.5)

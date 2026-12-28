@@ -72,10 +72,10 @@ struct OverviewPage: View {
 
     @ViewBuilder private func tableRow(_ machine: RemoteMachine, nameWidth: CGFloat) -> some View {
         if machine.sample != nil && machine.state != .offline(.localNetworkDenied) {
-            row(.machine(machine), nameWidth: nameWidth) { MachineTitle(machine: machine) {} }.opacity(machine.hasLiveReading ? 1 : 0.5)
+            row(.machine(machine), nameWidth: nameWidth) { MachineTitle(machine: machine, focus: focus) {} }.opacity(machine.hasLiveReading ? 1 : 0.5)
         } else {
             HStack(spacing: 18) {
-                MachineTitle(machine: machine) {}.frame(width: nameWidth)
+                MachineTitle(machine: machine, focus: focus) {}.frame(width: nameWidth)
                 Text(machine.problem ?? "Ждём первый замер…").font(.footnote).foregroundStyle(.secondary)
                 Spacer()
                 MachineDisclosure()

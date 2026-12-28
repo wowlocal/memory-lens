@@ -171,34 +171,42 @@ struct FleetView: View {
         }
     }
 
-    /// Beside the overview or a machine, a name and one number are enough.
+    /// The compact iPad column and the wide overview describe the same
+    /// resource. All has no single percentage that could describe it.
     @ViewBuilder private var names: some View {
         Section {
             Label("Все вместе", systemImage: "chart.bar.fill").tag(Place.overview)
         }
         Section {
             ForEach(fleet.machines) { machine in
-                MachineTitle(machine: machine) {
-                    Text(machine.reading(focus.section ?? .memory).value).font(.subheadline.weight(.semibold)).monospacedDigit()
+                MachineTitle(machine: machine, focus: focus) {
+                    if let section = focus.section, machine.hasLiveReading {
+                        Text(machine.reading(section).value).font(.subheadline.weight(.semibold)).monospacedDigit()
+                    }
                 }
                 .tag(Place.machine(machine.id))
             }
         } header: {
-            Text(focus == .all ? "Память" : focus.title)
+            Text(focus == .all ? "Компьютеры" : focus.title)
         }
     }
 }
 
 struct StateLabel: View {
     let machine: RemoteMachine
+    let focus: OverviewFocus
 
     var body: some View {
+        let status = machine.status(for: focus)
         HStack(spacing: 5) {
-            Image(systemName: machine.isOnline ? "circle.fill" : "circle")
+            Image(systemName: machine.hasLiveReading ? "circle.fill" : "circle")
                 .font(.system(size: 7))
-                .foregroundStyle(machine.isOnline ? Palette.color(machine.memory?.pressure) : Color.secondary)
-            Text(machine.stateText).font(.caption).foregroundStyle(Color(.secondaryLabel)).lineLimit(1).minimumScaleFactor(0.8)
+                .foregroundStyle(machine.hasLiveReading ? Palette.color(status.level) : Color.secondary)
+                .accessibilityHidden(true)
+            Text(status.title).font(.caption).foregroundStyle(Color(.secondaryLabel)).lineLimit(1).minimumScaleFactor(0.8)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(status.help == status.title ? "" : status.help)
     }
 }
 #endif

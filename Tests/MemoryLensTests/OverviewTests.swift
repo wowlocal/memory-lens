@@ -63,6 +63,42 @@ private let now: TimeInterval = 1_800_000_000
     #expect(totals.reading(.cpu).amount == "12 ядер")
 }
 
+@MainActor @Test func computerStatusTracksFocusAndIgnoresReadingsFromAnOldConnection() {
+    let machine = RemoteMachine(host: HostRecord(key: [1], name: "test", port: 1, addresses: []))
+    var sample = SystemSample(uptimeMilliseconds: 10, total: 128, anonymous: 30, compressed: 6, wired: 4,
+                              files: 68, free: 20, pressure: 1, cpu: 160, diskTotal: 4000, diskFree: 1520,
+                              gpus: [.init(name: "Graphics", utilization: 10)])
+    machine.change(to: .online)
+    #expect(machine.status(for: .all).level == nil)
+    machine.record(sample)
+    #expect(machine.status(for: .all).title == "Всё в норме")
+    #expect(machine.status(for: .memory).title == "Память в норме")
+    #expect(machine.status(for: .cpu).title == "CPU в норме")
+    #expect(machine.status(for: .gpu).title == "GPU в норме")
+    #expect(machine.status(for: .disk).title == "Места хватает")
+    sample.cpu = 900
+    sample.diskFree = 80
+    machine.record(sample)
+    #expect(machine.status(for: .all).title == "Диск почти полон")
+    #expect(machine.status(for: .all).level == .critical)
+    #expect(machine.status(for: .cpu).level == .elevated)
+    #expect(machine.status(for: .memory).level == .normal)
+    sample.diskFree = 1520
+    sample.gpus = []
+    machine.record(sample)
+    #expect(machine.status(for: .all).title == "CPU загружен")
+    #expect(machine.status(for: .gpu).level == nil)
+    machine.change(to: .offline(.timedOut))
+    for focus in OverviewFocus.allCases {
+        #expect(machine.status(for: focus).title == "Не в сети")
+        #expect(machine.status(for: focus).level == nil)
+    }
+    machine.invalidatePendingReadings()
+    machine.change(to: .online)
+    #expect(machine.status(for: .cpu).title == "Обновляем…")
+    #expect(machine.status(for: .all).level == nil)
+}
+
 @Test func theFocusWidensOneResource() {
     #expect(MachineSection.resources.map { OverviewFocus.cpu.form(of: $0) } == [.brief, .wide, .brief, .brief])
     #expect(MachineSection.resources.allSatisfy { OverviewFocus.all.form(of: $0) == .full })
