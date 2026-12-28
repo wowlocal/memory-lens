@@ -93,6 +93,34 @@ func withLayerTransaction(duration: CFTimeInterval? = nil, _ body: () -> Void) {
 @MainActor
 enum Icons {
     private static var cache: [String: NSImage] = [:]
+    private static var waiting: [String: [(NSImage) -> Void]] = [:]
+    private static let reader: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "Tyto icons"
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
+
+    /// An application on another computer may refer to a missing path or
+    /// a slow mount. Share the request and only carry pixels back to AppKit.
+    static func resolve(_ group: ProcessGroup, deliver: @escaping (NSImage) -> Void) {
+        let id = group.id
+        guard cache[id] == nil, case let .app(path) = group.kind else { return }
+        waiting[id, default: []].append(deliver)
+        guard waiting[id]?.count == 1 else { return }
+        reader.addOperation {
+            var rect = CGRect(x: 0, y: 0, width: 96, height: 96)
+            let pixels = FileManager.default.fileExists(atPath: path)
+                ? NSWorkspace.shared.icon(forFile: path).cgImage(forProposedRect: &rect, context: nil, hints: nil)
+                : nil
+            DispatchQueue.main.async {
+                let image = pixels.map { NSImage(cgImage: $0, size: NSSize(width: 48, height: 48)) } ?? applicationIcon
+                cache[id] = image
+                waiting.removeValue(forKey: id)?.forEach { $0(image) }
+            }
+        }
+    }
 
     static func icon(for group: ProcessGroup) -> NSImage {
         if let cached = cache[group.id] { return cached }
@@ -105,10 +133,8 @@ enum Icons {
             return icon
         }
         switch group.kind {
-        case let .app(bundlePath):
-            // An app of another machine may not be installed here.
-            image = FileManager.default.fileExists(atPath: bundlePath)
-                ? NSWorkspace.shared.icon(forFile: bundlePath) : applicationIcon
+        case .app:
+            return applicationIcon
         case .simulator:
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iphonesimulator") {
                 image = NSWorkspace.shared.icon(forFile: url.path)
@@ -143,6 +169,18 @@ enum Icons {
 /// A fixed-size icon for live rankings. Changing the image never changes the
 /// layout of the row. AppKit still manages the tint of template symbols.
 final class ProgramIconView: NSView {
+    private var groupID: ProcessGroup.ID?
+    func show(_ group: ProcessGroup) {
+        let id = group.id
+        guard groupID != id else { return }
+        groupID = id
+        image = Icons.icon(for: group)
+        Icons.resolve(group) { [weak self] image in
+            guard let self, self.groupID == id else { return }
+            self.image = image
+        }
+    }
+
     private var symbol: NSImageView?
     var image: NSImage? {
         didSet {

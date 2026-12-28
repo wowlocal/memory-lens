@@ -80,8 +80,14 @@ struct SwapHistory {
     mutating func pause() { previous = nil }
 }
 
-/// Drives sampling. System counters are read on the main thread (under 0.1 ms);
-/// process sampling runs on a background queue. Everything stops while the window is hidden.
+/// One owner for the sampler's mutable baselines. Reading the GPU registry
+/// and the root filesystem must never stall AppKit or wait behind a process scan.
+private actor SystemReader {
+    private let sampler = HostSampler()
+    func read() -> (SystemSample?, [UInt8]) { (sampler.system(), sampler.cores) }
+}
+
+/// Both readers stop scheduling work while the window is hidden.
 @MainActor
 final class MemoryMonitor: MachineMonitor {
     /// Counters and processes are read together, so that the Mac wakes up once for both.
@@ -95,18 +101,23 @@ final class MemoryMonitor: MachineMonitor {
     var onWork: (() -> Void)?
     private(set) var work: WorkReport?
     private var peaks: [ProcessGroup.ID: UInt64] = [:]
+    /// Only read and written on the serial sampling queue.
+    private nonisolated(unsafe) var measuredPeaks: [ProcessGroup.ID: UInt64] = [:]
     func peak(for group: ProcessGroup.ID) -> UInt64? { peaks[group] }
     let workProblem: String? = nil
 
     private(set) var system: SystemMemory?
     private(set) var sample: SystemSample?
-    var cores: [UInt8] { host.cores }
+    private(set) var cores: [UInt8] = []
     var coresUsed: Double? { sample?.cpu.map { Double($0) / 1000 * Double(ProcessInfo.processInfo.activeProcessorCount) } }
     /// What the overview draws as bars: every reading of the last minutes, and the record of the
     /// agent for the time before.
     private var load: [(time: TimeInterval, cpu: Double?, gpu: Double?)] = []
     private var recorded: [HistoryPoint] = []
-    private let host = HostSampler()
+    private let host = SystemReader()
+    private var systemRead: Task<Void, Never>?
+    private var processRead: DispatchWorkItem?
+    private var processRevision = 0
     private var space = DiskSpaceCache()
     private var isReadingSpace = false
     var onCapacity: (() -> Void)?
@@ -136,7 +147,12 @@ final class MemoryMonitor: MachineMonitor {
         didSet {
             guard section != oldValue, isActive else { return }
             if section == .overview || section == .disk { requestCapacity(refresh: true) }
-            guard section != .disk else { return }
+            guard section != .disk else {
+                cancelProcessRead()
+                work = nil
+                return
+            }
+            if section != .agents { work = nil }
             sampleProcesses()
             samplePrivilegedIfDue()
         }
@@ -155,10 +171,8 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     func refreshNow() {
-        sampleSystem(refresh: true)
-        guard section != .disk else { return }
-        sampleProcesses()
-        samplePrivileged()
+        sampleSystem(refresh: true, everything: true)
+        if section != .disk { samplePrivileged() }
     }
 
     func inspect(_ pid: Int32) async -> ProcessInspection? {
@@ -172,9 +186,7 @@ final class MemoryMonitor: MachineMonitor {
             makeTimer(queue: .main, interval: Self.interval, leeway: .milliseconds(300)) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.sampleSystem(refresh: isFirst)
-                    // What was on screen before may be old, so begin with a complete sample.
-                    if isFirst || self.section != .disk { self.sampleProcesses(everything: isFirst) }
+                    self.sampleSystem(refresh: isFirst, everything: isFirst)
                     isFirst = false
                 }
             },
@@ -192,6 +204,9 @@ final class MemoryMonitor: MachineMonitor {
     private func stop() {
         timers.forEach { $0.cancel() }
         timers.removeAll()
+        systemRead?.cancel()
+        systemRead = nil
+        cancelProcessRead()
         swapHistory.pause()
     }
 
@@ -208,8 +223,21 @@ final class MemoryMonitor: MachineMonitor {
 
     // MARK: System
 
-    private func sampleSystem(refresh: Bool = false) {
-        guard var sample = host.system(), let memory = SystemMemory(sample) else {
+    private func sampleSystem(refresh: Bool, everything: Bool) {
+        systemRead?.cancel()
+        systemRead = Task { [weak self, host] in
+            guard !Task.isCancelled else { return }
+            let (sample, cores) = await host.read()
+            guard let self, !Task.isCancelled else { return }
+            self.cores = cores
+            acceptSystem(sample, refresh: refresh)
+            // Attribute RAM and CPU against this interval, never the preceding one.
+            if section != .disk { sampleProcesses(everything: everything) }
+        }
+    }
+
+    private func acceptSystem(_ reading: SystemSample?, refresh: Bool) {
+        guard var sample = reading, let memory = SystemMemory(sample) else {
             publishSystem(nil)
             return
         }
@@ -253,21 +281,32 @@ final class MemoryMonitor: MachineMonitor {
 
     private func publishSystem(_ memory: SystemMemory?) {
         StillGate.shared.perform(key: "local system") { [weak self] in
-            guard let self else { return }
+            guard let self, isActive else { return }
             onSystem?(memory, swapHistory.points)
         }
     }
 
     // MARK: Processes
 
+    private func cancelProcessRead() {
+        processRead?.cancel()
+        processRead = nil
+        processRevision &+= 1
+    }
+
     private func sampleProcesses(everything: Bool = true) {
+        cancelProcessRead()
+        let revision = processRevision
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
         let withOthers = section == .cpu || section == .overview || withWork
         let memory = system?.physical, load = coresUsed, accountCPU = section == .cpu
-        samplingQueue.async { [weak self] in
+        let task = DispatchWorkItem { @Sendable [weak self] in
             self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers,
-                                         withWork: withWork, accountCPU: accountCPU, memory: memory, load: load)
+                                         withWork: withWork, accountCPU: accountCPU, memory: memory, load: load,
+                                         revision: revision)
         }
+        processRead = task
+        samplingQueue.async(execute: task)
     }
 
     private func samplePrivileged() {
@@ -281,25 +320,30 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, withWork: Bool,
-                                                   accountCPU: Bool, memory: PhysicalMemory?, load: Double?) {
+                                                   accountCPU: Bool, memory: PhysicalMemory?, load: Double?, revision: Int) {
         // Dividing the RAM among thousands of processes is no work for the main thread.
         let result = Result { () throws -> ProcessSnapshot in
             let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers, accountCPU: accountCPU)
             return memory.map { raw.reconciled(with: $0, load: load) } ?? raw
         }
+        if case let .success(snapshot) = result {
+            for group in snapshot.groups {
+                if let size = group.physical, size > (measuredPeaks[group.id] ?? 0) { measuredPeaks[group.id] = size }
+            }
+        }
+        let peaks = measuredPeaks
         let work = sampleWorkOnQueue(isWanted: withWork)
         let privilegedError = sampler.privilegedError
         DispatchQueue.main.async { [weak self] in
             // The process callback also redraws the agents. Publish one consistent pair.
             MainActor.assumeIsolated {
-                if let self, case let .success(snapshot) = result {
-                    for group in snapshot.groups {
-                        if let size = group.physical { self.peaks[group.id] = max(self.peaks[group.id] ?? 0, size) }
-                    }
-                }
-                StillGate.shared.perform(key: "processes") {
-                    self?.work = work
-                    self?.onProcesses?(result, privilegedError)
+                guard let self, revision == self.processRevision else { return }
+                self.processRead = nil
+                self.peaks = peaks
+                StillGate.shared.perform(key: "processes") { [weak self] in
+                    guard let self, revision == self.processRevision else { return }
+                    self.work = work
+                    self.onProcesses?(result, privilegedError)
                 }
             }
         }
@@ -327,7 +371,7 @@ final class MemoryMonitor: MachineMonitor {
                 MainActor.assumeIsolated {
                     self?.lastPrivilegedRun = Date()
                     self?.privilegedPause = max(Self.privilegedInterval, cost * 100)
-                    self?.sampleProcesses(everything: false)
+                    if let self, self.isActive, self.section == .memory { self.sampleProcesses(everything: false) }
                 }
             }
         }

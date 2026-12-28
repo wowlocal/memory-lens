@@ -18,8 +18,10 @@ final class DiskPlacesView: NSStackView {
     var onChoose: ((Place) -> Void)?
     private let list = NSStackView()
     private var volumeButtons: [String: DiskPlaceButton] = [:]
+    private var mainButtons: [DiskPlaceButton] = []
+    private var folderButtons: [DiskPlaceButton] = []
     private let folderTitle = NSTextField.label("Часто занимают место", size: 14, weight: .semibold)
-    private let folderList = NSStackView()
+    private let folderList = FolderGrid()
     private let age = NSTextField.label(size: 13, color: .secondaryLabelColor)
     private let recount = NSButton()
     var onRecount: (() -> Void)?
@@ -41,8 +43,6 @@ final class DiskPlacesView: NSStackView {
         let detail = NSTextField.label("Выберите папку или диск", size: 14, color: .secondaryLabelColor)
         list.orientation = .vertical
         list.spacing = 10
-        folderList.orientation = .vertical
-        folderList.spacing = 8
         recount.title = "Пересчитать всё"
         recount.bezelStyle = .glass
         recount.target = self
@@ -93,27 +93,33 @@ final class DiskPlacesView: NSStackView {
     /// `folders` go below in two columns: caches and other places that grow large unnoticed.
     /// `counted` says how old the sizes are, or is nil before the first scan.
     func show(_ places: [Place], folders: [Place], counted: String?) {
-        age.stringValue = counted ?? "Размеры папок ещё не посчитаны"
-        recount.title = counted == nil ? "Посчитать" : "Пересчитать всё"
+        age.show(counted ?? "Размеры папок ещё не посчитаны")
+        let title = counted == nil ? "Посчитать" : "Пересчитать всё"
+        if recount.title != title { recount.title = title }
+        // A new sample usually changes only the free-space or age label.
+        // Keep the existing buttons, tracking areas and stack constraints.
+        if mainButtons.count == places.count, folderButtons.count == folders.count,
+           zip(mainButtons, places).allSatisfy({ $0.matches($1) }),
+           zip(folderButtons, folders).allSatisfy({ $0.matches($1) }) {
+            for (button, place) in zip(mainButtons, places) { button.updateVolume(place) }
+            for (button, place) in zip(folderButtons, folders) { button.updateVolume(place) }
+            return
+        }
         volumeButtons.removeAll(keepingCapacity: true)
-        (list.arrangedSubviews + folderList.arrangedSubviews).forEach { $0.removeFromSuperview() }
+        mainButtons.removeAll(keepingCapacity: true)
+        folderButtons.removeAll(keepingCapacity: true)
+        list.arrangedSubviews.forEach { $0.removeFromSuperview() }
         folderTitle.isHidden = folders.isEmpty
         folderList.isHidden = folders.isEmpty
-        for start in stride(from: 0, to: folders.count, by: 2) {
-            let row = NSStackView()
-            row.spacing = 8
-            row.distribution = .fillEqually
-            for place in folders[start..<min(start + 2, folders.count)] {
-                let button = DiskPlaceButton(place, isCompact: true)
-                button.onClick = { [weak self] in self?.onChoose?(place) }
-                row.addArrangedSubview(button)
-            }
-            if row.arrangedSubviews.count == 1 { row.addArrangedSubview(NSView()) }
-            folderList.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: folderList.widthAnchor).isActive = true
+        for place in folders {
+            let button = DiskPlaceButton(place, isCompact: true)
+            button.onClick = { [weak self] in self?.onChoose?(place) }
+            folderButtons.append(button)
         }
+        folderList.replaceButtons(folderButtons)
         for place in places {
             let card = DiskPlaceButton(place)
+            mainButtons.append(card)
             if place.used != nil { volumeButtons[place.path] = card }
             card.onClick = { [weak self] in self?.onChoose?(place) }
             list.addArrangedSubview(card)
@@ -124,21 +130,59 @@ final class DiskPlacesView: NSStackView {
     func updateVolume(_ place: Place) { volumeButtons[place.path]?.updateVolume(place) }
 }
 
+/// A fixed two-column grid needs only one height for Auto Layout.
+private final class FolderGrid: NSView {
+    override var isFlipped: Bool { true }
+    private var buttons: [NSButton] = []
+
+    func replaceButtons(_ new: [NSButton]) {
+        buttons.forEach { $0.removeFromSuperview() }
+        buttons = new
+        buttons.forEach(addSubview)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let rows = (buttons.count + 1) / 2
+        return NSSize(width: NSView.noIntrinsicMetric, height: CGFloat(max(0, rows * 46 - 8)))
+    }
+
+    override func layout() {
+        super.layout()
+        let width = max(0, floor((bounds.width - 8) / 2))
+        for (index, button) in buttons.enumerated() {
+            button.frame = NSRect(x: index.isMultiple(of: 2) ? 0 : width + 8,
+                                  y: CGFloat(index / 2) * 46, width: width, height: 38)
+        }
+    }
+}
+
 private final class DiskPlaceButton: HoverButton {
+    private let original: DiskPlacesView.Place
     private var capacity: NSTextField?
+    private var compact: (icon: NSImageView, name: NSTextField)?
     private var meter: FillBar?
 
+    func matches(_ place: DiskPlacesView.Place) -> Bool {
+        original.path == place.path && original.title == place.title && original.symbol == place.symbol
+            && original.hint == place.hint && (original.used == nil) == (place.used == nil)
+    }
+
     func updateVolume(_ place: DiskPlacesView.Place) {
-        guard let used = place.used, let capacity, let meter else { return }
+        guard let capacity else { return }
         if capacity.stringValue != place.detail {
             capacity.show(place.detail)
+            if compact != nil { needsLayout = true }
             setAccessibilityLabel("\(place.title). \(place.detail)")
         }
+        guard let used = place.used, let meter else { return }
         meter.fraction = used
         meter.color = used > 0.9 ? .systemOrange : Palette.anonymous
     }
 
     init(_ place: DiskPlacesView.Place, isCompact: Bool = false) {
+        original = place
         super.init(radius: isCompact ? 10 : 14)
         setAccessibilityLabel("\(place.title). \(place.detail)")
         toolTip = place.hint ?? place.path
@@ -151,6 +195,7 @@ private final class DiskPlaceButton: HoverButton {
         icon.contentTintColor = Palette.anonymous
         let name = NSTextField.label(place.title, size: 16, weight: .medium)
         let detail = NSTextField.label(place.detail, size: 13, color: .secondaryLabelColor, monospacedDigits: true)
+        capacity = detail
         let text = NSStackView(views: [name, detail])
         text.orientation = .vertical
         text.alignment = .leading
@@ -158,7 +203,6 @@ private final class DiskPlaceButton: HoverButton {
         if place.used != nil {
             let bar = FillBar(height: 6)
             meter = bar
-            capacity = detail
             detail.maximumNumberOfLines = 3
             detail.usesSingleLineMode = false
             detail.cell?.wraps = true
@@ -192,19 +236,20 @@ private final class DiskPlaceButton: HoverButton {
         icon.contentTintColor = DiskKind.of(place.path, isFolder: true).color
         let name = NSTextField.label(place.title, size: 13, weight: .medium)
         let size = NSTextField.label(place.detail, size: 13, color: .secondaryLabelColor, monospacedDigits: true)
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for view in [icon, name, size] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        }
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 38),
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), icon.widthAnchor.constraint(equalToConstant: 22),
-            name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            name.trailingAnchor.constraint(lessThanOrEqualTo: size.leadingAnchor, constant: -8),
-            size.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-        ])
+        capacity = size
+        size.alignment = .right
+        compact = (icon, name)
+        [icon, name, size].forEach(addSubview)
+    }
+
+    override func layout() {
+        super.layout()
+        guard let compact, let capacity else { return }
+        let width = bounds.width, size = min(ceil(capacity.intrinsicContentSize.width) + 8, max(0, width - 58))
+        let y = floor((bounds.height - 18) / 2)
+        compact.icon.frame = NSRect(x: 12, y: y, width: 22, height: 18)
+        compact.name.frame = NSRect(x: 42, y: y, width: max(0, width - size - 62), height: 18)
+        capacity.frame = NSRect(x: width - 12 - size, y: y, width: size, height: 18)
     }
 
     override func draw(_ dirtyRect: NSRect) {

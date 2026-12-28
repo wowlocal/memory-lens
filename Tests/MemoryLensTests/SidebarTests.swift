@@ -1,10 +1,68 @@
 import AppKit
+import LensWire
 import Testing
 @testable import MemoryLens
 @testable import MemoryLensCore
 @testable import MemoryLensFleet
 
 @MainActor @Suite(.serialized) struct SidebarTests {
+    @Test func statusUsesTheOpenResourceAndReportsTheWorstKnownConditionInOverview() {
+        let gb: UInt64 = 1_000_000_000
+        var sample = SystemSample(uptimeMilliseconds: 10, total: 1000, anonymous: 700, compressed: 20,
+                                  wired: 30, files: 100, free: 150, pressure: 1, cpu: 800, diskTotal: 1000 * gb,
+                                  diskFree: 30 * gb, diskReclaimable: 300 * gb, gpus: [.init(name: "Graphics", utilization: 95)])
+        func status(_ page: MachineSection, work: WorkReport? = nil) -> MachineStatus {
+            MachineStatus.reading(page, sample: sample, memory: SystemMemory(sample), terms: .mac, work: work)
+        }
+        #expect(status(.memory).level == .normal)
+        #expect(status(.cpu).level == .elevated)
+        #expect(status(.gpu).level == .critical)
+        #expect(status(.overview).title == status(.gpu).title)
+        #expect(status(.disk).level == .normal)
+        sample.diskReclaimable = 70 * gb
+        #expect(status(.disk).level == .elevated)
+        sample.diskReclaimable = nil
+        #expect(status(.disk).level == .critical)
+        sample.gpus = []
+        #expect(status(.gpu).level == nil)
+        #expect(status(.overview).title == status(.disk).title)
+        sample.diskFree = 300 * gb
+        sample.cpu = nil
+        #expect(status(.overview).level == nil)
+        sample.cpu = 799
+        #expect(status(.overview).level == .normal)
+        sample.pressure = 4
+        #expect(status(.overview).level == .critical)
+        #expect(status(.cpu).level == .normal)
+        #expect(status(.agents).level == nil)
+        var work = WorkReport(sessions: [.init(kind: "agent"), .init(kind: "agent", state: .ended)])
+        #expect(status(.agents, work: work).title == "1 агент")
+        work.claims = [.init(id: 1, state: .waiting, resources: [], task: "Build",
+                             owner: .init(pid: 8, started: 1), since: 1, expiresAt: 60)]
+        #expect(status(.agents, work: work).level == .elevated)
+    }
+
+    @Test func programListsKeepTheRequestedPIDWhileFilteringInactiveGroups() async throws {
+        let snapshot = try ProcessSnapshot.build([
+            ProcessRecord(pid: 222, parent: 1, path: "/bin/quiet", name: "quiet", footprint: 600, compressed: 10, cpu: 0),
+            ProcessRecord(pid: 333, parent: 1, path: "/bin/busy", name: "busy", footprint: 300, compressed: 50, cpu: 1)
+        ])
+        let quiet = try #require(snapshot.groupID(containing: 222))
+        let memory = try #require(PhysicalMemory(total: 1400, anonymous: 900, compressed: 100, wired: 100, files: 120, free: 180))
+        let cpu = await ProgramList.prepare(snapshot, memory: memory, load: 1, metric: .cpu,
+                                            query: "", keeping: quiet, request: "222")
+        #expect(cpu?.requestedID == quiet)
+        #expect(cpu?.byID[quiet]?.processes.first?.id == 222)
+        #expect(cpu?.bands.isEmpty == true)
+        let ram = await ProgramList.prepare(snapshot, memory: memory, load: 1, metric: .physical,
+                                            query: "", keeping: nil, request: nil)
+        #expect(ram?.total == memory.total - memory.free)
+        #expect(ram?.bands.first?.processCount == 2)
+        let search = await ProgramList.prepare(snapshot, memory: memory, load: nil, metric: .cpu,
+                                               query: "222", keeping: nil, request: nil)
+        #expect(search?.groups.map(\.id) == [quiet])
+    }
+
     @Test func openingAResourceDirectlyDoesNotConstructTheOverview() throws {
         _ = NSApplication.shared
         let suite = "TytoDirectTests." + UUID().uuidString

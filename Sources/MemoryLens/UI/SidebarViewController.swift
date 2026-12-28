@@ -89,7 +89,7 @@ final class GroupCellView: NSTableCellView {
         let amount = metric.value(group)
         let fraction = scale > 0 ? Double(amount ?? 0) / Double(scale) : 0
         name.show(group.name)
-        icon.image = Icons.icon(for: group)
+        icon.show(group)
         value.show(metric.format(amount))
         if metric == .cpu, group.processes.isEmpty {
             detail.show(group.id == "cpu.kernel" ? "оценка" : group.id == "cpu.rest" ? "разница" : "завершены")
@@ -213,6 +213,51 @@ private final class SidebarSizeSectionView: NSTableCellView {
     }
 }
 
+/// A coherent snapshot for both the list and the selected program. Search can
+/// visit thousands of process names, so keep it and the sort off the UI thread.
+struct ProgramList: Sendable {
+    let snapshot: ProcessSnapshot
+    let metric: Metric
+    let groups: [ProcessGroup]
+    let byID: [ProcessGroup.ID: ProcessGroup]
+    let bands: [GroupListSections.Section]
+    let total: UInt64
+    let scale: UInt64
+    let isSearching: Bool
+    let requestedID: ProcessGroup.ID?
+
+    @concurrent static func prepare(_ raw: ProcessSnapshot, memory: PhysicalMemory?, load: Double?, metric: Metric,
+                                    query: String, keeping selected: ProcessGroup.ID?, request: String?) async -> Self? {
+        guard !Task.isCancelled else { return nil }
+        let snapshot: ProcessSnapshot
+        if let memory, raw.memory != memory {
+            snapshot = raw.reconciled(with: memory, load: load)
+        } else {
+            snapshot = raw
+        }
+        let searching = !MemoryQuery.normalized(query).isEmpty
+        let groups = MemoryQuery.groups(in: snapshot, metric: metric, search: query,
+                                        least: metric.isMemory ? 0 : 1, keeping: selected)
+        guard !Task.isCancelled else { return nil }
+        var requestedID: ProcessGroup.ID?
+        if let request {
+            switch MemoryQuery.lookup(request, in: groups) {
+            case let .found(group): requestedID = group.id
+            case let .ambiguous(groups): requestedID = groups.first?.id
+            case .notFound: break
+            }
+        }
+        return Self(
+            snapshot: snapshot, metric: metric, groups: groups,
+            byID: Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) }),
+            bands: metric.isMemory && !searching ? GroupListSections.partition(groups, metric: metric) : [],
+            total: snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) },
+            scale: MemoryQuery.scale(snapshot: snapshot, ranked: groups, metric: metric),
+            isSearching: searching, requestedID: requestedID
+        )
+    }
+}
+
 @MainActor
 final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var onSelect: ((ProcessGroup.ID) -> Void)?
@@ -231,6 +276,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var groupsByID: [ProcessGroup.ID: ProcessGroup] = [:]
     private var rows: [Row] = []
     private var sections: [GroupListSections.Band: GroupListSections.Section] = [:]
+    private var bands: [GroupListSections.Section] = []
     private var metric: Metric = .footprint
     private var scale: UInt64 = 0
     private var metricTotal: UInt64 = 0
@@ -264,24 +310,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         view = scrollView
     }
 
-    func update(groups: [ProcessGroup], metric: Metric, scale: UInt64, header: String,
-                metricTotal: UInt64, isSearching: Bool, selectedID: ProcessGroup.ID?) {
-        let revealSelection = selectedID != displayedSelectionID
-        let metricChanged = metric != self.metric
+    func update(_ list: ProgramList, selectedID: ProcessGroup.ID?, reveal: Bool) {
+        let revealSelection = reveal || selectedID != displayedSelectionID
+        let metricChanged = metric != list.metric
         displayedSelectionID = selectedID
-        self.groups = groups
-        groupsByID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
-        self.metric = metric
-        self.scale = scale
-        self.metricTotal = metricTotal
-        self.isSearching = isSearching
-        headerDetail = header
+        groups = list.groups
+        groupsByID = list.byID
+        metric = list.metric
+        scale = list.scale
+        metricTotal = list.total
+        isSearching = list.isSearching
+        bands = list.bands
+        headerDetail = metric.isMemory || metricTotal > 0
+            ? "\(metric.isMemory ? "занято" : "всего") \(metric.format(metricTotal))" : ""
         updateRows(revealSelection: revealSelection, forceReload: metricChanged)
-    }
-
-    func revealSelectedGroup() {
-        guard let id = displayedSelectionID, let row = rows.firstIndex(of: .group(id)) else { return }
-        tableView.scrollRowToVisible(row)
     }
 
     private func updateRows(revealSelection: Bool, forceReload: Bool = false) {
@@ -293,9 +335,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             sections = [:]
             newRows += groups.map { .group($0.id) }
         } else {
-            let partition = GroupListSections.partition(groups, metric: metric)
-            sections = Dictionary(uniqueKeysWithValues: partition.map { ($0.band, $0) })
-            for section in partition {
+            sections = Dictionary(uniqueKeysWithValues: bands.map { ($0.band, $0) })
+            for section in bands {
                 newRows.append(.section(section.band))
                 if expandedBands.contains(section.band) {
                     newRows += section.groups.map { .group($0.id) }
@@ -306,23 +347,25 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             }
         }
         let old = rows
-        // Loads list only programs, so any row can show any of them.
-        let onlyPrograms = sections.isEmpty && old.count > 1 && newRows.count > 1 && !old.contains { if case .section = $0 { true } else { false } }
-        let canRefresh = !forceReload && (newRows == old || onlyPrograms)
         rows = newRows
 
         isApplyingUpdate = true
         defer { isApplyingUpdate = false }
 
-        if canRefresh {
-            tableView.refreshRows { row in
-                // A bar grows or shrinks only while it belongs to the same program.
-                let isSame = old.indices.contains(row) && old[row] == newRows[row]
-                configure(tableView.view(atColumn: 0, row: row, makeIfNecessary: false), row: row, animated: isSame)
+        // Reorder programs in place. Only rows changing between a band and
+        // a program need a new view, even when a whole section is expanded.
+        var changed = IndexSet()
+        tableView.refreshRows { row in
+            guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { return }
+            switch (rows[row], cell) {
+            case (.header, is SidebarHeaderView), (.group, is GroupCellView), (.section, is SidebarSizeSectionView):
+                let same = !forceReload && old.indices.contains(row) && old[row] == rows[row]
+                configure(cell, row: row, animated: same)
+            default:
+                changed.insert(row)
             }
-        } else {
-            tableView.reloadData()
         }
+        if !changed.isEmpty { tableView.reloadData(forRowIndexes: changed, columnIndexes: [0]) }
 
         if let selectedID = displayedSelectionID, let row = rows.firstIndex(of: .group(selectedID)) {
             if tableView.selectedRow != row {
@@ -338,7 +381,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         // An in-place refresh with the same rows leaves the clip untouched.
         // Avoid forcing an extra layout in the middle of the update.
         if !revealSelection, let origin,
-           !canRefresh || old.count != rows.count || origin != scrollView?.contentView.bounds.origin {
+           old.count != rows.count || origin != scrollView?.contentView.bounds.origin {
             scrollView?.restoreScrollOrigin(origin)
         }
     }

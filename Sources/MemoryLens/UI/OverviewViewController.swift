@@ -170,7 +170,7 @@ private final class ProgramRow: HoverButton {
 
     func show(_ group: ProcessGroup, metric: Metric, largest: UInt64) {
         if group.id != self.group?.id {
-            icon.image = Icons.icon(for: group)
+            icon.show(group)
             name.show(group.name)
         }
         self.group = group

@@ -18,6 +18,17 @@ private final class MachineSplitViewController: NSSplitViewController {
     }
 }
 
+/// The split view settles after the toolbar action returns. Applying the old
+/// width here and then the new one would resize both tables twice per click.
+private final class PageHost: NSView {
+    weak var page: NSView? { didSet { needsLayout = true } }
+
+    override func layout() {
+        super.layout()
+        if let page, page.frame != bounds { page.frame = bounds }
+    }
+}
+
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
     NSMenuItemValidation, NSSearchFieldDelegate {
@@ -29,7 +40,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Keep a purely local launch independent of the fleet, its identity and the network.
     var fleetCoordinator: (() -> FleetCoordinator?)?
     private let splitController = MachineSplitViewController()
-    private let sidebar = SidebarViewController()
+    // RAM has expandable bands, CPU and GPU share a flat list. Switching
+    // resources should not destroy the other list's visible AppKit rows.
+    private let memoryList = SidebarViewController()
+    private let loadList = SidebarViewController()
+    private var sidebar: SidebarViewController { section == .memory ? memoryList : loadList }
     private let detail = DetailViewController()
     private lazy var overview: OverviewViewController = {
         let page = OverviewViewController(monitor: monitor)
@@ -39,6 +54,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private lazy var disks = DiskViewController(monitor: monitor, machine: machine)
     private lazy var agents = AgentsViewController(monitor: monitor)
     private let content = NSViewController()
+    private let pageHost = PageHost()
     private weak var currentPage: NSViewController?
     private let sidebarItem: NSSplitViewItem
     private let sections = NSSegmentedControl(labels: MachineSection.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
@@ -64,7 +80,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var processError: String?
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
-    private var visibleGroups: [ProcessGroup] = []
+    private var displayedList: ProgramList?
+    private var ranking: Task<Void, Never>?
+    private var rankingRevision = 0
+    private var revealGroup = false
+    private var revealPID: Int32?
     /// A group asked for by the CLI, selected once a snapshot can resolve it.
     private var pendingGroupQuery: String?
 
@@ -98,10 +118,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sidebarItem.collapseBehavior = .useConstraints
         sidebarItem.preferredThicknessFraction = 0.25
         sidebarItem.isCollapsed = !showsComputers
-        content.view = NSView()
+        content.view = pageHost
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 640
-        contentItem.automaticallyAdjustsSafeAreaInsets = true
+        // Only the visible page should change its width with the split.
+        contentItem.automaticallyAdjustsSafeAreaInsets = false
         splitController.addSplitViewItem(sidebarItem)
         splitController.addSplitViewItem(contentItem)
         splitController.splitView.autosaveName = "MemoryLensSplit"
@@ -135,20 +156,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sections.setAccessibilityLabel("Раздел")
         for section in MachineSection.allCases { sections.setToolTip("\(section.title) (⌘\(section.rawValue + 1))", forSegment: section.rawValue) }
         detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
-        sidebar.isLocal = monitor.isLocal
         detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
         applyTerms()
-        sidebar.onSelect = { [weak self] id in
-            self?.selectedGroupID = id
-            self?.showSelectedGroup()
+        for list in [memoryList, loadList] {
+            list.isLocal = monitor.isLocal
+            list.onSelect = { [weak self, weak list] id in
+                guard let self, list === sidebar, section.listsPrograms, displayedList?.metric == metric else { return }
+                selectedGroupID = id
+                pendingGroupQuery = nil
+                revealGroup = false
+                revealPID = nil
+                showSelectedGroup()
+            }
+            list.onTerminateGroup = { [weak self] group, force in
+                self?.confirmTermination(group.processes, groupName: group.name, force: force)
+            }
         }
         detail.processPanel.onTerminate = { [weak self] processes, group, force in
             self?.confirmTermination(processes, groupName: group.name, force: force)
         }
         detail.processPanel.onNavigateToProcess = { [weak self] pid in self?.navigateToProcess(pid) }
-        sidebar.onTerminateGroup = { [weak self] group, force in
-            self?.confirmTermination(group.processes, groupName: group.name, force: force)
-        }
         (monitor as? MemoryMonitor)?.onCapacity = { [weak self] in
             guard let self else { return }
             if section == .overview { overview.updateReadings() }
@@ -180,9 +207,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             switch result {
             case let .success(raw):
-                // The list on the left adds up to the RAM card above.
-                let snapshot = raw.memory == nil ? monitor.system.map { raw.reconciled(with: $0.physical, load: monitor.coresUsed) } ?? raw : raw
-                self.snapshot = snapshot
+                snapshot = raw
                 processError = nil
             case let .failure(error):
                 processError = error.localizedDescription
@@ -218,7 +243,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             detail.update(system: readings.system, latest: monitor.system, history: readings.history)
             if section == .memory {
                 // An agent sends processes only when they changed, in the same packet.
-                if !monitor.isLocal { reconcileRAM() }
+                if !monitor.isLocal, let memory = monitor.system?.physical, let snapshot, memory != snapshot.memory {
+                    rebuildGroups()
+                }
             } else if readings.system != nil {
                 detail.loadCard.displayLatest()
             }
@@ -242,7 +269,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                                    work: section == .agents ? monitor.work : nil))
     }
 
+    private func cancelRanking() {
+        ranking?.cancel()
+        ranking = nil
+        rankingRevision &+= 1
+    }
+
     private func rebuildGroups() {
+        guard section.listsPrograms else { return }
+        cancelRanking()
         guard let snapshot else {
             if let processError {
                 detail.processPanel.showStatus("Нет данных о процессах. \(processError)", loading: false)
@@ -252,38 +287,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return
         }
 
-        // Hundreds of idle programs only hide the few that work.
-        visibleGroups = MemoryQuery.groups(in: snapshot, metric: metric, search: query, least: metric.isMemory ? 0 : 1, keeping: selectedGroupID)
-
-        if let pending = pendingGroupQuery {
-            pendingGroupQuery = nil
-            switch MemoryQuery.lookup(pending, in: visibleGroups) {
-            case let .found(group):
-                selectedGroupID = group.id
-                #if DEBUG
-                FileHandle.standardError.write(Data("selected group \(group.name) metric=\(metric.id) search=\(query)\n".utf8))
-                #endif
-            case let .ambiguous(groups): selectedGroupID = groups.first?.id
-            case .notFound: break
+        let revision = rankingRevision
+        let memory = metric.isMemory || snapshot.memory == nil ? monitor.system?.physical : nil
+        let load = monitor.coresUsed
+        ranking = Task { [weak self, metric, query, selectedGroupID, pendingGroupQuery] in
+            guard let list = await ProgramList.prepare(
+                snapshot, memory: memory, load: load, metric: metric, query: query,
+                keeping: selectedGroupID, request: pendingGroupQuery
+            ), !Task.isCancelled, let self else { return }
+            StillGate.shared.perform(key: "rank \(ObjectIdentifier(self))") { [weak self] in
+                // A new sample, search or section can supersede an answer while scrolling.
+                guard let self, revision == self.rankingRevision else { return }
+                self.ranking = nil
+                self.display(list)
             }
         }
+    }
 
-        if selectedGroupID == nil || !visibleGroups.contains(where: { $0.id == selectedGroupID }) {
-            // The file cache is often the largest, but there is little to look at.
-            selectedGroupID = (visibleGroups.first { !$0.processes.isEmpty } ?? visibleGroups.first)?.id
+    private func display(_ list: ProgramList) {
+        snapshot = list.snapshot
+        displayedList = list
+        if pendingGroupQuery != nil {
+            pendingGroupQuery = nil
+            if let id = list.requestedID {
+                selectedGroupID = id
+                #if DEBUG
+                let name = list.byID[id]?.name ?? id
+                FileHandle.standardError.write(Data("selected group \(name) metric=\(metric.id) search=\(query)\n".utf8))
+                #endif
+            }
         }
-
-        let scale = MemoryQuery.scale(snapshot: snapshot, ranked: visibleGroups, metric: metric)
-        let total = metric.isMemory ? snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } : snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) }
-        let header = metric.isMemory || total > 0 ? "\(metric.isMemory ? "занято" : "всего") \(metric.format(total))" : ""
-        sidebar.update(
-            groups: visibleGroups, metric: metric, scale: scale, header: header,
-            metricTotal: total,
-            isSearching: !MemoryQuery.normalized(query).isEmpty,
-            selectedID: selectedGroupID
-        )
+        let target = selectedGroupID
+        if selectedGroupID.flatMap({ list.byID[$0] }) == nil {
+            selectedGroupID = (list.groups.first { !$0.processes.isEmpty } ?? list.groups.first)?.id
+        }
+        let reveal = revealGroup && selectedGroupID == target
+        sidebar.update(list, selectedID: selectedGroupID, reveal: reveal)
         updateSubtitle()
         showSelectedGroup()
+        if reveal, let target, let members = list.byID[target]?.processes,
+           let pid = revealPID ?? (members.count == 1 ? members.first?.id : nil) {
+            detail.processPanel.revealProcess(pid)
+        }
+        revealGroup = false
+        revealPID = nil
     }
 
     /// The system behind an agent is known only after it answers.
@@ -315,14 +362,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func showSelectedGroup() {
-        guard let snapshot else { return }
-        guard let group = visibleGroups.first(where: { $0.id == selectedGroupID }) else {
+        guard let list = displayedList else { return }
+        guard let id = selectedGroupID, let group = list.byID[id] else {
             detail.processPanel.showStatus(emptyText, loading: false)
             return
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, snapshot: snapshot, query: query, peak: monitor.peak(for: group.id) ?? group.physical,
+            group: group, snapshot: list.snapshot, query: query, peak: monitor.peak(for: group.id) ?? group.physical,
             privilegedError: stale ?? privilegedError
         )
     }
@@ -333,26 +380,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return monitor.terms.isLinux ? "Linux не сообщает нагрузку GPU по программам" : "Сейчас никто не использует GPU"
     }
 
-    /// The card and the list are read at different moments. Divide the newest reading anew, so
-    /// that the two always show the same sum.
-    private func reconcileRAM() {
-        guard section == .memory, let memory = monitor.system?.physical, let snapshot, memory != snapshot.memory else { return }
-        self.snapshot = snapshot.reconciled(with: memory)
-        rebuildGroups()
-    }
-
     // MARK: Sections
 
-    /// AppKit lays out every attached glass pane while restoring a window's size,
-    /// including hidden panes. Only mount a page the first time someone needs it.
+    /// Keep the glass hierarchy in the window, but freeze inactive pages.
+    /// Detaching and reattaching it makes AppKit rebuild the glass and cells.
     private func presentPage(_ next: NSViewController) {
         guard currentPage !== next else { return }
         currentPage?.view.isHidden = true
-        // Off-screen controls must not contribute their fitting widths or
-        // lay out entire tables when the split view changes size.
-        currentPage?.view.removeFromSuperview()
-        if next.parent == nil { content.addChild(next) }
-        content.view.pinned(next.view)
+        if next.parent == nil {
+            content.addChild(next)
+            next.view.autoresizingMask = []
+            next.view.frame = pageHost.bounds
+            pageHost.addSubview(next.view)
+        }
+        pageHost.page = next.view
         next.view.isHidden = false
         currentPage = next
     }
@@ -362,6 +403,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         guard section != self.section else { return }
         let previous = self.section
         let wasListing = self.section.listsPrograms
+        cancelRanking()
+        revealGroup = group != nil
+        revealPID = nil
         if group != nil {
             query = ""
             pendingGroupQuery = nil
@@ -371,6 +415,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         self.section = section
         sections.selectedSegment = section.rawValue
         monitor.section = section
+        updateSidebar()
         switch section {
         case .overview: presentPage(overview)
         case .disk: presentPage(disks)
@@ -380,7 +425,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             detail.show(section)
             presentPage(detail)
         }
-        updateSidebar()
         searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
         updateStatus()
         if isPresented, window?.isVisible == true, let backdrop = currentPage?.view as? AmbientBackgroundView {
@@ -399,13 +443,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if let metric = section.metric { self.metric = metric }
         selectedGroupID = group
         rebuildGroups()
-        if let group, group == selectedGroupID {
-            sidebar.revealSelectedGroup()
-            if let members = visibleGroups.first(where: { $0.id == group })?.processes,
-               members.count == 1, let process = members.first,
-               detail.processPanel.revealProcess(process.id) { return }
-        }
-        if !wasListing, !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
+        if (!wasListing || (previous == .memory) != (section == .memory)), !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
     }
 
     // MARK: Sidebars
@@ -419,7 +457,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             container.addChild(sidebar)
             container.view.pinned(sidebar.view)
         }
-        if sidebar.isViewLoaded { sidebar.view.isHidden = !section.listsPrograms }
+        if memoryList.isViewLoaded { memoryList.view.isHidden = section != .memory }
+        if loadList.isViewLoaded { loadList.view.isHidden = section != .cpu && section != .gpu }
         computers?.view.isHidden = section != .overview
         let expanded = section == .overview ? showsComputers : section.listsPrograms && showsPrograms
         if sidebarItem.isCollapsed == expanded { sidebarItem.isCollapsed = !expanded }
@@ -523,8 +562,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         selectedGroupID = groupID
         query = ""
         searchItem?.searchField.stringValue = ""
+        revealGroup = true
+        revealPID = pid
         rebuildGroups()
-        detail.processPanel.revealProcess(pid)
     }
 
     /// Applies a request from the CLI (`memory-lens open …`) or from launch arguments.
@@ -698,6 +738,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func windowDidChangeOcclusionState(_ notification: Notification) { updateActivity() }
     func windowWillClose(_ notification: Notification) {
         isPresented = false
+        cancelRanking()
         monitor.isActive = false
         computers?.stop()
         onClose?()

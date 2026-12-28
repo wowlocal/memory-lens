@@ -1,5 +1,5 @@
 package enum GroupListSections {
-    package enum Band: Int, CaseIterable {
+    package enum Band: Int, CaseIterable, Sendable {
         case gigabyteAndUp, twoHundredToGigabyte, belowTwoHundred, unavailable
 
         fileprivate init(bytes: UInt64?) {
@@ -15,7 +15,7 @@ package enum GroupListSections {
         }
     }
 
-    package struct Section {
+    package struct Section: Sendable {
         package let band: Band
         package let groups: [ProcessGroup]
         package let bytes: UInt64?

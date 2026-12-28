@@ -23,27 +23,29 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let monitor: any MachineMonitor
     private let machine: RemoteMachine?
     private var showingSnapshots = false
-    private let comparison = NSStackView()
-    private let diskUsage = NSTextField.label(size: 12, color: .labelColor, monospacedDigits: true)
-    private let diskFree = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
-    private let explain = NSButton()
-    private let placesButton = NSButton()
-    private let upButton = NSButton()
+    private lazy var comparison = NSStackView()
+    private lazy var diskUsage = NSTextField.label(size: 12, color: .labelColor, monospacedDigits: true)
+    private lazy var diskFree = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
+    private lazy var explain = NSButton()
+    private lazy var placesButton = NSButton()
+    private lazy var upButton = NSButton()
     private let places = DiskPlacesView()
     private let placesScroll = NSScrollView()
     private let progress = DiskProgressView()
     /// The path, the legend, the map and the list. Out of sight until there is a folder to show.
     private var parts: [NSView] = []
-    private let trail = NSStackView()
-    private let summary = NSTextField.label(size: 13, color: .secondaryLabelColor, monospacedDigits: true)
-    private let refreshButton = NSButton()
-    private let map = TreemapView()
-    private let table = HoverTableView()
+    private let content = NSStackView()
+    private let body = NSView()
+    private lazy var trail = NSStackView()
+    private lazy var summary = NSTextField.label(size: 13, color: .secondaryLabelColor, monospacedDigits: true)
+    private lazy var refreshButton = NSButton()
+    private lazy var map = TreemapView()
+    private lazy var table = HoverTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let action = NSButton()
     private let overlay = NSStackView()
-    private let warning = NSTextField.label(size: 12, color: .secondaryLabelColor)
+    private lazy var warning = NSTextField.label(size: 12, color: .secondaryLabelColor)
 
     private var volumes: [DiskReply.Volume] = []
     private var loadingVolumes = false
@@ -51,14 +53,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var home = "/"
     /// Path of the program macOS keeps out of some folders, or empty.
     private var lacksAccess = ""
-    private let accessButton = NSButton()
+    private lazy var accessButton = NSButton()
     private var root = ""
     private var rootName = ""
     /// Bytes in use on the chosen disk, for the progress bar.
     private var expected: UInt64?
     private var folder: DiskReply.Folder?
     private var kinds: [DiskKind] = []
-    private let legend = NSStackView()
+    private lazy var legend = NSStackView()
     /// Folders already seen, so that going back is instant.
     private var seen: [String: DiskReply.Folder] = [:]
     private var pending: String? { didSet { if pending == nil { isRecounting = false } } }
@@ -68,7 +70,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var isGrowing = false {
         didSet { map.opensFolders = !isGrowing }
     }
-    private let stopButton = NSButton()
+    private lazy var stopButton = NSButton()
 
     init(monitor: any MachineMonitor, machine: RemoteMachine? = nil) {
         self.monitor = monitor
@@ -80,6 +82,79 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
+        places.onChoose = { [weak self] in self?.choose($0) }
+        places.onRecount = { [weak self] in self?.recountAll() }
+        places.onAccess = { [weak self] in self?.openAccess() }
+        places.onSnapshots = { [weak self] in self?.reviewSnapshots() }
+        progress.onCancel = { [weak self] in self?.cancelScan() }
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        status.alignment = .center
+        status.preferredMaxLayoutWidth = 440
+        status.textColor = .secondaryLabelColor
+        status.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
+        action.target = self
+        action.bezelStyle = .glass
+        [spinner, status, action].forEach(overlay.addArrangedSubview)
+        overlay.orientation = .vertical
+        overlay.spacing = 12
+
+        func preferred(_ constraint: NSLayoutConstraint) -> NSLayoutConstraint {
+            constraint.priority = .defaultHigh
+            return constraint
+        }
+        // Keep short lists centered, but let a long list of volumes and
+        // large directories scroll inside the card at the minimum window size.
+        let document = DiskPlacesDocument()
+        placesScroll.hasVerticalScroller = true
+        placesScroll.autohidesScrollers = true
+        placesScroll.automaticallyAdjustsContentInsets = false
+        placesScroll.drawsBackground = false
+        placesScroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        places.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(places)
+        let viewport = placesScroll.contentView
+        let fitHeight = document.heightAnchor.constraint(equalTo: viewport.heightAnchor)
+        fitHeight.priority = .init(1)
+        for view in [overlay, placesScroll, progress] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            placesScroll.leadingAnchor.constraint(equalTo: body.leadingAnchor), placesScroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            placesScroll.topAnchor.constraint(equalTo: body.topAnchor), placesScroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            document.leadingAnchor.constraint(equalTo: viewport.leadingAnchor), document.topAnchor.constraint(equalTo: viewport.topAnchor),
+            document.widthAnchor.constraint(equalTo: viewport.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor), fitHeight,
+            places.centerXAnchor.constraint(equalTo: document.centerXAnchor), places.centerYAnchor.constraint(equalTo: document.centerYAnchor),
+            places.topAnchor.constraint(greaterThanOrEqualTo: document.topAnchor, constant: 8),
+            preferred(places.widthAnchor.constraint(equalToConstant: 560)), places.widthAnchor.constraint(lessThanOrEqualTo: document.widthAnchor),
+            progress.centerXAnchor.constraint(equalTo: body.centerXAnchor), progress.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+            overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
+        ])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 12
+        content.addArrangedSubview(body)
+        body.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        body.setContentHuggingPriority(.init(1), for: .vertical)
+
+        let glass = GlassCard(content: content), backdrop = AmbientBackgroundView()
+        backdrop.addSubview(glass)
+        let safe = backdrop.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10), glass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
+            glass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18), glass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
+        ])
+        view = backdrop
+        display(places)
+    }
+
+    /// The landing page only needs the available volumes. Build the map,
+    /// its toolbar and the directory table once the user asks for a folder.
+    private func installBrowser() {
+        guard parts.isEmpty else { return }
         placesButton.title = "Диски"
         placesButton.image = Icons.symbol("chevron.left", size: 12, weight: .semibold)
         placesButton.imagePosition = .imageLeading
@@ -94,17 +169,12 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         upButton.target = self
         upButton.action = #selector(goUp(_:))
         upButton.isEnabled = false
-        places.onChoose = { [weak self] in self?.choose($0) }
-        places.onRecount = { [weak self] in self?.recountAll() }
-        places.onAccess = { [weak self] in self?.openAccess() }
-        places.onSnapshots = { [weak self] in self?.reviewSnapshots() }
         accessButton.title = "Открыть доступ…"
         accessButton.bezelStyle = .glass
         accessButton.controlSize = .small
         accessButton.target = self
         accessButton.action = #selector(openAccess)
         accessButton.isHidden = true
-        progress.onCancel = { [weak self] in self?.cancelScan() }
         trail.spacing = 2
         trail.setHuggingPriority(.defaultLow, for: .horizontal)
         refreshButton.image = Icons.symbol("arrow.clockwise", size: 12)
@@ -155,18 +225,6 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
 
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        status.alignment = .center
-        status.preferredMaxLayoutWidth = 440
-        status.textColor = .secondaryLabelColor
-        status.widthAnchor.constraint(lessThanOrEqualToConstant: 440).isActive = true
-        action.target = self
-        action.bezelStyle = .glass
-        [spinner, status, action].forEach(overlay.addArrangedSubview)
-        overlay.orientation = .vertical
-        overlay.spacing = 12
-
         legend.spacing = 16
         map.onOpen = { [weak self] in self?.load($0) }
         map.menuForItem = { [weak self] path, isFolder in
@@ -176,28 +234,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         map.onHover = { [weak self] index in self?.table.highlight(index, reveal: true) }
 
-        func preferred(_ constraint: NSLayoutConstraint) -> NSLayoutConstraint {
-            constraint.priority = .defaultHigh
-            return constraint
-        }
-        // Keep short lists centered, but let a long list of volumes and
-        // large directories scroll inside the card at the minimum window size.
-        let document = DiskPlacesDocument()
-        placesScroll.hasVerticalScroller = true
-        placesScroll.autohidesScrollers = true
-        placesScroll.automaticallyAdjustsContentInsets = false
-        placesScroll.drawsBackground = false
-        placesScroll.documentView = document
-        document.translatesAutoresizingMaskIntoConstraints = false
-        places.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(places)
-        let viewport = placesScroll.contentView
-        let fitHeight = document.heightAnchor.constraint(equalTo: viewport.heightAnchor)
-        fitHeight.priority = .init(1)
-        let body = NSView()
-        for view in [map, scroll, overlay, placesScroll, progress] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            body.addSubview(view)
+        for item in [map, scroll] as [NSView] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            body.addSubview(item)
         }
         NSLayoutConstraint.activate([
             map.topAnchor.constraint(equalTo: body.topAnchor), map.bottomAnchor.constraint(equalTo: body.bottomAnchor),
@@ -206,16 +245,6 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: body.topAnchor), scroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             scroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
             scroll.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.42),
-            placesScroll.leadingAnchor.constraint(equalTo: body.leadingAnchor), placesScroll.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            placesScroll.topAnchor.constraint(equalTo: body.topAnchor), placesScroll.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            document.leadingAnchor.constraint(equalTo: viewport.leadingAnchor), document.topAnchor.constraint(equalTo: viewport.topAnchor),
-            document.widthAnchor.constraint(equalTo: viewport.widthAnchor),
-            document.heightAnchor.constraint(greaterThanOrEqualTo: viewport.heightAnchor), fitHeight,
-            places.centerXAnchor.constraint(equalTo: document.centerXAnchor), places.centerYAnchor.constraint(equalTo: document.centerYAnchor),
-            places.topAnchor.constraint(greaterThanOrEqualTo: document.topAnchor, constant: 8),
-            preferred(places.widthAnchor.constraint(equalToConstant: 560)), places.widthAnchor.constraint(lessThanOrEqualTo: document.widthAnchor),
-            progress.centerXAnchor.constraint(equalTo: body.centerXAnchor), progress.centerYAnchor.constraint(equalTo: body.centerYAnchor),
-            overlay.centerXAnchor.constraint(equalTo: body.centerXAnchor), overlay.centerYAnchor.constraint(equalTo: body.centerYAnchor),
         ])
         let foot = NSStackView(views: [warning, accessButton])
         foot.spacing = 10
@@ -232,28 +261,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         comparison.addArrangedSubview(explain)
         comparison.spacing = 12
         comparison.isHidden = true
-        let content = NSStackView(views: [bar, comparison, legend, body, foot])
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 12
-        warning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for view in [bar, body] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            view.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        for (index, item) in [bar, comparison, legend].enumerated() {
+            content.insertArrangedSubview(item, at: index)
         }
-        body.setContentHuggingPriority(.init(1), for: .vertical)
-
-        let glass = GlassCard(content: content), backdrop = AmbientBackgroundView()
-        backdrop.addSubview(glass)
-        let safe = backdrop.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: safe.topAnchor, constant: 10), glass.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 18),
-            glass.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -18), glass.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -18),
-        ])
-        view = backdrop
-        parts = [bar, legend, map, scroll]
-        display(nil)
+        content.addArrangedSubview(foot)
+        bar.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        warning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         warning.isHidden = true
+        parts = [bar, legend, map, scroll]
     }
 
     /// Keep a useful filename beside the map in smaller windows. A folder's
@@ -360,10 +375,12 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Puts one of the states on screen: the places, a scan, a message, or with nil the folder.
     private func display(_ state: NSView?) {
-        upButton.isEnabled = state == nil && !isGrowing && folder != nil && folder?.path != root
-        if state != nil { table.clearHover() }
         placesScroll.isHidden = state !== places
         for view in [places, progress, overlay] as [NSView] { view.isHidden = view !== state }
+        if state == nil || (state === overlay && !volumes.isEmpty) { installBrowser() }
+        guard !parts.isEmpty else { return }
+        upButton.isEnabled = state == nil && !isGrowing && folder != nil && folder?.path != root
+        if state != nil { table.clearHover() }
         parts.forEach { $0.isHidden = state != nil }
         // A folder that cannot be read must leave a way back to the other places.
         if state === overlay, !volumes.isEmpty { parts.first?.isHidden = false }
@@ -372,8 +389,12 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func offer() {
         pending = nil
-        folder = nil
-        show()
+        if folder != nil {
+            folder = nil
+            show()
+        } else {
+            spinner.stopAnimation(nil)
+        }
         func known(_ kind: DiskReply.Place.Kind) -> DiskReply.Place? { folders.first { $0.kind == kind } }
         let main = known(.home).map { "\(home) · \(Format.diskBytes($0.allocated ?? 0)), посчитано \(Format.age(since: $0.scannedAt))" } ?? home
         let counted = known(.wholeDisk) ?? known(.home)
@@ -590,11 +611,6 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         map.show(folder, kinds: kinds)
         showLegend()
         table.reloadData()
-        // The list was hidden while the window took its size, so its columns may not fit yet.
-        view.layoutSubtreeIfNeeded()
-        fitColumns()
-        table.sizeToFit()
-        table.scrollRowToVisible(0)
         trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
         compareSizes(monitor.sample?.rootVolume)
         (warning.isHidden, accessButton.isHidden) = (true, true)
@@ -602,6 +618,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             summary.stringValue = ""
             return
         }
+        // The list was hidden while the window took its size, so its columns may not fit yet.
+        view.layoutSubtreeIfNeeded()
+        fitColumns()
+        table.sizeToFit()
+        table.scrollRowToVisible(0)
         let label = folder.path == "/" ? "На карте " : ""
         summary.stringValue = "\(label)\(Format.diskBytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
 

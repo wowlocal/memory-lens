@@ -61,6 +61,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let chain = ProcessChainView()
     private let inspector = ProcessInspector()
     private let tableView = NSTableView()
+    private var changingMetric = false
     private let scrollView = NSScrollView()
     private let footnote = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let timestamp = NSTextField.label(size: 11, color: .tertiaryLabelColor, monospacedDigits: true)
@@ -265,6 +266,10 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         if !metric.isMemory { breakdown.clear() }
         breakdownHeight.isActive = !metric.isMemory || group == nil
         breakdown.isHidden = !metric.isMemory || group == nil
+        // The freshly ranked group is about to replace the previous one.
+        // Do not sort and paint the old group's processes in the new units.
+        changingMetric = true
+        defer { changingMetric = false }
         tableView.sortDescriptors = [NSSortDescriptor(key: metric.sortKey.rawValue, ascending: false)]
     }
 
@@ -293,7 +298,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         scrollView.isHidden = false
 
         if groupChanged {
-            icon.image = Icons.icon(for: group)
+            icon.show(group)
             name.stringValue = group.name
         }
         var details = [Format.processes(group.processes.count)]
@@ -470,6 +475,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !changingMetric else { return }
         let (key, ascending) = sortKey
         replaceRows(MemoryQuery.sorted(rows, by: key, ascending: ascending), preservePosition: true)
     }
