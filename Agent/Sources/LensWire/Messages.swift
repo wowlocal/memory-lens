@@ -10,6 +10,10 @@ public enum Wire {
     public static let diskRevision: UInt64 = 3
     /// Agents before this one do not tell which coding agents work on their machine.
     public static let workRevision: UInt64 = 4
+    #if os(macOS)
+    /// No arguments or commands are forwarded to the console user.
+    public static let snapshotReviewNotification = "local.macos.memory-lens.reviewSnapshots"
+    #endif
     public static let defaultPort: UInt16 = 7717
     /// Handshake messages without a payload: `e`, an encrypted static key and tags. On the wire a
     /// two-byte length comes first.
@@ -142,6 +146,10 @@ public enum ClientMessage: Equatable, Sendable {
     case disk(request: UInt64, path: String, limit: UInt32, refresh: Bool)
     /// A day by minutes, or a month by quarters of an hour; only points after the given minute.
     case history(request: UInt64, isLong: Bool, after: UInt32)
+    #if os(macOS)
+    /// Ask an already running Mac app to show the local review sheet only.
+    case showSnapshotReview(request: UInt64)
+    #endif
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -195,6 +203,11 @@ public enum ClientMessage: Equatable, Sendable {
             writer.varint(request)
             writer.byte(isLong ? 1 : 0)
             writer.varint(UInt64(after))
+        #if os(macOS)
+        case let .showSnapshotReview(request):
+            writer.byte(11)
+            writer.varint(request)
+        #endif
         case let .unknown(type):
             writer.byte(type)
         }
@@ -228,6 +241,11 @@ public enum ClientMessage: Equatable, Sendable {
         case 8: self = .removeHost(request: try reader.varint(), key: try reader.raw(IdentityKey.length))
         case 9: self = .disk(request: try reader.varint(), path: try reader.string(), limit: try reader.integer(), refresh: try reader.byte() != 0)
         case 10: self = .history(request: try reader.varint(), isLong: try reader.byte() != 0, after: try reader.integer())
+        #if os(macOS)
+        case 11:
+            self = .showSnapshotReview(request: try reader.varint())
+            guard reader.remaining == 0 else { throw WireError.malformed }
+        #endif
         default: self = .unknown(type)
         }
     }

@@ -8,6 +8,15 @@ let gibibyte: UInt64 = 1 << 30
 private func present<T>(_ value: T?) throws -> T { try #require(value) }
 private func isPresent<T>(_ value: T?) -> Bool { value != nil }
 
+#if os(macOS)
+@Test func snapshotReviewCarriesOnlyACorrelationID() throws {
+    let bytes = ClientMessage.showSnapshotReview(request: 42).encoded()
+    #expect(bytes == [11, 42])
+    guard case .showSnapshotReview(42) = try ClientMessage(bytes) else { Issue.record("Invalid request"); return }
+    #expect(throws: WireError.malformed) { try ClientMessage(bytes + [1]) }
+}
+#endif
+
 @Test func clientMessagesSurviveARoundTrip() throws {
     let host = HostRecord(key: key, name: "mini", port: 7717, addresses: ["192.168.1.5", "mini.tail.ts.net"])
     let messages: [ClientMessage] = [

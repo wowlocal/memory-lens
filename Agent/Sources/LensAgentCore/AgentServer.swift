@@ -34,6 +34,8 @@ public final class AgentServer {
     var capacity: Helper?
     #if os(macOS)
     var space = DiskSpaceCache()
+    var lastSnapshotReview: UInt64?
+    var requestSnapshotReview: () -> Bool = Service.requestSnapshotReview
     #endif
     /// Nil when it was turned off.
     let history: HistoryKeeper?

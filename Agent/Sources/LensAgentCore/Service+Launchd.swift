@@ -2,10 +2,24 @@
 import ApplicationServices
 import Foundation
 import LensSampling
+import LensWire
 import SystemConfiguration
 
 extension Service {
     static let label = "local.macos.memory-lens.agent"
+    /// Only ask the desktop app in the same login session to display a
+    /// review. The headless service has no snapshot deletion operation.
+    static func requestSnapshotReview() -> Bool {
+        var uid: uid_t = 0
+        guard getuid() != 0, SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil, uid == getuid(),
+              let app = Bundle(path: "/Applications/Tyto.app"), app.bundleIdentifier == "local.macos.memory-lens",
+              let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              version.compare("4.2", options: .numeric) != .orderedAscending else { return false }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name(Wire.snapshotReviewNotification), object: nil, userInfo: nil, deliverImmediately: true)
+        return true
+    }
+
     static var logHint: String { "Look at ~/Library/Logs/memory-lens-agent.log" }
 
     private struct Location {

@@ -151,6 +151,14 @@ extension AgentServer {
         var payload: [UInt8] = []
         var succeeded = false
         switch message {
+        #if os(macOS)
+        case let .showSnapshotReview(id):
+            request = id
+            if lastSnapshotReview.map({ now >= $0 + 60_000 }) ?? true {
+                lastSnapshotReview = now
+                succeeded = requestSnapshotReview()
+            }
+        #endif
         case let .invite(id):
             request = id
             payload = try store.invite().token

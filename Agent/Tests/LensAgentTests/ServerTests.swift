@@ -17,6 +17,10 @@ private final class RunningAgent: @unchecked Sendable {
         store = try temporaryStore()
         nonisolated(unsafe) let server = try AgentServer(store: store, port: 0, addresses: ["127.0.0.1"], name: "test")
         server.diskProgram = diskProgram
+        #if os(macOS)
+        // A test must never present the real user's app.
+        server.requestSnapshotReview = { true }
+        #endif
         port = server.port
         key = server.publicKey
         Thread.detachNewThread { [self] in
@@ -119,6 +123,16 @@ extension Client {
 
 @Suite(.serialized) struct ServerTests {
     #if os(macOS)
+    @Test func snapshotReviewIsRateLimitedAcrossClients() throws {
+        let server = try RunningAgent()
+        defer { server.stop() }
+        let a = try Client.paired(with: server), b = try Client.paired(with: server)
+        try a.send(.showSnapshotReview(request: 1))
+        #expect(try a.first { if case .result(1, true, []) = $0 { true } else { nil } } == true)
+        try b.send(.showSnapshotReview(request: 2))
+        #expect(try b.first { if case .result(2, false, []) = $0 { true } else { nil } } == true)
+    }
+
     @Test func cpuDetailIsSentOnlyToTheSubscriberLookingAtCPU() throws {
         let server = try RunningAgent()
         defer { server.stop() }
