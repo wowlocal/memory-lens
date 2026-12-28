@@ -7,10 +7,26 @@ private final class DiskPlacesDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class DiskTableScrollView: NSScrollView {
+    var widthChanged: (() -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = frame.width != newSize.width
+        super.setFrameSize(newSize)
+        if changed { widthChanged?() }
+    }
+}
+
 /// What fills a disk. The machine scans itself; only the folder on screen is asked for.
 @MainActor
 final class DiskViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private let monitor: any MachineMonitor
+    private let machine: RemoteMachine?
+    private var showingSnapshots = false
+    private let comparison = NSStackView()
+    private let diskUsage = NSTextField.label(size: 12, color: .labelColor, monospacedDigits: true)
+    private let diskFree = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
+    private let explain = NSButton()
     private let placesButton = NSButton()
     private let places = DiskPlacesView()
     private let placesScroll = NSScrollView()
@@ -51,8 +67,9 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private var isGrowing = false
     private let stopButton = NSButton()
 
-    init(monitor: any MachineMonitor) {
+    init(monitor: any MachineMonitor, machine: RemoteMachine? = nil) {
         self.monitor = monitor
+        self.machine = machine
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -70,6 +87,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         places.onChoose = { [weak self] in self?.choose($0) }
         places.onRecount = { [weak self] in self?.recountAll() }
         places.onAccess = { [weak self] in self?.openAccess() }
+        places.onSnapshots = { [weak self] in self?.reviewSnapshots() }
         accessButton.title = "Открыть доступ…"
         accessButton.bezelStyle = .glass
         accessButton.controlSize = .small
@@ -114,7 +132,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         let menu = NSMenu()
         menu.delegate = self
         table.menu = menu
-        let scroll = NSScrollView()
+        let scroll = DiskTableScrollView()
+        scroll.widthChanged = { [weak self] in self?.fitColumns() }
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -188,7 +207,20 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         ])
         let foot = NSStackView(views: [warning, accessButton])
         foot.spacing = 10
-        let content = NSStackView(views: [bar, legend, body, foot])
+        explain.bezelStyle = .helpButton
+        explain.title = ""
+        explain.target = self
+        explain.action = #selector(explainDifference)
+        explain.setAccessibilityLabel("Почему размеры различаются")
+        let numbers = NSStackView(views: [diskUsage, diskFree])
+        numbers.orientation = .vertical
+        numbers.alignment = .leading
+        numbers.spacing = 3
+        comparison.addArrangedSubview(numbers)
+        comparison.addArrangedSubview(explain)
+        comparison.spacing = 12
+        comparison.isHidden = true
+        let content = NSStackView(views: [bar, comparison, legend, body, foot])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
@@ -212,6 +244,64 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         warning.isHidden = true
     }
 
+    /// Keep a useful filename beside the map in smaller windows. A folder's
+    /// file count is also in its tooltip when the last column does not fit.
+    private func fitColumns() {
+        guard !table.isHidden, let width = table.enclosingScrollView?.contentSize.width, width > 0 else { return }
+        var changed = false
+        for column in table.tableColumns {
+            let hide: Bool
+            switch column.identifier.rawValue {
+            case "files": hide = width < 455
+            case "share": hide = width < 335
+            default: continue
+            }
+            if hide != column.isHidden {
+                column.isHidden = hide
+                changed = true
+            }
+        }
+        if changed { table.sizeToFit() }
+    }
+
+    func reviewSnapshots(requestedByPeer: Bool = false) {
+        guard !showingSnapshots, let window = view.window, window.attachedSheet == nil else { return }
+        showingSnapshots = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { showingSnapshots = false }
+            if let machine {
+                guard !requestedByPeer, machine.system == .macOS else { return }
+                await TimeMachinePanel.sendReview(to: machine, on: window)
+            } else if monitor.isLocal {
+                await TimeMachinePanel.review(on: window, requestedByPeer: requestedByPeer) { [weak self] in
+                    guard let self else { return }
+                    monitor.refreshNow()
+                    if folder == nil, !places.isHidden { activate() }
+                }
+            }
+        }
+    }
+
+    private func compareSizes(_ volume: DiskReply.Volume?) {
+        guard let folder, !isGrowing, let values = volume?.comparison(with: folder) else {
+            comparison.isHidden = true
+            return
+        }
+        diskUsage.show(values.summary)
+        diskFree.show(values.availability)
+        explain.toolTip = values.note
+        comparison.isHidden = false
+    }
+
+    @objc private func explainDifference() {
+        guard let window = view.window, let text = explain.toolTip else { return }
+        let alert = NSAlert()
+        alert.messageText = "Почему размеры различаются"
+        alert.informativeText = text
+        alert.beginSheetModal(for: window)
+    }
+
     // MARK: Asking
 
     /// Nothing is scanned until this section is opened, and then only after a click.
@@ -228,7 +318,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
                 return
             }
             if self.folders != folders { seen = [:] }
-            self.volumes = volumes
+            self.volumes = volumes.map { $0.updatingRoot(from: monitor.sample) }
             self.folders = folders
             self.home = home
             self.lacksAccess = lacksAccess
@@ -239,6 +329,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     /// Only the root volume is in the live system stream. Updating its
     /// single row must not launch a disk worker or replace an ongoing scan.
     func updateCapacity(_ sample: SystemSample?) {
+        if folder?.path == "/", !map.isHidden { compareSizes(sample?.rootVolume) }
         guard let index = volumes.firstIndex(where: { $0.path == "/" }) else { return }
         let current = volumes[index].updatingRoot(from: sample)
         guard current != volumes[index] else { return }
@@ -248,7 +339,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func diskPlace(_ volume: DiskReply.Volume) -> DiskPlacesView.Place {
         let usage = volume.usage
-        let detail = "Занято \(usage.amount) · \(usage.note)"
+        let detail = volume.primaryUsage
         return .init(title: volume.name.isEmpty ? "Весь диск" : volume.name,
                      detail: volume.estimate.map { detail + "\n" + $0 } ?? detail,
                      symbol: volume.path == "/" ? "internaldrive.fill" : "externaldrive.fill",
@@ -262,7 +353,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         parts.forEach { $0.isHidden = state != nil }
         // A folder that cannot be read must leave a way back to the other places.
         if state === overlay, !volumes.isEmpty { parts.first?.isHidden = false }
-        if state != nil { (warning.isHidden, accessButton.isHidden) = (true, true) }
+        if state != nil { (warning.isHidden, accessButton.isHidden, comparison.isHidden) = (true, true, true) }
     }
 
     private func offer() {
@@ -278,6 +369,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
                   hint: DiskReply.Origin.list(folder.path) == nil ? nil : folder.shortPath(home: home))
         }, counted: counted.map { "Размеры посчитаны \(Format.age(since: $0.scannedAt))" })
         places.lacksAccess = !lacksAccess.isEmpty
+        places.showsSnapshots = (monitor.isLocal || machine?.system == .macOS) && volumes.contains { $0.path == "/" }
         display(places)
     }
 
@@ -461,8 +553,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             showLegend()
             table.reloadData()
         }
-        let used = path == root ? expected.map { "\(Format.bytes(allocated)) из \(Format.bytes(max($0, allocated)))" } : nil
-        summary.show("Считаем: \(used ?? Format.bytes(allocated)) · \(Format.plural(Int(files), "файл", "файла", "файлов"))")
+        let used = path == root ? expected.map { "\(Format.diskBytes(allocated)) из \(Format.diskBytes(max($0, allocated)))" } : nil
+        summary.show("Считаем: \(used ?? Format.diskBytes(allocated)) · \(Format.plural(Int(files), "файл", "файла", "файлов"))")
         stopButton.isHidden = false
         refreshButton.isHidden = true
     }
@@ -486,15 +578,18 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         table.reloadData()
         // The list was hidden while the window took its size, so its columns may not fit yet.
         view.layoutSubtreeIfNeeded()
+        fitColumns()
         table.sizeToFit()
         table.scrollRowToVisible(0)
         trail.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        compareSizes(monitor.sample?.rootVolume)
         (warning.isHidden, accessButton.isHidden) = (true, true)
         guard let folder else {
             summary.stringValue = ""
             return
         }
-        summary.stringValue = "\(Format.diskBytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
+        let label = folder.path == "/" ? "На карте " : ""
+        summary.stringValue = "\(label)\(Format.diskBytes(folder.allocated)) · \(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · посчитано \(Format.age(since: folder.scannedAt))"
 
         var path = "", steps: [(String, String)] = [("/", "/")]
         for part in folder.path.split(separator: "/") {
@@ -539,7 +634,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         if folder.omittedBytes > 0 { sums[.other, default: 0] += folder.omittedBytes }
         for (kind, bytes) in sums.sorted(by: { $0.value > $1.value }) where bytes > 0 {
             let entry = NSStackView(views: [SwatchView(color: kind.color, size: 11, radius: 3), NSTextField.label(kind.title, size: 13),
-                                            NSTextField.label(Format.bytes(bytes), size: 13, color: .secondaryLabelColor, monospacedDigits: true)])
+                                            NSTextField.label(Format.diskBytes(bytes), size: 13, color: .secondaryLabelColor, monospacedDigits: true)])
             entry.spacing = 6
             legend.addArrangedSubview(entry)
         }
@@ -586,7 +681,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? TextCellView
             ?? TextCellView(identifier: id, alignment: .right, monospaced: true, secondary: id.rawValue == "files", size: 13)
         switch id.rawValue {
-        case "size": cell.text = Format.bytes(item.allocated)
+        case "size": cell.text = Format.diskBytes(item.allocated)
         case "share": cell.text = folder.allocated > 0 ? Format.percent(Double(item.allocated) / Double(folder.allocated)) : "—"
         default: cell.text = item.isFolder ? Format.count(Int(item.files)) : ""
         }
@@ -652,6 +747,13 @@ private final class DiskNameCell: NSTableCellView {
         label.stringValue = name
         mark.isHidden = item.origin != .untracked || name != item.name
         toolTip = "\(item.name)\n\(item.origin == .rebuildable ? "Можно собрать заново" : item.origin == .untracked ? "Вне git: возможно, единственная копия" : kind.title)"
+        if item.isFolder {
+            let count = Format.plural(Int(clamping: item.files), "файл", "файла", "файлов")
+            toolTip = toolTip.map { $0 + " · " + count }
+            setAccessibilityLabel("\(name), \(count)")
+        } else {
+            setAccessibilityLabel(name)
+        }
         needsLayout = true
     }
 

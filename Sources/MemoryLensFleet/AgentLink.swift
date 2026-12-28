@@ -4,6 +4,7 @@ import Network
 
 package enum LinkError: Error, Equatable {
     case unreachable(String)
+    case localNetworkDenied
     case timedOut
     /// Something answered, but it is not the agent the pairing link described.
     case wrongAgent
@@ -12,6 +13,20 @@ package enum LinkError: Error, Equatable {
     case protocolViolation
     /// What `ssh` said before it gave up.
     case ssh(String)
+
+    static func network(_ error: NWError, reason: NWPath.UnsatisfiedReason?) -> Self {
+        if case .localNetworkDenied? = reason { return .localNetworkDenied }
+        return .unreachable(error.localizedDescription)
+    }
+
+    /// Prefer an actionable diagnosis when several addresses failed.
+    var priority: Int {
+        switch self {
+        case .wrongAgent: 2
+        case .localNetworkDenied: 1
+        default: 0
+        }
+    }
 }
 
 /// One encrypted connection to an agent. All state lives on `queue`.
@@ -85,8 +100,9 @@ final class AgentLink: @unchecked Sendable {
                     return link
                 case .success(nil): break
                 case let .failure(error):
-                    // "Wrong agent" explains more than "unreachable".
-                    if failure == nil || error as? LinkError == .wrongAgent { failure = error }
+                    if failure == nil || ((error as? LinkError)?.priority ?? 0) > ((failure as? LinkError)?.priority ?? 0) {
+                        failure = error
+                    }
                 }
             }
             try Task.checkCancellation()

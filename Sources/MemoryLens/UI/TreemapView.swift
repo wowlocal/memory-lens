@@ -118,7 +118,7 @@ final class TreemapView: NSView {
         let title: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size, weight: .semibold), .foregroundColor: ink, .paragraphStyle: style]
         let number: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: isLarge ? 15 : size - 0.5, weight: .regular),
                                                      .foregroundColor: ink.withAlphaComponent(0.85), .paragraphStyle: style]
-        let bytes = Format.bytes(tile.bytes) as NSString, height = size + 5
+        let bytes = Format.diskBytes(tile.bytes) as NSString, height = size + 5
         if tile.hasInside {
             // One line above the parts: the name on the left, the size on the right.
             let width = bytes.size(withAttributes: number).width
@@ -239,7 +239,7 @@ final class TreemapView: NSView {
         guard index != hovered else { return }
         hovered = index
         needsDisplay = true
-        toolTip = index.map { "\(tiles[$0].title)\n\(Format.bytes(tiles[$0].bytes)) · \(tiles[$0].kind.title)" }
+        toolTip = index.map { "\(tiles[$0].title)\n\(Format.diskBytes(tiles[$0].bytes)) · \(tiles[$0].kind.title)" }
         onHover?(index.flatMap { tiles[$0].row })
     }
 

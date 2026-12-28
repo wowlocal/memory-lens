@@ -37,6 +37,29 @@ package enum Format {
         return tebibytes.string(from: number).map { $0 + " ТиБ" } ?? bytes(value)
     }
 
+    /// Drive capacities in macOS use powers of ten. Keep file allocations
+    /// and RAM in binary units so old directory scans remain comparable.
+    private static let driveFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 2
+        return formatter
+    }()
+
+    package static func capacity(_ bytes: UInt64) -> String {
+        let divisor: Double, unit: String
+        switch bytes {
+        case 1_000_000_000_000...: (divisor, unit) = (1e12, "ТБ")
+        case 1_000_000_000...: (divisor, unit) = (1e9, "ГБ")
+        case 1_000_000...: (divisor, unit) = (1e6, "МБ")
+        case 1_000...: (divisor, unit) = (1e3, "КБ")
+        default: return "\(bytes) Б"
+        }
+        let amount = NSNumber(value: Double(bytes) / divisor)
+        return driveFormatter.string(from: amount).map { $0 + " " + unit } ?? diskBytes(bytes)
+    }
+
     private static let rateFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.locale = locale

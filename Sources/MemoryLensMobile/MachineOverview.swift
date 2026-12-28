@@ -26,7 +26,7 @@ struct MachineOverview: View {
                 }
                 if machine.sample != nil {
                     // The last reading of a machine that went away stays, visibly out of date.
-                    cards(isWide: isWide).opacity(machine.isOnline ? 1 : 0.5)
+                    cards(isWide: isWide).opacity(machine.hasLiveReading ? 1 : 0.5)
                 } else if machine.problem == nil {
                     Card { HStack(spacing: 10) { ProgressView(); Text("Ждём первый замер…").foregroundStyle(.secondary) } }
                 }

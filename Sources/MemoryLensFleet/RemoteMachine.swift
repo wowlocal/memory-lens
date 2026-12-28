@@ -70,6 +70,10 @@ package final class RemoteMachine: Identifiable {
     package internal(set) var state = State.paused
     package internal(set) var info: MachineInfo?
     package internal(set) var sample: SystemSample?
+    /// Keep a dimmed reading through a disconnect, but never count it as
+    /// live just because the next handshake has already completed.
+    private var receivedSample = false
+    package var hasLiveReading: Bool { isOnline && receivedSample }
     package internal(set) var memory: SystemMemory?
     package internal(set) var sampledAt: Date?
     package internal(set) var history: [HistoryPoint] = []
@@ -100,7 +104,13 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored package var onState: (() -> Void)?
 
     @ObservationIgnored var link: AgentLink?
-    @ObservationIgnored var demand = Demand() { didSet { if demand != oldValue { subscribe() } } }
+    @ObservationIgnored var demand = Demand() {
+        didSet {
+            guard demand != oldValue else { return }
+            if demand.intervals.isEmpty { invalidatePendingReadings() }
+            subscribe()
+        }
+    }
     @ObservationIgnored var fillsGaps = false { didSet { if fillsGaps != oldValue { fillGap() } } }
     @ObservationIgnored var worker: Task<Void, Never>?
     @ObservationIgnored var accessRequest: Task<Void, Never>?
@@ -194,6 +204,7 @@ package final class RemoteMachine: Identifiable {
 
     func invalidatePendingReadings() {
         generation &+= 1
+        receivedSample = false
         finishRefresh()
     }
 
@@ -209,6 +220,7 @@ package final class RemoteMachine: Identifiable {
 
     func record(_ sample: SystemSample) {
         self.sample = sample
+        if !receivedSample { receivedSample = true }
         memory = SystemMemory(sample)
         sampledAt = .now
         if let memory, let use = memoryUse {

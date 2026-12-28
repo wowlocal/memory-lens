@@ -1,6 +1,7 @@
 import Foundation
 import LensAgentCore
 import LensWire
+import Network
 import Testing
 @testable import MemoryLensCore
 @testable import MemoryLensFleet
@@ -55,6 +56,39 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1))) @MainActor struct FleetTests {
+    @Test func aWarmLinkWaitsForFreshDiskDataBeforeAddingItToTotals() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fleet = try Fleet(storage: FleetStorage(directory: directory), deviceName: "Local")
+        fleet.discoversMachines = false
+        fleet.add(HostRecord(key: Array(repeating: 3, count: 32), name: "Remote", port: 1, addresses: []), isShared: false)
+        let machine = try #require(fleet.machines.first)
+        let gib: UInt64 = 1 << 30
+        var sample = SystemSample(uptimeMilliseconds: 10, total: gib, anonymous: 0, compressed: 0, wired: 0,
+                                  files: 0, free: gib, diskTotal: 100 * gib, diskFree: gib)
+        machine.change(to: .online)
+        machine.demand = .opened(.disk)
+        machine.record(sample)
+        #expect(fleet.totals.disk.used == 99 * gib)
+        machine.demand = Demand()
+        machine.demand = .opened(.disk)
+        #expect(!machine.hasLiveReading && machine.sample != nil && fleet.totals.disk.machines == 0)
+        sample.diskReclaimable = 40 * gib
+        machine.record(sample)
+        #expect(machine.hasLiveReading && fleet.totals.disk.used == 59 * gib)
+        machine.invalidatePendingReadings()
+        #expect(fleet.totals.disk.machines == 0)
+    }
+
+    @Test func aLocalNetworkDenialIsDifferentFromRefusalByTheAgent() {
+        let error = LinkError.network(.posix(.ENETDOWN), reason: .localNetworkDenied)
+        #expect(error == .localNetworkDenied)
+        #expect(error.explanation.contains("Локальная сеть"))
+        #expect(LinkError.network(.posix(.ENETDOWN), reason: .notAvailable) != error)
+        #expect(LinkError.network(.posix(.EPERM), reason: nil) != error)
+        #expect(LinkError.wrongAgent.priority > error.priority && error.priority > LinkError.timedOut.priority)
+    }
+
     #if os(macOS)
     @Test func aHiddenComputerListDoesNotConnectOrDisturbAnOpenMachine() async throws {
         let a = try TestAgent("A"), b = try TestAgent("B")

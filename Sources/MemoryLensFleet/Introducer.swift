@@ -44,7 +44,7 @@ final class Introducer: @unchecked Sendable {
                     connection.send(content: Introduction.request, completion: .contentProcessed { _ in })
                     receive()
                 case let .waiting(error), let .failed(error):
-                    finish(.failure(LinkError.unreachable(error.localizedDescription)))
+                    finish(.failure(LinkError.network(error, reason: connection.currentPath?.unsatisfiedReason)))
                 case .cancelled: finish(.failure(LinkError.closed))
                 default: break
                 }

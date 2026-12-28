@@ -7,11 +7,17 @@ extension LinkError {
     package var explanation: String {
         switch self {
         case .unreachable: "Компьютер не отвечает. Проверьте, что он включён и агент запущен."
+        case .localNetworkDenied:
+            #if os(macOS)
+            "Разрешите Tyto доступ к локальной сети на этом Mac. Откройте «Системные настройки» → «Конфиденциальность и безопасность» → «Локальная сеть»."
+            #else
+            "Разрешите Tyto доступ к локальной сети в «Настройки» → «Конфиденциальность и безопасность» → «Локальная сеть»."
+            #endif
         case .timedOut: "Компьютер не ответил вовремя. Если на нём есть Little Snitch или другой фильтр сети, разрешите Tyto Agent входящие подключения."
         case .wrongAgent: "По этому адресу отвечает не тот компьютер. Возможно, вы в другой сети или соединение перехватывает VPN."
         case .closed: "Соединение прервалось."
         case .rejected(.notPaired):
-            "Нет доступа. Откройте Tyto на устройстве, у которого он есть, или привяжите компьютер заново."
+            "Откройте «Компьютеры» в Tyto на устройстве с доступом к этому компьютеру. Дождитесь подключения к нему и к домашнему компьютеру."
         case .rejected(.badToken): "Ссылка уже использована или устарела. Создайте новую."
         case let .ssh(text) where text.contains("Host key verification failed"):
             "SSH ещё не знает этот компьютер. Подключитесь к нему один раз в Терминале и подтвердите его ключ."
@@ -42,8 +48,10 @@ extension RemoteMachine {
         switch state {
         case .paused: "Пауза"
         case .connecting: "Подключаемся…"
+        case .online where sample != nil && !hasLiveReading: "Обновляем…"
         case .online: memory?.pressure.map { "Нагрузка: \($0.title.lowercased())" } ?? "На связи"
         case .offline(.rejected): "Нет доступа"
+        case .offline(.localNetworkDenied): "Запрещена локальная сеть"
         case .offline: "Не в сети"
         }
     }

@@ -88,7 +88,7 @@ package final class Fleet {
 
     package var publicKey: [UInt8] { identity.publicKey }
     package func machine(_ id: MachineID) -> RemoteMachine? { machines.first { $0.id == id } }
-    package var totals: FleetTotals { FleetTotals(machines.filter(\.isOnline).compactMap { machine in machine.sample.map { ($0, machine.info?.cores ?? 0) } }) }
+    package var totals: FleetTotals { FleetTotals(machines.filter(\.hasLiveReading).compactMap { machine in machine.sample.map { ($0, machine.info?.cores ?? 0) } }) }
 
     // MARK: Activity
 

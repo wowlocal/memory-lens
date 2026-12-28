@@ -103,13 +103,17 @@ extension RemoteMachine {
                     }
                     onEvent(self, .roster(roster))
                 case let .system(sample):
+                    guard demand.intervals[.system] != nil else { continue }
                     publish { $0.record(sample) }
                     finishRefresh()
-                case let .snapshot(snapshot): record(snapshot)
+                case let .snapshot(snapshot):
+                    if demand.intervals[.processes] != nil { record(snapshot) }
                 case let .message(message):
                     switch message {
-                    case let .cores(loads): publish(key: "cores " + id) { $0.cores = loads }
+                    case let .cores(loads):
+                        if demand.intervals[.cores] != nil { publish(key: "cores " + id) { $0.cores = loads } }
                     case let .work(report):
+                        guard demand.intervals[.work] != nil else { continue }
                         publish(key: "work " + id) { machine in
                             machine.work = report
                             machine.onWork?()
@@ -227,6 +231,14 @@ extension RemoteMachine {
         guard case .result(_, true, _)? = try? await request(make) else { return false }
         return true
     }
+
+    #if os(macOS)
+    package func showSnapshotReview() async -> Bool {
+        guard isOnline, system == .macOS, let info,
+              info.agentVersion.compare("2.8", options: .numeric) != .orderedAscending else { return false }
+        return await perform { .showSnapshotReview(request: $0) }
+    }
+    #endif
 
     /// Reads one process on request. Nil when it is gone or the machine does not answer.
     package func inspect(_ pid: Int32) async -> ProcessDetails? {

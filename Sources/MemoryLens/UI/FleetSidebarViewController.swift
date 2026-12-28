@@ -246,7 +246,7 @@ private final class SidebarMachineCell: NSTableCellView {
         dot.contentTintColor = machine.isOnline ? Palette.pressure(machine.memory?.pressure) : .tertiaryLabelColor
         let tip = machine.problem ?? machine.stateText
         if toolTip != tip { toolTip = tip }
-        let ready = machine.isOnline && machine.sample != nil
+        let ready = machine.hasLiveReading
         meters.isHidden = !ready
         state.isHidden = ready
         if ready {

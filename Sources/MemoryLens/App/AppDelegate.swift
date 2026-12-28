@@ -45,6 +45,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 NSApp.activate()
             }
         }
+        // A peer can only bring the non-destructive overview to the user on
+        // this Mac. The amount and consent never travel over the network.
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(Wire.snapshotReviewNotification), object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.windowController?.reviewLocalSnapshots()
+            }
+        }
         #if DEBUG
         if let window = controller.window { DebugCapture.install(window: window) }
         if Fleet.isDemo || ProcessInfo.processInfo.environment["MEMORY_LENS_FLEET"] != nil, let coordinator { DebugCapture.showFleet(coordinator) }

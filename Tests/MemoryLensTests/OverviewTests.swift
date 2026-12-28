@@ -52,8 +52,8 @@ private let now: TimeInterval = 1_800_000_000
     #expect(machine.reading(.disk).fraction == nil)
     machine.record(sample)
     #expect(machine.reading(.memory).amount == "40,0 из 64,0 ГиБ")
-    #expect(machine.reading(.disk).amount == "1,5 из 2,0 ТиБ")
-    #expect(machine.reading(.disk).note == "свободно 512,0 ГиБ")
+    #expect(machine.reading(.disk).amount == "1,65 из 2,2 ТБ")
+    #expect(machine.reading(.disk).note == "свободно 549,76 ГБ")
     #expect(machine.reading(.gpu).amount == "GPU не найден")
     #expect(ResourceReading.part(512 * gib, of: 2048 * gib) == "512,0 ГиБ из 2,0 ТиБ")
 
@@ -91,9 +91,9 @@ private let now: TimeInterval = 1_800_000_000
     machine.record(sample)
     let live = root.updatingRoot(from: machine.sample)
     #expect(live.free == 80 * gib && live.total == capacity)
-    #expect(live.availableForImportantUsage == root.availableForImportantUsage)
+    #expect(live.availableForImportantUsage == nil) // A saved mount must not override a live counter.
     #expect(external.updatingRoot(from: sample) == external)
-    #expect(live.usage.note == "свободно 80,0 ГиБ")
+    #expect(live.usage.note == "свободно 85,9 ГБ")
     #expect(live.usage == machine.reading(.disk))
     #expect(live.usage == FleetTotals([(sample, 16)]).reading(.disk))
     #expect(live.usage.amount != old.amount)
@@ -101,6 +101,45 @@ private let now: TimeInterval = 1_800_000_000
     #expect(root.updatingRoot(from: sample).availableForImportantUsage == nil)
     sample.diskFree = 101 * gib
     #expect(root.updatingRoot(from: sample).usage.fraction == 0)
+}
+
+@MainActor @Test func reclaimableSpaceMatchesTheOpenDiskAndAggregateAfterCleanup() throws {
+    let gib: UInt64 = 1 << 30
+    let total: UInt64 = 3_996_276_899_840, raw: UInt64 = 44_297_699_328, available: UInt64 = 1_554_709_390_528
+    var mac = SystemSample(uptimeMilliseconds: 10, total: 16 * gib, anonymous: 8 * gib, compressed: 0,
+                           wired: gib, files: 3 * gib, free: 4 * gib, diskTotal: total, diskFree: raw)
+    let old = try #require(mac.rootVolume)
+    #expect(old.usage.value.contains("99"))
+    mac.diskReclaimable = available - raw
+    let live = old.updatingRoot(from: mac), current = mac.reading(.disk, cores: 18)
+    #expect(live.available == available && live.free == raw)
+    #expect(live.usage == current && current == FleetTotals([(mac, 18)]).reading(.disk))
+    #expect(current.value.contains("61") && current.note.contains("1,55 ТБ"))
+    #expect(live.primaryUsage.contains("1,55 ТБ из 4 ТБ"))
+    #expect(live.estimate?.contains("44,3 ГБ") == true)
+    #expect(Format.capacity(43_880_000_000) == "43,88 ГБ")
+    var linux = mac
+    linux.diskReclaimable = nil
+    linux.diskTotal = 100 * gib
+    linux.diskFree = 20 * gib
+    let combined = FleetTotals([(mac, 18), (linux, 4)])
+    #expect(combined.disk.total == total + 100 * gib)
+    #expect(combined.disk.used == total - available + 80 * gib)
+    #expect(combined.reading(.disk).note.contains("доступно"))
+    #expect(linux.reading(.disk, cores: 4).note == "свободно 21,47 ГБ")
+    mac.diskReclaimable = .max
+    #expect(mac.rootVolume?.available == raw)
+    let folder = DiskReply.Folder(path: "/", scannedAt: 1, allocated: 3_094_937_415_680, files: 11_453_664,
+                                  unreadable: 314, isPartial: false, items: [], omitted: 0, omittedBytes: 0)
+    let comparison = try #require(live.comparison(with: folder))
+    #expect(comparison.summary.contains("2,815") && comparison.summary.contains("3,594"))
+    #expect(comparison.availability.contains("1,414"))
+    var other = folder
+    other.path = "/Users"
+    #expect(live.comparison(with: other) == nil)
+    other.path = "/"
+    other.allocated = total + 500 * gib
+    #expect(live.comparison(with: other)?.note.contains("сверх") == true)
 }
 
 /// Not a check of the code but of its price: what an agent sends to fill the bars of one machine.

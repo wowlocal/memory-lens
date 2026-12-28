@@ -36,7 +36,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         page.onOpen = { [weak self] in self?.show($0, selecting: $1) }
         return page
     }()
-    private lazy var disks = DiskViewController(monitor: monitor)
+    private lazy var disks = DiskViewController(monitor: monitor, machine: machine)
     private lazy var agents = AgentsViewController(monitor: monitor)
     private let content = NSViewController()
     private weak var currentPage: NSViewController?
@@ -145,6 +145,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         detail.processPanel.onNavigateToProcess = { [weak self] pid in self?.navigateToProcess(pid) }
         sidebar.onTerminateGroup = { [weak self] group, force in
             self?.confirmTermination(group.processes, groupName: group.name, force: force)
+        }
+        (monitor as? MemoryMonitor)?.onCapacity = { [weak self] in
+            guard let self else { return }
+            if section == .overview { overview.updateReadings() }
+            if section == .disk { disks.updateCapacity(monitor.sample) }
         }
         monitor.onSystem = { [weak self] sample, history in
             guard let self else { return }
@@ -285,7 +290,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             if !machine.isOnline { parts.append(machine.stateText) }
             if let system = machine.info?.systemVersion { parts.append(system) }
         }
-        if let snapshot {
+        if let snapshot, section.listsPrograms || machine == nil {
             parts.append(Format.processes(snapshot.processCount))
             parts.append(Format.plural(snapshot.groups.count, "группа", "группы", "групп"))
         }
@@ -614,6 +619,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if section == .disk { disks.rescan() }
     }
     @objc func goUp(_ sender: Any?) { if section == .disk { disks.goUp(sender) } }
+
+    func reviewLocalSnapshots() {
+        guard machine == nil, window?.attachedSheet == nil else { return }
+        showWindow(nil)
+        show(.disk)
+        disks.reviewSnapshots(requestedByPeer: true)
+    }
 
     @objc func focusSearch(_ sender: Any?) {
         searchItem?.beginSearchInteraction()

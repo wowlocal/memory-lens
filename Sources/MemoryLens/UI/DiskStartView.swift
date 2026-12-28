@@ -24,6 +24,12 @@ final class DiskPlacesView: NSStackView {
     private let recount = NSButton()
     var onRecount: (() -> Void)?
     var onAccess: (() -> Void)?
+    var onSnapshots: (() -> Void)?
+    private let snapshots = NSButton()
+    var showsSnapshots: Bool {
+        get { !snapshots.isHidden }
+        set { snapshots.isHidden = !newValue }
+    }
     private let access = NSStackView()
 
     init() {
@@ -41,7 +47,15 @@ final class DiskPlacesView: NSStackView {
         recount.bezelStyle = .glass
         recount.target = self
         recount.action = #selector(recountAll)
-        let footer = NSStackView(views: [age, NSView(), recount])
+        snapshots.title = "Снимки Time Machine…"
+        snapshots.image = Icons.symbol("clock.arrow.circlepath", size: 13)
+        snapshots.imagePosition = .imageLeading
+        snapshots.bezelStyle = .glass
+        snapshots.isHidden = true
+        snapshots.target = self
+        snapshots.action = #selector(reviewSnapshots)
+        let footer = NSStackView(views: [age, NSView(), snapshots, recount])
+        age.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let lock = NSImageView(image: Icons.symbol("lock.shield", size: 18))
         lock.contentTintColor = .systemOrange
         let closed = NSTextField.label("macOS закрывает часть папок, их не посчитать", size: 13)
@@ -68,6 +82,7 @@ final class DiskPlacesView: NSStackView {
 
     @objc private func recountAll() { onRecount?() }
     @objc private func allowAccess() { onAccess?() }
+    @objc private func reviewSnapshots() { onSnapshots?() }
 
     /// Says that macOS keeps some folders closed, and offers to change that.
     var lacksAccess: Bool {
@@ -144,7 +159,7 @@ private final class DiskPlaceButton: HoverButton {
             let bar = FillBar(height: 6)
             meter = bar
             capacity = detail
-            detail.maximumNumberOfLines = 2
+            detail.maximumNumberOfLines = 3
             detail.usesSingleLineMode = false
             detail.cell?.wraps = true
             detail.lineBreakMode = .byWordWrapping
@@ -230,7 +245,7 @@ final class DiskProgressView: NSStackView {
     /// `expected` is what the disk says is in use. Without it nobody knows how much is left.
     func show(_ name: String, files: UInt64, allocated: UInt64, expected: UInt64?) {
         title.stringValue = "Считаем «\(name)»"
-        amount.stringValue = files == 0 ? "…" : Format.bytes(allocated)
+        amount.stringValue = files == 0 ? "…" : Format.diskBytes(allocated)
         detail.stringValue = files == 0 ? "Читаем папки" : Format.plural(Int(files), "файл", "файла", "файлов")
         if let expected, expected > 0, files > 0 {
             bar.isIndeterminate = false

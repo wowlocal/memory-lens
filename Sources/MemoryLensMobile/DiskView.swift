@@ -145,7 +145,7 @@ struct DiskSection: View {
         progress = "Пересчитываем…"
         machine.browse(counted?.kind == .wholeDisk ? "/" : home, limit: 1, refresh: true) { reply in
             if case let .scanning(files, allocated, _) = reply {
-                progress = "\(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
+                progress = "\(Format.count(Int(files))) файлов, \(Format.diskBytes(allocated))"
             } else if case .folder = reply {
                 progress = nil
                 machine.diskStamp += 1
@@ -198,7 +198,7 @@ private struct DiskCapacityRow: View {
             }
             if let fraction = usage.fraction {
                 ShareBar(fraction: fraction, color: fraction > 0.9 ? .orange : Palette.anonymous)
-                Text("Занято \(usage.amount) · \(usage.note)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                Text(current.primaryUsage).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             if let estimate = current.estimate {
                 Text(estimate).font(.caption).foregroundStyle(.secondary)
@@ -209,6 +209,26 @@ private struct DiskCapacityRow: View {
 }
 
 struct DiskPath: Hashable { let path: String }
+
+/// Avoid rebuilding the map or directory listing on every system sample.
+private struct FolderCapacity: View {
+    let machine: RemoteMachine
+    let folder: DiskReply.Folder
+
+    var body: some View {
+        if let comparison = machine.sample?.rootVolume?.comparison(with: folder) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(comparison.availability).monospacedDigit()
+                DisclosureGroup {
+                    Text(comparison.note).foregroundStyle(.secondary).padding(.top, 5)
+                } label: {
+                    Text(comparison.summary).monospacedDigit()
+                }
+            }
+            .font(.footnote)
+        }
+    }
+}
 
 struct FolderView: View {
     let machine: RemoteMachine
@@ -290,7 +310,8 @@ struct FolderView: View {
 
     private func summary(_ folder: DiskReply.Folder) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Format.diskBytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+            Text((path == "/" ? "На карте " : "") + Format.diskBytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
+            if path == "/", !isGrowing { FolderCapacity(machine: machine, folder: folder) }
             HStack {
                 if isGrowing { ProgressView().controlSize(.small) }
                 Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(isGrowing ? "ещё считаем" : "посчитано \(Format.age(since: folder.scannedAt))")")
@@ -320,7 +341,7 @@ struct FolderView: View {
                 row(item, kind, folder)
             }
         }
-        if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.bytes(folder.omittedBytes)).foregroundStyle(.secondary) }
+        if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.diskBytes(folder.omittedBytes)).foregroundStyle(.secondary) }
     }
 
     private func stop() {
@@ -345,7 +366,7 @@ struct FolderView: View {
                         folder = next
                     }
                 }
-                progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.bytes(allocated))"
+                progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.diskBytes(allocated))"
             case let .folder(folder):
                 let changed = refresh || isGrowing
                 withAnimation(isGrowing ? .smooth(duration: 0.45) : nil) {
@@ -373,7 +394,7 @@ struct FolderView: View {
                     Text(folder.shortName(of: item)).lineLimit(1).truncationMode(.middle)
                     if item.origin == .untracked, folder.list == nil { Text("вне git").font(.caption).foregroundStyle(.secondary).fixedSize() }
                     Spacer(minLength: 8)
-                    Text(Format.bytes(item.allocated)).fontWeight(.medium).monospacedDigit()
+                    Text(Format.diskBytes(item.allocated)).fontWeight(.medium).monospacedDigit()
                 }
                 ShareBar(fraction: folder.allocated > 0 ? Double(item.allocated) / Double(folder.allocated) : 0, color: kind.color)
             }
@@ -401,11 +422,11 @@ struct FolderView: View {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             Text(kind.title)
-                            Text(Format.bytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
+                            Text(Format.diskBytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
                         }.fixedSize()
                         VStack(alignment: .leading, spacing: 1) {
                             Text(kind.title)
-                            Text(Format.bytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
+                            Text(Format.diskBytes(bytes)).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
                     .font(.caption)
@@ -462,7 +483,7 @@ private struct TileView: View {
         let isLarge = tile.level == 0 && tile.frame.width > 220 && tile.frame.height > 120 && !tile.hasInside
         let size: CGFloat = isLarge ? 17 : tile.level == 0 ? 13 : 12
         let title = Text(tile.title).font(.system(size: size, weight: .semibold)).truncationMode(.middle)
-        let bytes = Text(Format.bytes(tile.bytes)).font(.system(size: isLarge ? 15 : size - 0.5)).monospacedDigit()
+        let bytes = Text(Format.diskBytes(tile.bytes)).font(.system(size: isLarge ? 15 : size - 0.5)).monospacedDigit()
         Group {
             if tile.hasInside {
                 HStack { title; Spacer(minLength: 4); bytes.layoutPriority(1).opacity(0.85) }.frame(height: TreemapTile.header - 2)

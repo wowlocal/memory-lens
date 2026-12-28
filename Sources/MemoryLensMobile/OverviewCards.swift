@@ -42,9 +42,9 @@ struct MachineCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MachineTitle(machine: machine) { MachineDisclosure() }
-            if machine.sample != nil {
+            if machine.sample != nil && machine.state != .offline(.localNetworkDenied) {
                 // The last reading of a machine that went away stays, visibly out of date.
-                ResourceCards(source: .machine(machine), focus: focus).opacity(machine.isOnline ? 1 : 0.5)
+                ResourceCards(source: .machine(machine), focus: focus).opacity(machine.hasLiveReading ? 1 : 0.5)
             } else {
                 Text(machine.problem ?? "Ждём первый замер…").font(.footnote).foregroundStyle(.secondary)
             }

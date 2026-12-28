@@ -61,7 +61,7 @@ final class MachineCellView: NSTableCellView {
         let tip = machine.problem ?? machine.info.map { "\($0.systemVersion) · \($0.processor)" }
         if toolTip != tip { toolTip = tip }
 
-        resources.isHidden = machine.sample == nil
+        resources.isHidden = machine.sample == nil || machine.state == .offline(.localNetworkDenied)
         message.isHidden = !resources.isHidden
         let text = machine.problem ?? (machine.isOnline ? "Ждём первый замер…" : "")
         if message.stringValue != text {
@@ -79,7 +79,7 @@ final class MachineCellView: NSTableCellView {
             column.update(reading, bars: bars, terms: machine.terms)
         }
         // The last reading of a machine that went away stays, visibly out of date.
-        resources.alphaValue = machine.isOnline ? 1 : 0.45
+        resources.alphaValue = machine.hasLiveReading ? 1 : 0.45
         setAccessibilityLabel("\(machine.name), \(state.stringValue)")
     }
 

@@ -23,6 +23,7 @@ package struct FleetTotals: Equatable, Sendable {
     package private(set) var composition: PhysicalMemory?
     package private(set) var swap = Amount()
     package private(set) var disk = Amount()
+    package private(set) var includesReclaimableSpace = false
     /// Dedicated video memory. Apple GPUs share RAM, which `memory` already counts.
     package private(set) var graphicsMemory = Amount()
     /// Busy cores, counted in thousandths.
@@ -37,7 +38,10 @@ package struct FleetTotals: Equatable, Sendable {
         for (sample, cores) in machines {
             memory.add(used: sample.total - min(sample.total, sample.free + sample.files), total: sample.total)
             swap.add(used: sample.swapUsed, total: sample.swapTotal)
-            disk.add(used: sample.diskFree.map { (sample.diskTotal ?? $0) - min($0, sample.diskTotal ?? $0) }, total: sample.diskTotal)
+            if let volume = sample.rootVolume {
+                disk.add(used: volume.total - volume.available, total: volume.total)
+                if volume.available > volume.free { includesReclaimableSpace = true }
+            }
             cpu.add(used: sample.cpu.map { $0 * UInt64(cores) }, total: UInt64(cores) * 1000)
             for card in sample.gpus {
                 gpu.add(used: card.utilization, total: 100)

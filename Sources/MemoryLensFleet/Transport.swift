@@ -31,7 +31,8 @@ final class TCPTransport: Transport, @unchecked Sendable {
                 self?.receive()
             // `waiting` means there is no route now. The caller retries on its own schedule and when
             // the network changes, so do not hold a dead connection open.
-            case let .waiting(error), let .failed(error): handler(.failed(.unreachable(error.localizedDescription)))
+            case let .waiting(error), let .failed(error):
+                handler(.failed(.network(error, reason: self?.connection.currentPath?.unsatisfiedReason)))
             case .cancelled: handler(.failed(.closed))
             default: break
             }

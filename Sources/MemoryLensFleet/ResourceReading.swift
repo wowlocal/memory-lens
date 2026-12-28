@@ -41,8 +41,8 @@ package struct ResourceReading: Equatable, Sendable {
 
     /// "1,3 из 1,8 ТиБ", or both units when they differ.
     @MainActor static func part(_ used: UInt64, of total: UInt64, disk: Bool = false) -> String {
-        let used = (disk ? Format.diskBytes(used) : Format.bytes(used)).split(separator: " ")
-        let total = disk ? Format.diskBytes(total) : Format.bytes(total)
+        let used = (disk ? Format.capacity(used) : Format.bytes(used)).split(separator: " ")
+        let total = disk ? Format.capacity(total) : Format.bytes(total)
         guard used.count == 2 else { return "\(used.joined(separator: " ")) из \(total)" }
         return total.hasSuffix(" " + used[1]) ? "\(used[0]) из \(total)" : "\(used[0]) \(used[1]) из \(total)"
     }
@@ -90,10 +90,17 @@ extension SystemSample {
             reading.brief = reading.note
             return reading
         case .disk:
-            guard let total = diskTotal, let free = diskFree, total > 0 else { return ResourceReading(nil) }
-            return .disk(used: total - min(free, total), total: total)
+            return rootVolume?.usage ?? .unknown
         case .overview, .agents: return ResourceReading(nil)
         }
+    }
+
+    /// One source for the live total, row, detail and the sum across hosts.
+    package var rootVolume: DiskReply.Volume? {
+        guard let total = diskTotal, let free = diskFree, total > 0 else { return nil }
+        let raw = min(free, total)
+        let available = diskReclaimable.flatMap { $0 <= total - raw ? raw + $0 : nil }
+        return DiskReply.Volume(path: "/", name: "", total: total, free: raw, availableForImportantUsage: available)
     }
 }
 
@@ -104,12 +111,12 @@ extension RemoteMachine {
 }
 
 extension ResourceReading {
-    @MainActor fileprivate static func disk(used: UInt64, total: UInt64) -> ResourceReading {
+    @MainActor fileprivate static func disk(used: UInt64, total: UInt64, estimated: Bool) -> ResourceReading {
         var reading = ResourceReading(Double(used) / Double(total))
-        let free = Format.diskBytes(total - used)
+        let free = Format.capacity(total - used)
         reading.amount = part(used, of: total, disk: true)
-        reading.note = "свободно \(free)"
-        reading.brief = "своб. \(free)"
+        reading.note = estimated ? "доступно ≈\(free)" : "свободно \(free)"
+        reading.brief = estimated ? "дост. ≈\(free)" : "своб. \(free)"
         return reading
     }
 }
@@ -118,20 +125,53 @@ extension DiskReply.Volume {
     /// The mount list supplies labels, other drives and the optional OS estimate.
     /// The root drive also has a live counter, shared by every overview.
     package func updatingRoot(from sample: SystemSample?) -> Self {
-        guard path == "/", let total = sample?.diskTotal, total > 0, let free = sample?.diskFree else { return self }
-        return Self(path: path, name: name, total: total, free: min(total, free),
-                    availableForImportantUsage: total == self.total ? availableForImportantUsage : nil)
+        guard path == "/", var live = sample?.rootVolume else { return self }
+        live.name = name
+        return live
+    }
+
+    /// The OS estimate already includes free blocks. Do not add them twice.
+    package var available: UInt64 {
+        guard let estimate = availableForImportantUsage, estimate <= total, estimate > free,
+              estimate - free >= 1 << 20 else { return min(free, total) }
+        return estimate
     }
 
     @MainActor package var usage: ResourceReading {
-        total > 0 ? .disk(used: total - min(total, free), total: total) : .unknown
+        total > 0 ? .disk(used: total - available, total: total, estimated: available > free) : .unknown
     }
 
     @MainActor package var estimate: String? {
-        guard let available = availableForImportantUsage, available <= total, available > free,
-              available - free >= 1 << 20 else { return nil }
-        return "С учётом очистки macOS доступно до \(Format.diskBytes(available))"
+        guard available > free else { return nil }
+        return "Свободно сейчас \(Format.capacity(free)) · macOS может освободить ещё ≈\(Format.capacity(available - free))"
     }
+
+    @MainActor package var primaryUsage: String {
+        let reading = usage
+        if available > free { return "Доступно ≈\(Format.capacity(available)) из \(Format.capacity(total)) · занято ≈\(Format.capacity(total - available))" }
+        return "Занято \(reading.amount) · \(reading.note)"
+    }
+
+    /// Compare a scan of "/" with the raw block count, never with projected
+    /// use after eviction. Cloned files can make the scan larger than usage.
+    @MainActor package func comparison(with folder: DiskReply.Folder) -> DiskComparison? {
+        guard path == "/", folder.path == "/", total > 0, free <= total else { return nil }
+        let used = total - free, mapped = folder.allocated
+        let delta = max(used, mapped) - min(used, mapped)
+        let direction = used >= mapped ? "вне карты" : "сверх занятого места"
+        let summary = "На диске занято \(Format.diskBytes(used)) · в файлах \(Format.diskBytes(mapped)) · разница \(Format.diskBytes(delta))"
+        let availability = available > free
+            ? "Доступно ≈\(Format.capacity(available)) (\(Format.diskBytes(available))) · свободно сейчас \(Format.capacity(free))"
+            : "Свободно сейчас \(Format.capacity(free)) (\(Format.diskBytes(free)))"
+        let note = "Карта показывает сумму размеров доступных файлов на момент подсчёта. Сейчас \(Format.diskBytes(delta)) \(direction). Снимки, другие тома, служебные данные и закрытые папки могут занимать место вне карты. Файлы с общими блоками могут учитываться несколько раз."
+        return DiskComparison(summary: summary, availability: availability, note: note)
+    }
+}
+
+package struct DiskComparison: Equatable, Sendable {
+    package let summary: String
+    package let availability: String
+    package let note: String
 }
 
 extension FleetTotals {
@@ -159,7 +199,7 @@ extension FleetTotals {
             }
             return reading
         case .disk:
-            return disk.total > 0 ? .disk(used: disk.used, total: disk.total) : ResourceReading(nil)
+            return disk.total > 0 ? .disk(used: disk.used, total: disk.total, estimated: includesReclaimableSpace) : ResourceReading(nil)
         case .overview, .agents: return ResourceReading(nil)
         }
     }

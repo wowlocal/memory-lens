@@ -107,6 +107,9 @@ final class MemoryMonitor: MachineMonitor {
     private var load: [(time: TimeInterval, cpu: Double?, gpu: Double?)] = []
     private var recorded: [HistoryPoint] = []
     private let host = HostSampler()
+    private var space = DiskSpaceCache()
+    private var isReadingSpace = false
+    var onCapacity: (() -> Void)?
     private var swapHistory = SwapHistory()
     let terms = MemoryTerms.mac
     let isLocal = true
@@ -131,7 +134,9 @@ final class MemoryMonitor: MachineMonitor {
 
     var section = MachineSection.overview {
         didSet {
-            guard section != oldValue, isActive, section != .disk else { return }
+            guard section != oldValue, isActive else { return }
+            if section == .overview || section == .disk { requestCapacity(refresh: true) }
+            guard section != .disk else { return }
             sampleProcesses()
             samplePrivilegedIfDue()
         }
@@ -150,7 +155,7 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     func refreshNow() {
-        sampleSystem()
+        sampleSystem(refresh: true)
         guard section != .disk else { return }
         sampleProcesses()
         samplePrivileged()
@@ -167,7 +172,7 @@ final class MemoryMonitor: MachineMonitor {
             makeTimer(queue: .main, interval: Self.interval, leeway: .milliseconds(300)) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.sampleSystem()
+                    self.sampleSystem(refresh: isFirst)
                     // What was on screen before may be old, so begin with a complete sample.
                     if isFirst || self.section != .disk { self.sampleProcesses(everything: isFirst) }
                     isFirst = false
@@ -203,18 +208,47 @@ final class MemoryMonitor: MachineMonitor {
 
     // MARK: System
 
-    private func sampleSystem() {
-        guard let sample = host.system(), let memory = SystemMemory(sample) else {
+    private func sampleSystem(refresh: Bool = false) {
+        guard var sample = host.system(), let memory = SystemMemory(sample) else {
             publishSystem(nil)
             return
         }
+        sample.diskReclaimable = space.reclaimable(for: sample, at: sample.uptimeMilliseconds)
         self.sample = sample
+        requestCapacity(refresh: refresh)
         system = memory
         let now = Date.now.timeIntervalSince1970
         load.removeAll { $0.time < now - RemoteMachine.historyDuration || $0.time > now }
         load.append((now, sample.cpuUse, sample.gpuUse))
         swapHistory.add(memory)
         publishSystem(memory)
+    }
+
+    private func requestCapacity(refresh: Bool) {
+        guard isActive, section == .overview || section == .disk, !isReadingSpace, let sample,
+              space.beginIfDue(at: Clock.monotonic(), sample: sample, refresh: refresh) else { return }
+        isReadingSpace = true
+        Task { [weak self] in
+            let volume = await Task.detached(priority: .utility) { DiskVolumes.root() }.value
+            guard let self else { return }
+            isReadingSpace = false
+            if let volume { acceptCapacity(volume) }
+        }
+    }
+
+    /// Completing an estimate is not a new CPU/GPU sample.
+    private func acceptCapacity(_ volume: DiskReply.Volume) {
+        let now = Clock.monotonic()
+        space.update(volume, at: now)
+        guard var current = sample, volume.total == current.diskTotal else { return }
+        current.diskFree = volume.free
+        current.diskReclaimable = space.reclaimable(for: current, at: now)
+        guard current != sample else { return }
+        sample = current
+        StillGate.shared.perform(key: "local disk capacity") { [weak self] in
+            guard let self, isActive else { return }
+            onCapacity?()
+        }
     }
 
     private func publishSystem(_ memory: SystemMemory?) {
@@ -327,7 +361,12 @@ final class MemoryMonitor: MachineMonitor {
 
     func browse(_ path: String, refresh: Bool, handler: @escaping @MainActor (DiskReply) -> Void) {
         worker?.cancel()
-        worker = DiskProcess(path: path, refresh: refresh, handler: handler)
+        worker = DiskProcess(path: path, refresh: refresh) { [weak self] reply in
+            if case let .volumes(mounts, _, _, _) = reply, let root = mounts.first(where: { $0.path == "/" }) {
+                self?.acceptCapacity(root)
+            }
+            handler(reply)
+        }
     }
 
     func cancelBrowsing() {

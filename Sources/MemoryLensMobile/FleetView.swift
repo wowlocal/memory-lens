@@ -11,6 +11,7 @@ struct FleetView: View {
     @Environment(\.horizontalSizeClass) private var width
     @AppStorage(OverviewFocus.key) private var focus = OverviewFocus.all
     @State private var selection: Place?
+    @State private var phonePath = NavigationPath()
     @State private var sheet: Sheet?
     @State private var sidebar = NavigationSplitViewVisibility.automatic
 
@@ -32,9 +33,22 @@ struct FleetView: View {
         @Bindable var model = model
         Group {
             if isCompact {
-                NavigationStack {
+                // Computers, folders and program links must all be value
+                // destinations. Pushing a folder over an item presentation
+                // can leave a compact stack on the computer's first screen.
+                NavigationStack(path: $phonePath) {
                     browser
-                        .navigationDestination(item: $selection) { place in detail(place) }
+                        .navigationDestination(for: Place.self) { place in detail(place) }
+                }
+                .onChange(of: selection, initial: true) {
+                    if let selection, case .machine = selection {
+                        phonePath = NavigationPath([selection])
+                    } else if !phonePath.isEmpty {
+                        phonePath = NavigationPath()
+                    }
+                }
+                .onChange(of: phonePath.count) {
+                    if phonePath.isEmpty { selection = nil }
                 }
             } else {
                 NavigationSplitView(columnVisibility: $sidebar) {
