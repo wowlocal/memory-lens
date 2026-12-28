@@ -80,6 +80,22 @@ private let mib = UInt64(1 << 20)
         #expect(result.resources[1].users.first?.claim == nil)
     }
 
+    @Test func portsNameTheProjectOfTheListenerEvenForAnAgentAtHome() throws {
+        var first = WorkReport.Session(kind: "codex", pid: 10, folder: "~/Developer", ports: [3000, 5432])
+        first.listeners = [.init(port: 3000, pid: 11, project: "Shop"), .init(port: 5432, pid: 12, project: "")]
+        let older = WorkReport.Session(kind: "claude-code", pid: 20, folder: "~/apps/Catalog", ports: [8080])
+        let claim = Claim(id: 1, resources: [ResourceName("port:4000")!], task: "Search", owner: key, since: 1, expiresAt: .max)
+        let result = try board(WorkReport(sessions: [first, older], claims: [claim]),
+                               [(10, 1, "codex", 10), (11, 10, "node", 20), (12, 10, "postgres", 30), (20, 1, "claude", 50)])
+        let ports = Dictionary(uniqueKeysWithValues: result.resources.map { ($0.id, $0) })
+        let server = try #require(ports["port:3000"])
+        #expect(server.title == "Shop" && server.name == "Порт 3000 · node · PID 11")
+        #expect(server.copyActions.first { $0.title == "Скопировать порт" }?.text() == "3000")
+        #expect(ports["port:5432"]?.title == "postgres")
+        #expect(ports["port:8080"]?.title == "Catalog")
+        #expect(ports["port:4000"]?.title == "Search")
+    }
+
     @Test func aRemoteCommandDoesNotNeedALocalAgent() throws {
         let command = Claim(id: 1, resources: [ResourceName("build")!], task: "Compile", owner: key,
                             isCommand: true, since: 1, expiresAt: .max)

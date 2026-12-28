@@ -108,6 +108,14 @@ public final class BuildIndex {
 
     init(cache: DiskCache?) { self.cache = cache }
 
+    /// Reuse the repository lookup for a listening server, even before a disk scan.
+    public func projectName(at folder: String) -> String? {
+        let path = projects.repository(around: folder) ?? folder
+        guard path.hasPrefix("/"), !Projects.isInside(projects.home, path),
+              let name = path.split(separator: "/").last, !name.hasPrefix(".") else { return nil }
+        return String(name).singleLine(limit: 180)
+    }
+
     private func all() -> [BuildFolder] {
         let new = cache?.version
         if new != version {

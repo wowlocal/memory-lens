@@ -165,9 +165,16 @@ public final class WorkWatch {
                 for id in ids { movedByTask[id] = (movedByTask[id] ?? .init(read: 0, written: 0)) + sum }
             }
             guard let index = session else { continue }
-            if let folder = Processes.folder(pid) { places[index].insert(folder) }
+            let folder = Processes.folder(pid)
+            if let folder { places[index].insert(folder) }
             // Higher ones are handed out by the system for a moment and tell nobody anything.
-            for port in Processes.ports(pid) where port < 49152 && !report.sessions[index].ports.contains(port) { report.sessions[index].ports.append(port) }
+            let ports = Set(Processes.ports(pid).filter { $0 > 0 && $0 < 49152 })
+            if !ports.isEmpty {
+                let project = folder.flatMap { builds.projectName(at: $0) } ?? ""
+                for port in ports {
+                    report.sessions[index].listeners.append(.init(port: port, pid: pid, project: project))
+                }
+            }
             for name in known[pid]?.mentions ?? [] {
                 guard let device = report.devices.firstIndex(where: { $0.resource.detail == name }), !report.devices[device].users.contains(index) else { continue }
                 report.devices[device].users.append(index)
@@ -180,7 +187,8 @@ public final class WorkWatch {
             report.traffic = movedByTask.mapValues { .init(read: rate($0.read), written: rate($0.written)) }
         }
         for index in report.sessions.indices {
-            report.sessions[index].ports.sort()
+            report.sessions[index].listeners.sort { ($0.port, $0.pid) < ($1.port, $1.pid) }
+            report.sessions[index].ports = Set(report.sessions[index].listeners.map(\.port)).sorted()
             let found = builds.builds(around: places[index], inside: scopes[index])
             report.sessions[index].buildBytes = found.reduce(0) { $0 + $1.allocated }
             report.sessions[index].builds = found.prefix(5).map { .init(path: short($0.path), allocated: $0.allocated, scannedAt: $0.scannedAt) }

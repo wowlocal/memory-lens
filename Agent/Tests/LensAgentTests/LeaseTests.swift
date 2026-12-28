@@ -464,6 +464,7 @@ private let sample = WorkReport(
 @Test func workReportsSurviveARoundTrip() throws {
     var sample = sample
     sample.hasGraphicsRates = true
+    sample.sessions[0].listeners = [.init(port: 3000, pid: 77, project: "Магазин")]
     sample.traffic = [3: .init(read: 1 << 20, written: 0)]
     let bytes = AgentMessage.work(sample).encoded()
     guard case let .work(report) = try AgentMessage(bytes) else { Issue.record("not a report"); return }

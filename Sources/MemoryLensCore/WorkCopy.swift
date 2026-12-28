@@ -53,7 +53,7 @@ extension WorkBoard.Agent {
         if !programs.isEmpty {
             lines.append(programs.map { "\($0.name) \(Format.bytes($0.memory))" }.joined(separator: ", "))
         }
-        if !ports.isEmpty { lines.append("Порты " + ports.map(String.init).joined(separator: ", ")) }
+        if !portNames.isEmpty { lines.append("Порты " + portNames.joined(separator: ", ")) }
         lines += parts.map { "\($0.task) · \($0.detail)" }
         for item in holds {
             lines.append(item.title)
@@ -68,7 +68,10 @@ extension WorkBoard.Resource {
     package var copyActions: [WorkCopy] {
         var actions = [WorkCopy("Скопировать сведения") { listing },
                        WorkCopy("Скопировать идентификатор", "tag") { resource.text }]
-        if let port = resource.port { actions.append(WorkCopy("Скопировать порт", "number") { String(port) }) }
+        if let port = resource.port {
+            actions.append(WorkCopy("Скопировать порт", "number") { String(port) })
+            if !name.isEmpty { actions.append(WorkCopy("Скопировать название", "textformat") { title }) }
+        }
         if let detail = resource.detail, resource.kind == .simulator || resource.kind == .device {
             actions.append(WorkCopy("Скопировать UDID", "number") { detail })
         }
@@ -77,6 +80,7 @@ extension WorkBoard.Resource {
 
     fileprivate var listing: String {
         var lines = [title == resource.text ? title : "\(title) · \(resource.text)"]
+        if resource.port != nil, !name.isEmpty { lines.append(name) }
         if let memory { lines.append("RAM \(Format.bytes(memory)) · \(load)") }
         else if !load.isEmpty { lines.append(load) }
         lines += users.map { "\($0.who) · \($0.detail())" }

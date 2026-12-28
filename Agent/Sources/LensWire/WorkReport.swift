@@ -24,6 +24,8 @@ public struct WorkReport: Equatable, Sendable {
         public var detached: [Int32]
         /// TCP ports its programs listen on.
         public var ports: [UInt16]
+        /// Details keyed by an observed socket, not a guess based on a conventional port.
+        public var listeners: [Listener] = []
         /// Bytes per second of all its programs together. Nil until there are two readings.
         public var diskRead: UInt64?
         public var diskWritten: UInt64?
@@ -44,6 +46,19 @@ public struct WorkReport: Equatable, Sendable {
             self.folder = folder
             self.detached = detached
             self.ports = ports
+        }
+    }
+
+    public struct Listener: Equatable, Sendable {
+        public let port: UInt16
+        public let pid: Int32
+        /// Only the last component of the project directory, never command-line arguments.
+        public let project: String
+
+        public init(port: UInt16, pid: Int32, project: String) {
+            self.port = port
+            self.pid = pid
+            self.project = project
         }
     }
 
@@ -139,6 +154,15 @@ public struct WorkReport: Equatable, Sendable {
                 record.varint(build.allocated)
                 record.varint(build.scannedAt)
             }
+            // Sessions are length-delimited. An older reader skips this optional tail.
+            if !session.listeners.isEmpty {
+                record.varint(session.listeners.count)
+                for listener in session.listeners {
+                    record.varint(UInt64(listener.port))
+                    record.varint(UInt64(UInt32(bitPattern: listener.pid)))
+                    record.string(listener.project)
+                }
+            }
             writer.data(record.bytes)
         }
         writer.varint(devices.count)
@@ -177,6 +201,16 @@ public struct WorkReport: Equatable, Sendable {
                 session.buildBytes = try record.varint()
                 for _ in 0..<(try record.count(minimumSize: 3)) {
                     session.builds.append(.init(path: try record.string(limit: 16_384).singleLine(limit: 4096), allocated: try record.varint(), scannedAt: try record.varint()))
+                }
+            }
+            if record.remaining > 0 {
+                let ports = Set(session.ports)
+                for _ in 0..<(try record.count(minimumSize: 3)) {
+                    let port: UInt16 = try record.integer(), owner = try pid(&record)
+                    let name = try record.string(limit: 1024).singleLine(limit: 180)
+                    if owner > 1, ports.contains(port) {
+                        session.listeners.append(.init(port: port, pid: owner, project: name))
+                    }
                 }
             }
             sessions.append(session)

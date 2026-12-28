@@ -43,6 +43,7 @@ package struct WorkBoard: Equatable, Sendable {
         /// The largest programs with their memory.
         package let programs: [Program]
         package let ports: [UInt16]
+        let portNames: [String]
         package let holds: [Holding]
         /// Tasks the agent told apart, by marking processes or by running a command for one.
         package let parts: [Part]
@@ -115,13 +116,17 @@ package struct WorkBoard: Equatable, Sendable {
             members[session].append(processes[offset])
         }
         let names = Dictionary(report.devices.map { ($0.resource.key, $0.name) }) { first, _ in first }
+        let ports = Self.portLabels(report, members: members)
         isLimited = report.isLimited
 
         let all = report.sessions.indices.map { index -> Agent in
             let session = report.sessions[index], load = usage.sessions[index], who = CodingAgent.title(of: session.kind)
             let task = report.task(of: index), folder = session.folder.split(separator: "/").last.map(String.init) ?? ""
             let holds = report.claims.filter { $0.state == .held && report.session(of: $0) == index }.flatMap(\.resources)
-                .map { Holding(symbol: Self.symbol($0, names), title: Self.title($0, names)) }
+                .map { name in
+                    let label = name.port.flatMap { ports[$0]?.short }
+                    return Holding(symbol: Self.symbol(name, names), title: label ?? Self.title(name, names))
+                }
             let builds = session.buildBytes == 0 ? [] : [Holding(symbol: "externaldrive", title: "Папки сборок \(Format.bytes(session.buildBytes))", note: Self.note(session))]
             let title: String, subtitle: String
             switch session.state {
@@ -139,7 +144,8 @@ package struct WorkBoard: Equatable, Sendable {
                          disk: session.traffic?.total, processes: load.processes,
                          programs: load.programs.map { Program(name: $0.key, memory: $0.value) }
                              .sorted { ($1.memory, $0.name) < ($0.memory, $1.name) }.prefix(3).map { $0 },
-                         ports: session.ports, holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds,
+                         ports: session.ports, portNames: session.ports.map { ports[$0]?.short ?? "Порт \($0)" },
+                         holds: holds.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } + builds,
                          parts: report.claims.filter { $0.state == .held && report.session(of: $0) == index && ($0.isMark || $0.isCommand) }.compactMap { Self.part($0, usage.claims[$0.id], report.traffic[$0.id]) })
         }
         agents = Self.steady(all.filter { $0.state == .running })
@@ -172,7 +178,9 @@ package struct WorkBoard: Equatable, Sendable {
             let command = held.count == 1 && held[0].isCommand && held[0].resources.count == 1 && devices[resource] == nil ? held[0].id : nil
             let load = devices[resource] ?? command.flatMap { usage.claims[$0] }
             let disk = command.flatMap { report.traffic[$0]?.total }
-            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: Self.title(resource, names), name: Self.isPlain(resource) ? "" : resource.text,
+            let port = resource.port.flatMap { ports[$0] }
+            return Resource(id: resource.key, symbol: Self.symbol(resource, names), title: port?.title ?? Self.title(resource, names),
+                            name: port?.subtitle ?? (Self.isPlain(resource) ? "" : resource.text),
                             isDevice: devices[resource] != nil, resource: resource, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu, disk: disk,
                             users: users, waiting: claims.filter { $0.state == .waiting }.map(Self.user))
         }
@@ -189,6 +197,53 @@ package struct WorkBoard: Equatable, Sendable {
     private static func steady(_ agents: [Agent]) -> [Agent] {
         func size(_ agent: Agent) -> Int { UInt64.bitWidth - agent.memory.leadingZeroBitCount }
         return agents.enumerated().sorted { (size($1.element), $0.offset) < (size($0.element), $1.offset) }.map(\.element)
+    }
+
+    private struct PortLabel {
+        let title: String
+        let subtitle: String
+        let short: String
+    }
+
+    /// Prefer the listening program's own project over the folder where the coding agent started.
+    /// Older servers only sent the latter. A lease can also precede the first open socket.
+    private static func portLabels(_ report: WorkReport, members: [[ProcessMemory]]) -> [UInt16: PortLabel] {
+        func project(_ path: String) -> String? {
+            guard let part = path.split(separator: "/").last, !part.hasPrefix("."),
+                  !["~", "Developer", "Projects", "tmp", "bin", "src", "build", "dist", "node_modules"].contains(part) else { return nil }
+            return String(part)
+        }
+        var titles: [UInt16: [String]] = [:], programs: [UInt16: [String]] = [:]
+        for (index, session) in report.sessions.enumerated() where !session.ports.isEmpty {
+            let fallback = project(session.folder) ?? report.task(of: index)
+            let listeners = Dictionary(grouping: session.listeners, by: \.port)
+            let byID = Dictionary(members[index].map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            for port in session.ports {
+                let sockets = listeners[port] ?? []
+                if sockets.isEmpty { titles[port, default: []].append(fallback ?? CodingAgent.title(of: session.kind)) }
+                for socket in sockets {
+                    let program = byID[socket.pid]
+                    let title = project(socket.project) ?? fallback ?? program ?? CodingAgent.title(of: session.kind)
+                    titles[port, default: []].append(title)
+                    if let program { programs[port, default: []].append("\(program) · PID \(socket.pid)") }
+                }
+            }
+        }
+        let open = Set(titles.keys)
+        for claim in report.claims where claim.state != .revoked {
+            for port in claim.resources.compactMap(\.port) where !open.contains(port) {
+                let fallback = claim.task.isEmpty ? CodingAgent.title(of: claim.agentKind) : claim.task
+                titles[port, default: []].append(project(claim.folder) ?? fallback)
+            }
+        }
+        var result: [UInt16: PortLabel] = [:]
+        for (port, labels) in titles {
+            let title = Set(labels.filter { !$0.isEmpty }).sorted().joined(separator: ", ")
+            guard !title.isEmpty else { continue }
+            let subtitle = (["Порт \(port)"] + Set(programs[port] ?? []).sorted()).joined(separator: " · ")
+            result[port] = PortLabel(title: title, subtitle: subtitle, short: "\(title) · \(port)")
+        }
+        return result
     }
 
     /// "Поиск", "1,2 ГиБ · CPU 93 % · GPU 21 % · диск 14 МиБ/с · ~/search 12 ГиБ"
@@ -274,7 +329,7 @@ extension WorkBoard.Agent {
     /// "swift-frontend 6,1 ГиБ, node 1,2 ГиБ · порты 3000, 8080"
     @MainActor package var details: String {
         var parts = [programs.map { "\($0.name) \(Format.bytes($0.memory))" }.joined(separator: ", ")]
-        if !ports.isEmpty { parts.append("\(ports.count == 1 ? "порт" : "порты") \(ports.prefix(6).map(String.init).joined(separator: ", "))\(ports.count > 6 ? "…" : "")") }
+        if !portNames.isEmpty { parts.append(portNames.prefix(4).joined(separator: ", ") + (portNames.count > 4 ? "…" : "")) }
         if processes > 1 { parts.append(Format.processes(processes)) }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }

@@ -82,6 +82,9 @@ enum AgentsCommand {
         fields.append(("largestBuilds", .list(session.builds.map { .object([("path", .text($0.path)), ("bytes", .number($0.allocated)), ("scannedAt", .number($0.scannedAt))]) })))
         fields.append(("marks", .list(own.filter(\.isMark).map { mark($0, report, usage) })))
         fields.append(("ports", .list(session.ports.map { .number(UInt64($0)) })))
+        fields.append(("listeners", .list(session.listeners.map {
+            .object([("port", .number(UInt64($0.port))), ("pid", .number(UInt64($0.pid))), ("project", .optional($0.project))])
+        })))
         fields.append(("detachedPids", .list(session.detached.map { .number(UInt64($0)) })))
         fields.append(("resources", texts(own.flatMap(\.resources).map(\.text))))
         return .object(fields)

@@ -195,6 +195,8 @@ extension RemoteMachine {
             .init(kind: "claude-code", state: .ended, folder: "~/Developer/website", detached: [5301]),
         ])
         report.hasGraphicsRates = isMac
+        report.sessions[0].listeners = [.init(port: 8081, pid: 5003, project: "ios-app")]
+        report.sessions[1].listeners = [.init(port: 3000, pid: 5103, project: "server"), .init(port: 5432, pid: 5102, project: "ranking")]
         for (index, disk, builds) in [(0, (6 << 20, 148 << 20), [("~/Developer/ios-app/.build", 11.0), ("~/Library/Developer/Xcode/DerivedData/ios-app-bqx", 7.4)]),
                                       (1, (0, 2 << 20), [("~/Developer/server/target", 8.2)])] as [(Int, (UInt64, UInt64), [(String, Double)])] {
             (report.sessions[index].diskRead, report.sessions[index].diskWritten) = disk
