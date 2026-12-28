@@ -9,6 +9,15 @@ package enum Pressure: UInt32, Sendable {
     case elevated = 2
     case critical = 4
 
+    /// When shown outside the memory section, always name the resource.
+    package var status: String {
+        switch self {
+        case .normal: "Память в норме"
+        case .elevated: "Память под нагрузкой"
+        case .critical: "Нехватка памяти"
+        }
+    }
+
     package var title: String {
         switch self {
         case .normal: "В норме"

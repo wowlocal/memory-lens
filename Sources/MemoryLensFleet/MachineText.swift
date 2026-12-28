@@ -49,7 +49,7 @@ extension RemoteMachine {
         case .paused: "Пауза"
         case .connecting: "Подключаемся…"
         case .online where sample != nil && !hasLiveReading: "Обновляем…"
-        case .online: memory?.pressure.map { "Нагрузка: \($0.title.lowercased())" } ?? "На связи"
+        case .online: memory?.pressure?.status ?? "На связи"
         case .offline(.rejected): "Нет доступа"
         case .offline(.localNetworkDenied): "Запрещена локальная сеть"
         case .offline: "Не в сети"

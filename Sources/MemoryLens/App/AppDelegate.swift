@@ -102,6 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.addItem(.separator())
         app.addItem(withTitle: "Завершить Tyto", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
+        let file = submenu(in: main, title: "Файл")
+        // AppKit sends the action to the key window, including a remote
+        // computer or the fleet list, even when search has keyboard focus.
+        file.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+
         let edit = submenu(in: main, title: "Правка")
         edit.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "Z")

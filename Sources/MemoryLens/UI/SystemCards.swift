@@ -452,10 +452,10 @@ final class PressureView: NSView {
         displayed = (pressure, terms)
         dot.contentTintColor = Palette.pressure(pressure)
         let title = pressure?.title ?? "Нет данных"
-        label.stringValue = "Нагрузка: \(title.lowercased())"
+        label.stringValue = pressure?.status ?? "Память без оценки"
         toolTip = terms.isLinux
-            ? "Нагрузка на память по времени ожидания программ и доступной памяти: \(title.lowercased())"
-            : "Нагрузка на память по оценке macOS: \(title.lowercased())"
+            ? "Нагрузка на память по времени ожидания программ и объёму доступной памяти. CPU, GPU и диски показаны отдельно."
+            : "Нагрузка на память по оценке macOS. CPU, GPU и диски показаны отдельно."
         setAccessibilityValue(title)
     }
 }

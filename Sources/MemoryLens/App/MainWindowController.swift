@@ -685,7 +685,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case .pressure:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.view = pressureView
-            item.label = "Нагрузка"
+            item.label = "Нагрузка на память"
             item.visibilityPriority = .high
             return item
         case .sections:
