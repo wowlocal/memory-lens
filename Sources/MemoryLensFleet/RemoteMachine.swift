@@ -23,7 +23,9 @@ struct Demand: Equatable {
         case .disk: []
         case .agents: [.system, .processes, .graphics, .work]
         }
-        guard !topics.isEmpty else { return overview(every: .seconds(15)) }
+        // A live capacity counter needs only the system topic. Older agents
+        // apply a multi-GiB threshold to coarse overview updates.
+        guard !topics.isEmpty else { return Demand(intervals: [.system: .seconds(5)]) }
         return Demand(intervals: Dictionary(uniqueKeysWithValues: topics.map { ($0, .seconds(3)) }))
     }
 
@@ -105,9 +107,13 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored var lastMessage = ContinuousClock.now
     @ObservationIgnored var requests: [UInt64: CheckedContinuation<AgentMessage, any Error>] = [:]
     @ObservationIgnored var nextRequest: UInt64 = 1
-    /// The folder being looked at. Replies to earlier requests are dropped.
     /// Grows when sizes of folders were counted again.
     @ObservationIgnored package var diskStamp = 0
+    /// A manual refresh or a new connection invalidates view-specific data
+    /// such as the mount list, which is not part of the system stream.
+    package internal(set) var refreshID = 0
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var refreshWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The folder on its way. It survives a lost connection: the scan goes on over there, and
     /// the same question asked again joins it.
     struct Browsing {
@@ -118,6 +124,7 @@ package final class RemoteMachine: Identifiable {
         var handler: @MainActor (DiskReply) -> Void
     }
     @ObservationIgnored var browsing: Browsing?
+    package var hasPendingDiskRequest: Bool { browsing != nil }
 
     /// Set when this Mac reaches the machine through ssh. Such a machine stays in the list of
     /// this Mac only: other devices have neither its keys nor its configuration.
@@ -151,7 +158,54 @@ package final class RemoteMachine: Identifiable {
         link?.send(.subscribe(demand.subscription))
     }
 
-    package func refresh() { subscribe() }
+    package func refresh() {
+        guard isOnline, !demand.intervals.isEmpty else { return }
+        subscribe()
+        refreshID &+= 1
+    }
+
+    /// Keep a pull-to-refresh visible until the agent answers. A pull can
+    /// itself hold the drawing gate, so acknowledge receipt before rendering.
+    func refreshAndWait() async {
+        guard isOnline, !demand.intervals.isEmpty, link != nil, !Task.isCancelled else { return }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            try await Task.sleep(for: .seconds(3))
+            self?.refreshWaiters.removeValue(forKey: id)?.resume()
+        }
+        defer { timeout.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { completion in
+                let first = refreshWaiters.isEmpty
+                refreshWaiters[id] = completion
+                if first { refresh() }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.refreshWaiters.removeValue(forKey: id)?.resume() }
+        }
+    }
+
+    func finishRefresh() {
+        guard !refreshWaiters.isEmpty else { return }
+        let waiting = refreshWaiters.values
+        refreshWaiters = [:]
+        waiting.forEach { $0.resume() }
+    }
+
+    func invalidatePendingReadings() {
+        generation &+= 1
+        finishRefresh()
+    }
+
+    /// A paused scroll can outlive a session. Discard delayed values from
+    /// the previous connection, even if the same host is already back online.
+    func publish(key: String? = nil, gate: StillGate = .shared, _ apply: @escaping (RemoteMachine) -> Void) {
+        let session = generation
+        gate.perform(key: key) { [weak self] in
+            guard let self, self.generation == session else { return }
+            apply(self)
+        }
+    }
 
     func record(_ sample: SystemSample) {
         self.sample = sample
@@ -173,9 +227,9 @@ package final class RemoteMachine: Identifiable {
         for group in snapshot.groups {
             if let size = group.physical { peaks[group.id] = max(peaks[group.id] ?? 0, size) }
         }
-        gate.perform(key: "processes " + id) { [weak self] in
-            self?.snapshot = snapshot
-            self?.onProcesses?()
+        publish(key: "processes " + id, gate: gate) { machine in
+            machine.snapshot = snapshot
+            machine.onProcesses?()
         }
     }
 

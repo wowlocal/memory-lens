@@ -53,6 +53,7 @@ extension RemoteMachine {
     }
 
     private func disconnect(_ error: any Error) {
+        invalidatePendingReadings()
         recentRead?.cancel()
         recentRead = nil
         recentCheckedMinute = nil
@@ -101,21 +102,23 @@ extension RemoteMachine {
                         greeting = (Envelope.digest(messages), info, roster)
                     }
                     onEvent(self, .roster(roster))
-                case let .system(sample): StillGate.shared.perform { [weak self] in self?.record(sample) }
+                case let .system(sample):
+                    publish { $0.record(sample) }
+                    finishRefresh()
                 case let .snapshot(snapshot): record(snapshot)
                 case let .message(message):
                     switch message {
-                    case let .cores(loads): StillGate.shared.perform(key: "cores " + id) { [weak self] in self?.cores = loads }
+                    case let .cores(loads): publish(key: "cores " + id) { $0.cores = loads }
                     case let .work(report):
-                        StillGate.shared.perform(key: "work " + id) { [weak self] in
-                            self?.work = report
-                            self?.onWork?()
+                        publish(key: "work " + id) { machine in
+                            machine.work = report
+                            machine.onWork?()
                         }
                     case let .disk(request, reply):
                         guard let browsing, browsing.request == request else { break }
                         if case .scanning = reply {
-                            StillGate.shared.perform(key: "disk " + id) { [weak self] in
-                                if let browsing = self?.browsing, browsing.request == request { browsing.handler(reply) }
+                            publish(key: "disk " + id) { machine in
+                                if let browsing = machine.browsing, browsing.request == request { browsing.handler(reply) }
                             }
                         } else {
                             self.browsing = nil
@@ -134,6 +137,7 @@ extension RemoteMachine {
     private func enter(_ link: AgentLink, _ info: MachineInfo, _ onEvent: @MainActor (RemoteMachine, Event) -> Void) {
         address = link.address
         change(to: .online)
+        refreshID &+= 1
         subscribe()
         fillGap()
         if browsing != nil { sendBrowsing() }

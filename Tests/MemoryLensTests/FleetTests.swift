@@ -120,6 +120,35 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         #expect(machine.recentCheckedMinute == nil)
     }
 
+    @Test func refreshTargetsOnlyTheRequestedDiskAndReconnectsAfterResume() async throws {
+        let a = try TestAgent("A"), b = try TestAgent("B")
+        defer { a.stop(); b.stop() }
+        let fleet = try makeFleet("Client")
+        defer { fleet.isActive = false }
+        let first = try await fleet.pair(try a.link())
+        let second = try await fleet.pair(try b.link())
+        fleet.opened = [first.id: .disk]
+        try await eventually("both capacities") { first.sample?.diskFree != nil && second.sample?.diskFree != nil }
+        #expect(!first.demand.isCoarse && first.demand.intervals == [.system: .seconds(5)])
+        #expect(first.snapshot == nil)
+        let other = second.refreshID
+        let before = first.refreshID
+        let previous = first.sampledAt
+        await fleet.refreshAndWait(first)
+        #expect(first.refreshID == before + 1 && second.refreshID == other)
+        #expect(first.sampledAt != previous)
+        #expect(first.snapshot == nil)
+        let next = first.refreshID
+        await fleet.refreshAndWait()
+        #expect(first.refreshID == next + 1 && second.refreshID == other + 1)
+        fleet.isActive = false
+        let paused = first.refreshID
+        fleet.refresh()
+        #expect(first.refreshID == paused && !first.isOnline)
+        fleet.isActive = true
+        try await eventually("new session invalidates disk list") { first.isOnline && first.refreshID > paused }
+    }
+
     @Test func streamsMemoryAndProcessesOfAPairedMachine() async throws {
         let agent = try TestAgent("mini")
         defer { agent.stop() }
@@ -184,6 +213,32 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         let device = try #require(mac.devices.first { $0.name == "iPhone" })
         mac.revoke(device)
         try await eventually("the phone is turned away") { phone.machines.first?.state == .offline(.rejected(.notPaired)) }
+    }
+
+    @Test func anUnconfirmedDeviceIsNotAddedToTheReportedRoster() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fleet = try Fleet(storage: FleetStorage(directory: directory), deviceName: "Local")
+        fleet.discoversMachines = false
+        let home = HostRecord(key: Array(repeating: 1, count: 32), name: "A", port: 1, addresses: [])
+        let other = HostRecord(key: Array(repeating: 2, count: 32), name: "B", port: 1, addresses: [])
+        fleet.add(home, isShared: false)
+        fleet.add(other, isShared: true)
+        let primary = try #require(fleet.machines.first)
+        let secondary = try #require(fleet.machines.last)
+        fleet.home = primary.id
+        primary.roster = Roster(hosts: [], devices: [
+            DeviceRecord(key: Array(repeating: 3, count: 32), name: "Phone", pairedAt: 1),
+        ])
+        let empty = Roster(hosts: [], devices: [])
+        secondary.roster = empty
+        secondary.change(to: .online)
+        fleet.synchronize(secondary, empty)
+        fleet.synchronize(secondary, empty)
+        #expect(secondary.roster == empty)
+        #expect(fleet.pendingDeviceUpdates[secondary.id]?.count == 1)
+        try await eventually("pending change cleared on disconnection") { fleet.pendingDeviceUpdates.isEmpty }
+        #expect(secondary.roster == empty)
     }
 
     @Test func aNewDeviceWaitsForTheHomeOfTheOthers() async throws {

@@ -20,6 +20,23 @@ package enum Format {
         return formatter
     }()
 
+    private static let tebibytes: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 1
+        formatter.maximumFractionDigits = 3
+        return formatter
+    }()
+
+    /// A tenth of a TiB can make a disk with tens of GiB free appear to
+    /// have identical used and total sizes.
+    package static func diskBytes(_ value: UInt64) -> String {
+        guard value >= 1 << 40 else { return bytes(value) }
+        let number = NSNumber(value: Double(value) / Double(1 << 40))
+        return tebibytes.string(from: number).map { $0 + " ТиБ" } ?? bytes(value)
+    }
+
     private static let rateFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.locale = locale

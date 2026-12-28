@@ -24,6 +24,7 @@ package final class Fleet {
     /// Machines known to be in the home's list, and those on their way there.
     @ObservationIgnored var sharing: Set<MachineID> = []
     @ObservationIgnored var sending: Set<MachineID> = []
+    @ObservationIgnored var pendingDeviceUpdates: [MachineID: Set<[UInt8]>] = [:]
     @ObservationIgnored var isChoosingHome = false
     /// What the person's other iPhones and iPads said.
     @ObservationIgnored lazy var readShared: () -> SharedFleet? = { [storage] in storage.published() }
@@ -164,9 +165,37 @@ package final class Fleet {
     }
 
     package func refresh() {
+        guard isActive else { return }
         machines.filter { $0.isOnline && wantsConnection(to: $0) }.forEach { $0.refresh() }
         reconnect()
         discover(retryingAll: true)
+    }
+
+    /// Pulling a single machine to refresh must not restart every visible
+    /// subscription or run discovery across the fleet.
+    package func refresh(_ machine: RemoteMachine) {
+        guard isActive, wantsConnection(to: machine) else { return }
+        if machine.isOnline { machine.refresh() } else { reconnect(machine) }
+    }
+
+    /// Phones and tablets have a refresh indicator. Let independent machines
+    /// answer in parallel and keep unavailable hosts out of the wait.
+    package func refreshAndWait(_ machine: RemoteMachine? = nil) async {
+        guard isActive else { return }
+        #if DEBUG
+        if Self.isDemo { return }
+        #endif
+        if let machine {
+            guard wantsConnection(to: machine) else { return }
+            if machine.isOnline { await machine.refreshAndWait() } else { reconnect(machine) }
+            return
+        }
+        let targets = machines.filter { $0.isOnline && wantsConnection(to: $0) && !$0.demand.intervals.isEmpty }
+        reconnect()
+        discover(retryingAll: true)
+        await withTaskGroup(of: Void.self) { group in
+            for target in targets { group.addTask { await target.refreshAndWait() } }
+        }
     }
 
     private func wantsConnection(to machine: RemoteMachine) -> Bool {

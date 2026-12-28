@@ -183,12 +183,23 @@ extension Fleet {
     /// Lets every device of the home into this machine. A phone paired only with the home gets
     /// access to the rest this way, from any device that already has it.
     private func letDevicesIn(_ machine: RemoteMachine) {
-        guard machine.id != home, machine.ssh == nil, var roster = machine.roster else { return }
+        guard let home, machine.id != home, machine.ssh == nil, let roster = machine.roster else { return }
         let known = Set(roster.devices.map(\.key))
         for device in devices where !known.contains(device.key) && archive.revocations[Hex.encode(device.key)] == nil {
-            roster.devices.append(device)  // do not ask twice before the machine confirms
-            Task { _ = await machine.perform { .authorize(request: $0, device) } }
+            // Only a roster from the machine confirms access. Treating an
+            // in-flight change as confirmed suppresses retries after a failure.
+            guard pendingDeviceUpdates[machine.id, default: []].insert(device.key).inserted else { continue }
+            Task {
+                defer {
+                    pendingDeviceUpdates[machine.id]?.remove(device.key)
+                    if pendingDeviceUpdates[machine.id]?.isEmpty == true { pendingDeviceUpdates[machine.id] = nil }
+                }
+                guard isActive, self.home == home, self.machine(machine.id) === machine,
+                      machine.isOnline, machine.ssh == nil, devices.contains(where: { $0.key == device.key }),
+                      archive.revocations[Hex.encode(device.key)] == nil,
+                      machine.roster?.devices.contains(where: { $0.key == device.key }) == false else { return }
+                _ = await machine.perform { .authorize(request: $0, device) }
+            }
         }
-        machine.roster = roster
     }
 }

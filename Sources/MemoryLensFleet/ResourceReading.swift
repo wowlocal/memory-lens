@@ -40,8 +40,9 @@ package struct ResourceReading: Equatable, Sendable {
     package var spoken: String { ([value] + [amount, note].filter { !$0.isEmpty }).joined(separator: ", ") }
 
     /// "1,3 из 1,8 ТиБ", or both units when they differ.
-    @MainActor static func part(_ used: UInt64, of total: UInt64) -> String {
-        let used = Format.bytes(used).split(separator: " "), total = Format.bytes(total)
+    @MainActor static func part(_ used: UInt64, of total: UInt64, disk: Bool = false) -> String {
+        let used = (disk ? Format.diskBytes(used) : Format.bytes(used)).split(separator: " ")
+        let total = disk ? Format.diskBytes(total) : Format.bytes(total)
         guard used.count == 2 else { return "\(used.joined(separator: " ")) из \(total)" }
         return total.hasSuffix(" " + used[1]) ? "\(used[0]) из \(total)" : "\(used[0]) \(used[1]) из \(total)"
     }
@@ -105,11 +106,31 @@ extension RemoteMachine {
 extension ResourceReading {
     @MainActor fileprivate static func disk(used: UInt64, total: UInt64) -> ResourceReading {
         var reading = ResourceReading(Double(used) / Double(total))
-        let free = Format.bytes(total - used)
-        reading.amount = part(used, of: total)
+        let free = Format.diskBytes(total - used)
+        reading.amount = part(used, of: total, disk: true)
         reading.note = "свободно \(free)"
         reading.brief = "своб. \(free)"
         return reading
+    }
+}
+
+extension DiskReply.Volume {
+    /// The mount list supplies labels, other drives and the optional OS estimate.
+    /// The root drive also has a live counter, shared by every overview.
+    package func updatingRoot(from sample: SystemSample?) -> Self {
+        guard path == "/", let total = sample?.diskTotal, total > 0, let free = sample?.diskFree else { return self }
+        return Self(path: path, name: name, total: total, free: min(total, free),
+                    availableForImportantUsage: total == self.total ? availableForImportantUsage : nil)
+    }
+
+    @MainActor package var usage: ResourceReading {
+        total > 0 ? .disk(used: total - min(total, free), total: total) : .unknown
+    }
+
+    @MainActor package var estimate: String? {
+        guard let available = availableForImportantUsage, available <= total, available > free,
+              available - free >= 1 << 20 else { return nil }
+        return "С учётом очистки macOS доступно до \(Format.diskBytes(available))"
     }
 }
 

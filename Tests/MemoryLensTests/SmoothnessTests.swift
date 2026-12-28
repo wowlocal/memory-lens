@@ -6,6 +6,20 @@ import Testing
 
 /// What keeps lists smooth: less work, and none of it under a finger.
 @MainActor struct SmoothnessTests {
+    @Test func oldConnectionCannotOverwriteNewReadingsAfterScrolling() throws {
+        let machine = RemoteMachine(host: HostRecord(key: [2], name: "test", port: 1, addresses: []))
+        let gate = StillGate()
+        gate.isMoving = true
+        machine.publish(gate: gate) { $0.cores = [11] }
+        machine.record(try snapshot(), gate: gate)
+        machine.stop()
+        machine.cores = [88]
+        gate.isMoving = false
+        #expect(machine.cores == [88] && machine.snapshot == nil)
+        machine.publish(gate: gate) { $0.cores = [72] }
+        #expect(machine.cores == [72])
+    }
+
     @Test func readingsWaitForAStillList() {
         let gate = StillGate(patience: 10)
         var seen: [Int] = []

@@ -72,6 +72,37 @@ private let now: TimeInterval = 1_800_000_000
     #expect(OverviewFocus.allCases.map(\.section) == [nil, .memory, .cpu, .gpu, .disk])
 }
 
+@MainActor @Test func rootCapacityUpdatesTheOverviewTheFleetAndTheOpenDiskRowTogether() throws {
+    let gib: UInt64 = 1 << 30
+    let capacity: UInt64 = 3_996_276_899_840
+    var sample = SystemSample(uptimeMilliseconds: 10, total: 16 * gib, anonymous: 8 * gib, compressed: 0,
+                              wired: gib, files: 3 * gib, free: 4 * gib, diskTotal: capacity, diskFree: 48 * gib)
+    let root = DiskReply.Volume(path: "/", name: "", total: capacity, free: 48 * gib, availableForImportantUsage: 1400 * gib)
+    let external = DiskReply.Volume(path: "/Volumes/Archive", name: "Archive", total: 100 * gib, free: 20 * gib)
+    let machine = RemoteMachine(host: HostRecord(key: [1], name: "Mac", port: 1, addresses: []))
+    machine.record(sample)
+    let old = machine.reading(.disk)
+    #expect(old.amount != "3,6 из 3,6 ТиБ")
+    #expect(old.amount.split(separator: " ").first != old.amount.split(separator: " ").dropFirst(2).first)
+    #expect(root.estimate != nil && external.estimate == nil)
+    #expect(root.updatingRoot(from: nil) == root)
+    sample.diskFree = 80 * gib
+    sample.uptimeMilliseconds += 5000
+    machine.record(sample)
+    let live = root.updatingRoot(from: machine.sample)
+    #expect(live.free == 80 * gib && live.total == capacity)
+    #expect(live.availableForImportantUsage == root.availableForImportantUsage)
+    #expect(external.updatingRoot(from: sample) == external)
+    #expect(live.usage.note == "свободно 80,0 ГиБ")
+    #expect(live.usage == machine.reading(.disk))
+    #expect(live.usage == FleetTotals([(sample, 16)]).reading(.disk))
+    #expect(live.usage.amount != old.amount)
+    sample.diskTotal = 100 * gib
+    #expect(root.updatingRoot(from: sample).availableForImportantUsage == nil)
+    sample.diskFree = 101 * gib
+    #expect(root.updatingRoot(from: sample).usage.fraction == 0)
+}
+
 /// Not a check of the code but of its price: what an agent sends to fill the bars of one machine.
 @Test func fillingTheBarsIsCheap() {
     let names = ["Xcode", "Google Chrome", "WindowServer", "Final Cut Pro", "clang", "com.docker.backend"]
