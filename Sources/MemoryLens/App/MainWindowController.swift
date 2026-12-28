@@ -9,6 +9,15 @@ private extension NSToolbarItem.Identifier {
     static let sections = Self("sections")
 }
 
+/// Use the system toolbar and responder chain, but resize the glass cards once.
+/// Animating the divider lays out every card on every intermediate frame.
+private final class MachineSplitViewController: NSSplitViewController {
+    override func toggleSidebar(_ sender: Any?) {
+        guard let sidebar = splitViewItems.first, sidebar.canCollapse else { return }
+        sidebar.isCollapsed.toggle()
+    }
+}
+
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate,
     NSMenuItemValidation, NSSearchFieldDelegate {
@@ -19,7 +28,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     var onVisibility: (() -> Void)?
     /// Keep a purely local launch independent of the fleet, its identity and the network.
     var fleetCoordinator: (() -> FleetCoordinator?)?
-    private let splitController = NSSplitViewController()
+    private let splitController = MachineSplitViewController()
     private let sidebar = SidebarViewController()
     private let detail = DetailViewController()
     private lazy var overview: OverviewViewController = {
@@ -403,7 +412,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return
         }
         if computers == nil {
-            let list = FleetSidebarViewController()
+            let list = FleetSidebarViewController(preferences: preferences, focusKey: overviewSidebarKey + ".focus")
             let container = sidebarItem.viewController
             container.addChild(list)
             container.view.pinned(list.view)

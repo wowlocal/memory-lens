@@ -11,7 +11,7 @@ final class FleetCoordinator {
     private var overview: FleetWindowController?
     private var windows: [MachineID: MainWindowController] = [:]
     private var visibleOverview: OverviewFocus?
-    private var visibleSidebars: Set<ObjectIdentifier> = []
+    private var visibleSidebars: [ObjectIdentifier: OverviewFocus] = [:]
     private var suspension: Task<Void, Never>?
 
     /// Hidden windows stop their streams at once; the connections stay a little longer, so that
@@ -62,16 +62,18 @@ final class FleetCoordinator {
         updateActivity()
     }
 
-    func sidebarVisibility(_ visible: Bool, owner: ObjectIdentifier) {
-        let changed = visible ? visibleSidebars.insert(owner).inserted : visibleSidebars.remove(owner) != nil
-        if changed { updateActivity() }
+    func sidebarVisibility(_ focus: OverviewFocus?, owner: ObjectIdentifier) {
+        guard visibleSidebars[owner] != focus else { return }
+        visibleSidebars[owner] = focus
+        updateActivity()
     }
 
-    /// The small list needs just the current totals. History is requested only
-    /// by windows that draw charts. Every window shares the same connections.
+    /// The sidebar draws history only in CPU and GPU mode. Its compact "All"
+    /// view needs no charts, unlike the full Computers window.
     private func updateActivity() {
         let all = visibleOverview != nil || !visibleSidebars.isEmpty
-        fleet.overviewShowsLoad = visibleOverview?.showsLoad == true
+        fleet.overviewShowsLoad = visibleOverview?.showsLoad == true ||
+            visibleSidebars.values.contains { $0.sidebarChart != nil }
         fleet.showsOverview = all
         suspension?.cancel()
         suspension = nil

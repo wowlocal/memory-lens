@@ -116,6 +116,30 @@ import Testing
         #expect(try sidebar(of: hidden).isCollapsed)
     }
 
+    @Test func sidebarPickerRestoresItsOwnFocusAndHandlesInvalidValues() throws {
+        _ = NSApplication.shared
+        let suite = "TytoFocusTests." + UUID().uuidString
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let key = "test.sidebar.focus"
+        prefs.set(OverviewFocus.disk.rawValue, forKey: OverviewFocus.key)
+        func sidebar() -> FleetSidebarViewController {
+            FleetSidebarViewController(preferences: prefs, focusKey: key)
+        }
+        let page = sidebar()
+        #expect(page.focus == .all)
+        let picker = try #require(page.view.subviews.compactMap { $0 as? NSSegmentedControl }.first)
+        #expect(picker.segmentCount == 5 && picker.selectedSegment == 0)
+        for mode in [OverviewFocus.memory, .cpu, .gpu, .disk, .all] {
+            picker.selectedSegment = mode.place
+            #expect(picker.sendAction(picker.action, to: picker.target))
+            #expect(page.focus == mode && sidebar().focus == mode)
+            #expect(prefs.integer(forKey: OverviewFocus.key) == OverviewFocus.disk.rawValue)
+        }
+        prefs.set(999, forKey: key)
+        #expect(sidebar().focus == .all)
+    }
+
     @Test func summariesShareDemandAndKeepOnlyNeededHistory() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -124,15 +148,22 @@ import Testing
         let coordinator = FleetCoordinator(fleet: fleet, linger: .milliseconds(50))
         let a = NSObject(), b = NSObject()
         #expect(!fleet.isActive && !fleet.showsOverview)
-        coordinator.sidebarVisibility(true, owner: ObjectIdentifier(a))
+        coordinator.sidebarVisibility(.all, owner: ObjectIdentifier(a))
         #expect(fleet.isActive && fleet.showsOverview && !fleet.overviewShowsLoad)
+        coordinator.sidebarVisibility(.cpu, owner: ObjectIdentifier(a))
+        #expect(fleet.overviewShowsLoad)
+        coordinator.sidebarVisibility(.gpu, owner: ObjectIdentifier(b))
+        coordinator.sidebarVisibility(.disk, owner: ObjectIdentifier(a))
+        #expect(fleet.overviewShowsLoad)
+        coordinator.sidebarVisibility(.memory, owner: ObjectIdentifier(b))
+        #expect(fleet.showsOverview && !fleet.overviewShowsLoad)
         coordinator.overviewVisibility(.all)
-        coordinator.sidebarVisibility(true, owner: ObjectIdentifier(b))
+        coordinator.sidebarVisibility(.all, owner: ObjectIdentifier(b))
         #expect(fleet.overviewShowsLoad)
         coordinator.overviewVisibility(nil)
-        coordinator.sidebarVisibility(false, owner: ObjectIdentifier(a))
+        coordinator.sidebarVisibility(nil, owner: ObjectIdentifier(a))
         #expect(fleet.showsOverview && !fleet.overviewShowsLoad)
-        coordinator.sidebarVisibility(false, owner: ObjectIdentifier(b))
+        coordinator.sidebarVisibility(nil, owner: ObjectIdentifier(b))
         #expect(fleet.isActive && !fleet.showsOverview)
         coordinator.overviewVisibility(.memory)
         try await Task.sleep(for: .milliseconds(100))
