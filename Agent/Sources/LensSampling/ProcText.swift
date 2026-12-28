@@ -66,6 +66,7 @@ package enum ProcText {
     struct CPUTicks: Equatable {
         var busy: UInt64
         var total: UInt64
+        var system: UInt64 = 0
     }
 
     /// The `cpu` lines of `/proc/stat`: all cores first, then each core.
@@ -157,21 +158,26 @@ package enum ProcText {
     }
 }
 
-/// Parser for the macOS `top` output the agent and the app use for other users' processes.
-/// `ps` may look at every process, and at one hundredth of the price of `top`.
+/// The lightweight macOS helper for other users' CPU counters. ps excludes PID 0.
 public enum PsText {
     public static let path = "/bin/ps"
-    public static let arguments = ["-axo", "pid=,time="]
+    public static let arguments = ["-axo", "pid=,time=,stime="]
 
     /// CPU time in nanoseconds since each process started, from lines such as `420 8196:55.93`.
     public static func parse(_ output: String) -> [Int32: UInt64] {
-        var times: [Int32: UInt64] = [:]
+        split(output).times
+    }
+
+    /// `stime` on macOS is time spent in the kernel on behalf of this process.
+    static func split(_ output: String) -> (times: [Int32: UInt64], system: [Int32: UInt64]) {
+        var times: [Int32: UInt64] = [:], system: [Int32: UInt64] = [:]
         for line in output.utf8.split(separator: 10) {
             let fields = line.split(separator: 32)
-            guard fields.count == 2, let pid = Int32(Substring(fields[0])), let time = nanoseconds(fields[1]) else { continue }
+            guard (2...3).contains(fields.count), let pid = Int32(Substring(fields[0])), let time = nanoseconds(fields[1]) else { continue }
             times[pid] = time
+            if fields.count == 3, let kernel = nanoseconds(fields[2]) { system[pid] = min(time, kernel) }
         }
-        return times
+        return (times, system)
     }
 
     private static func nanoseconds(_ text: Substring.UTF8View) -> UInt64? {
@@ -179,9 +185,10 @@ public enum PsText {
         guard let whole = halves.first, halves.count <= 2 else { return nil }
         var seconds: UInt64 = 0
         for part in whole.split(separator: 58, omittingEmptySubsequences: false) {
-            guard let value = UInt64(Substring(part)), value < 1 << 40 else { return nil }
+            guard let value = UInt64(Substring(part)), seconds <= 310_000_000, value < 18_000_000_000 else { return nil }
             seconds = seconds * 60 + value
         }
+        guard seconds <= UInt64.max / 1_000_000_000 - 1 else { return nil }
         guard halves.count == 2 else { return seconds * 1_000_000_000 }
         guard halves[1].count == 2, let hundredths = UInt64(Substring(halves[1])) else { return nil }
         return seconds * 1_000_000_000 + hundredths * 10_000_000

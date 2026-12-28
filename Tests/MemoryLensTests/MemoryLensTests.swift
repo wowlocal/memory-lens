@@ -343,3 +343,18 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     let again = snapshot.reconciled(with: memory, load: 0.1).groups.filter { $0.id == "cpu.rest" }
     #expect(again.count == 1 && again[0].cpu == 0)
 }
+
+@Test func cpuRowsExplainKnownParentsAndNeverDoubleCountTheirChildren() throws {
+    var source = try ProcessSnapshot.build([
+        ProcessRecord(pid: 8, parent: 1, path: "/bin/build", name: "build", footprint: 100, compressed: 0, cpu: 0.3)
+    ])
+    let memory = try #require(SystemMemory.read()).physical
+    source.attribution = .init(busy: 1100, exited: 400, kernel: 300, parents: [.init(name: "make", load: 150)])
+    let result = source.reconciled(with: memory, load: 9)
+    let rows = result.groups.compactMap { group in group.cpu.map { (group.id, Int(($0 * 1000).rounded())) } }
+    let values = Dictionary(uniqueKeysWithValues: rows)
+    #expect(values["cpu.children.0.make"] == 150 && values["cpu.exited"] == 250)
+    #expect(values["cpu.kernel"] == 300 && values["cpu.rest"] == 100)
+    #expect(values.values.reduce(0,+) == 1100)
+    #expect(result.reconciled(with: memory).groups.count == result.groups.count)
+}

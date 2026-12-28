@@ -75,12 +75,14 @@ package final class ProcessSampler: @unchecked Sendable {
     }
 
     /// Without `everything`, sleeping processes keep their last reading for up to ten samples.
-    package func sample(everything: Bool = true, withGraphics: Bool = false, withOthers: Bool = false) throws -> ProcessSnapshot {
+    package func sample(everything: Bool = true, withGraphics: Bool = false, withOthers: Bool = false, accountCPU: Bool = false) throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
         if withOthers, let times = try? PrivilegedReader.cpuTimes() { host.updateOthers(times) } else { host.forgetOthers() }
         let graphics = withGraphics ? host.graphicsLoads() : [:]
-        return try ProcessSnapshot.build(
-            host.processes(everything: everything).map { ProcessRecord($0, graphics: graphics[$0.pid]) }, pathCache: &pathCache)
+        var snapshot = try ProcessSnapshot.build(
+            host.processes(everything: everything, accountCPU: accountCPU).map { ProcessRecord($0, graphics: graphics[$0.pid]) }, pathCache: &pathCache)
+        snapshot.attribution = host.attribution
+        return snapshot
     }
 
     package static func merge(_ records: [ProcessRecord], privileged: [Int32: PrivilegedReader.Values]) -> [ProcessRecord] {

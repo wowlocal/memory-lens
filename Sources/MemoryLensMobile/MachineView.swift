@@ -162,7 +162,7 @@ struct ProgramRow: Identifiable, Equatable {
         // A bar tells no more than a few hundred steps.
         fraction = largest > 0 ? (Double(metric.value(group) ?? 0) / Double(largest) * 400).rounded() / 400 : 0
         isProgram = !group.processes.isEmpty
-        detail = group.processes.isEmpty ? "не программы"
+        detail = group.processes.isEmpty ? group.explanation ?? "не программы"
             : [Format.processes(group.processes.count), metric.isMemory ? nil : Format.bytes(group.physical), metric == .cpu ? nil : group.cpu.map { "CPU \(Format.percent(($0 * 100).rounded() / 100))" }]
             .compactMap { $0 }.joined(separator: " · ")
     }

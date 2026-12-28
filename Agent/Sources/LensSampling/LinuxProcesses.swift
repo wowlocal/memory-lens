@@ -6,7 +6,7 @@ extension HostSampler {
     /// the macOS footprint. Shared memory is left out, because it would count again for every
     /// process that maps it. `compressed` carries the swapped part.
     /// With `everything`, sleeping processes are read again too.
-    public func processes(everything: Bool) -> [WireProcess] {
+    public func processes(everything: Bool, accountCPU: Bool = false) -> [WireProcess] {
         let now = Clock.monotonic()
         var result: [WireProcess] = []
         var used: [Int32: UInt64] = [:]

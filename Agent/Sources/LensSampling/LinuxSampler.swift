@@ -40,6 +40,7 @@ public final class HostSampler {
 
     /// Linux drivers tell this only through the files of each process, which is too slow to poll.
     public var hasGraphicsRates: Bool { false }
+    public var attribution: CPUAttribution? { nil }
     public func graphicsLoads() -> [Int32: UInt64] { [:] }
 
     // MARK: System

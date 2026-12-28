@@ -118,6 +118,30 @@ extension Client {
 }
 
 @Suite(.serialized) struct ServerTests {
+    #if os(macOS)
+    @Test func cpuDetailIsSentOnlyToTheSubscriberLookingAtCPU() throws {
+        let server = try RunningAgent()
+        defer { server.stop() }
+        let cpu = try Client.paired(with: server), memory = try Client.paired(with: server)
+        try cpu.send(.subscribe(Subscription([.cores: 1000, .processes: 1000, .system: 1000])))
+        try memory.send(.subscribe(Subscription([.processes: 1000])))
+        var decoder = ProcessFrameDecoder(), other = ProcessFrameDecoder()
+        let end = Clock.monotonic() + 16_000
+        while Clock.monotonic() < end, decoder.attribution == nil, let message = try cpu.next() {
+            if case let .processes(frame) = message { try decoder.apply(frame) }
+        }
+        let report = try #require(decoder.attribution)
+        #expect(report.exited + (report.kernel ?? 0) <= report.busy)
+        #expect(decoder.processes.first { $0.pid == 1 }?.cpu != nil)
+        for _ in 0..<3 {
+            if case let .processes(frame)? = try memory.next() {
+                try other.apply(frame)
+                #expect(other.attribution == nil)
+            }
+        }
+    }
+    #endif
+
     @Test func pairsAndStreams() throws {
         let agent = try RunningAgent()
         defer { agent.stop() }

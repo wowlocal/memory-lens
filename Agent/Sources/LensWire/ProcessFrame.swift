@@ -33,6 +33,45 @@ public struct ProcessFrame: Equatable, Sendable {
     public init(bytes: [UInt8]) { self.bytes = bytes }
 }
 
+/// Rates over the same interval as the process list, in thousandths of one core. The first
+/// entries of `parents` explain part of `exited`, never extra CPU time.
+public struct CPUAttribution: Equatable, Sendable {
+    public var busy: UInt64
+    public var exited: UInt64
+    public var kernel: UInt64?
+    public var parents: [HistoryPoint.Share]
+
+    public init(busy: UInt64, exited: UInt64, kernel: UInt64?, parents: [HistoryPoint.Share] = []) {
+        self.busy = busy
+        self.exited = exited
+        self.kernel = kernel
+        self.parents = parents
+    }
+
+    func write(to writer: inout WireWriter) {
+        writer.varint(busy)
+        writer.varint(exited)
+        writer.optional(kernel)
+        writer.varint(parents.count)
+        for parent in parents {
+            writer.string(parent.name)
+            writer.varint(UInt64(parent.load))
+        }
+    }
+
+    init(from reader: inout WireReader) throws {
+        busy = try reader.varint()
+        exited = try reader.varint()
+        kernel = try reader.optional()
+        let count = try reader.count(minimumSize: 2)
+        guard busy <= 16_384_000, exited <= busy, kernel ?? 0 <= busy, count <= 16 else { throw WireError.malformed }
+        parents = []
+        for _ in 0..<count {
+            parents.append(.init(name: try reader.string(limit: 512).singleLine(limit: 80), load: try reader.integer()))
+        }
+    }
+}
+
 /// Numbers of one process as they travel: 4 KiB pages and tenths of a percent, zero for "none".
 private struct Row: Equatable, Sendable {
     var pid: Int32
@@ -82,13 +121,14 @@ public struct ProcessFrameEncoder: Sendable {
     /// The same strings by number.
     private var texts: [String] = []
     private var isFirst = true
+    private var lastAttribution: CPUAttribution?
 
     public init() {}
 
     public mutating func reset() { self = Self() }
 
     /// Nil when nothing changed enough to be seen. `processes` must not repeat a PID.
-    public mutating func encode(_ processes: [WireProcess]) -> ProcessFrame? {
+    public mutating func encode(_ processes: [WireProcess], attribution: CPUAttribution? = nil) -> ProcessFrame? {
         if strings.count > Self.maximumStrings { reset() }
         let order = processes.indices.sorted { processes[$0].pid < processes[$1].pid }
 
@@ -107,7 +147,7 @@ public struct ProcessFrameEncoder: Sendable {
             }
         }
         var writer = WireWriter(capacity: isFirst ? 48 * 1024 : 1024)
-        writer.byte(isFirst ? 1 : 0)
+        writer.byte((isFirst ? 1 : 0) | (attribution == nil ? 0 : 2))
         writer.varint(added.count)
         var previous: [UInt8] = []
         for text in added.sorted() {
@@ -135,7 +175,7 @@ public struct ProcessFrameEncoder: Sendable {
             let identity = identities[index] >= 0 ? identities[index] : strings[process.identity] ?? 0
             var row = Row(pid: process.pid, parent: process.parent, identity: identity,
                           footprint: Row.pages(process.footprint), compressed: Row.pages(process.compressed),
-                          cpu: Row.load(process.cpu))
+                          cpu: attribution == nil ? Row.load(process.cpu) : process.cpu.map { $0 + 1 } ?? 0)
             guard old < sent.count, sent[old].pid == process.pid else {
                 fresh.append(row)
                 next.append(row)
@@ -160,7 +200,7 @@ public struct ProcessFrameEncoder: Sendable {
             } else {
                 row.compressed = known.compressed
             }
-            if Row.differs(load: row.cpu, from: known.cpu) {
+            if attribution != nil ? row.cpu != known.cpu : Row.differs(load: row.cpu, from: known.cpu) {
                 mask |= Field.cpu
                 loads.varint(row.cpu)
             } else {
@@ -175,7 +215,7 @@ public struct ProcessFrameEncoder: Sendable {
             removed.append(old)
             old += 1
         }
-        guard isFirst || !removed.isEmpty || !fresh.isEmpty || !heads.isEmpty else { return nil }
+        guard isFirst || !removed.isEmpty || !fresh.isEmpty || !heads.isEmpty || lastAttribution != attribution else { return nil }
 
         writer.gaps(removed)
         var last = 0
@@ -192,6 +232,9 @@ public struct ProcessFrameEncoder: Sendable {
         fresh.forEach { writer.varint($0.footprint) }
         fresh.forEach { writer.varint($0.compressed) }
         fresh.forEach { writer.varint($0.cpu) }
+        // Old decoders ignore the tail and continue reading the ordinary process deltas.
+        attribution?.write(to: &writer)
+        lastAttribution = attribution
         sent = next
         isFirst = false
         return ProcessFrame(bytes: writer.bytes)
@@ -234,6 +277,7 @@ private extension WireReader {
 public struct ProcessFrameDecoder: Sendable {
     private var strings: [String] = []
     private var rows: [Row] = []
+    public private(set) var attribution: CPUAttribution?
 
     public init() {}
 
@@ -247,7 +291,8 @@ public struct ProcessFrameDecoder: Sendable {
 
     public mutating func apply(_ frame: ProcessFrame) throws {
         var reader = WireReader(frame.bytes)
-        if try reader.byte() & 1 != 0 { self = Self() }
+        let flags = try reader.byte()
+        if flags & 1 != 0 { self = Self() }
         var previous: [UInt8] = []
         for _ in 0..<(try reader.count(minimumSize: 2)) {
             let shared: Int = try reader.integer()
@@ -292,7 +337,6 @@ public struct ProcessFrameDecoder: Sendable {
         var fresh = try reader.gaps(below: Int(Int32.max)).map {
             Row(pid: Int32($0), parent: 0, identity: 0, footprint: 0, compressed: 0, cpu: 0)
         }
-        guard !fresh.isEmpty else { return }
         for index in fresh.indices { fresh[index].parent = Int32(bitPattern: try reader.integer(UInt32.self)) }
         for index in fresh.indices {
             fresh[index].identity = try reader.integer()
@@ -306,6 +350,8 @@ public struct ProcessFrameDecoder: Sendable {
             }
         }
         for index in fresh.indices { fresh[index].cpu = try reader.varint() }
+        attribution = flags & 2 != 0 ? try CPUAttribution(from: &reader) : nil
+        guard !fresh.isEmpty else { return }
 
         var merged: [Row] = [], left = rows[...], right = fresh[...]
         merged.reserveCapacity(rows.count + fresh.count)

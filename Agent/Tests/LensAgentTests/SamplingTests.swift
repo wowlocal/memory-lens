@@ -152,9 +152,58 @@ private func bytes(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] 
 @Test func psTellsTheTimeOfEveryProcess() {
     let times = PsText.parse("    1  45:07.12\n  420 8196:55.93\n 99999   0:00.00\n7 1:02:03\nnonsense\n8 1:xx.00\n9 1:00.5\n")
     #expect(times == [1: 2_707_120_000_000, 420: 491_815_930_000_000, 99999: 0, 7: 3_723_000_000_000])
+    let columns = PsText.split("  123  1:05.30 0:08.23\n")
+    #expect(columns.times[123] == 65_300_000_000 && columns.system[123] == 8_230_000_000)
+}
+
+@Test func cpuAccountingIsOptionalAndTravelsOnAnUnchangedList() throws {
+    var encoder = ProcessFrameEncoder(), decoder = ProcessFrameDecoder()
+    let rows = [WireProcess(pid: 8, parent: 1, identity: "worker", footprint: nil, compressed: nil, cpu: 1)]
+    let baseline = encoder.encode(rows)
+    let initial = try #require(baseline)
+    try decoder.apply(initial)
+    #expect(decoder.attribution == nil && decoder.processes.first?.cpu == 0)
+    var detail = CPUAttribution(busy: 700, exited: 200, kernel: 300, parents: [.init(name: "make", load: 100)])
+    let full = encoder.encode(rows, attribution: detail)
+    let first = try #require(full)
+    try decoder.apply(first)
+    #expect(decoder.attribution == detail && decoder.processes.first?.cpu == 1)
+    #expect(encoder.encode(rows, attribution: detail) == nil)
+    detail.kernel = 200
+    let changed = encoder.encode(rows, attribution: detail)
+    let next = try #require(changed)
+    try decoder.apply(next)
+    #expect(decoder.attribution == detail)
+    let reset = encoder.encode(rows)
+    try decoder.apply(try #require(reset))
+    #expect(decoder.attribution == nil)
+    var invalid = ProcessFrameDecoder()
+    #expect(throws: WireError.self) { try invalid.apply(.init(bytes: [3,0,0,0,0])) }
 }
 
 #if os(macOS)
+@Test func exitedCPUCountsOnlyThisIntervalAndKeepsTheParent() throws {
+    var tracker = DarwinCPU()
+    func task(_ parent: Int32, _ total: UInt64, _ system: UInt64, _ children: UInt64, _ birth: UInt64) -> DarwinCPU.Task {
+        .init(name: "builder", parent: parent, birth: birth, time: .init(total: total, system: system), children: children)
+    }
+    let first = DarwinCPU.Sample(time: 1000, wall: 1_000_000, ticks: .init(busy: 10, total: 100, system: 5), cores: 1,
+                                 expired: .init(total: 0, system: 0),
+                                 tasks: [10: task(1, 0, 0, 0, 3), 11: task(10, 4_000_000_000, 1_000_000_000, 0, 4)])
+    #expect(tracker.update(first) == nil)
+    let next = DarwinCPU.Sample(time: 2000, wall: 2_000_000, ticks: .init(busy: 90, total: 200, system: 35), cores: 1,
+                                expired: .init(total: 4_300_000_000, system: 1_100_000_000),
+                                tasks: [10: task(1, 200_000_000, 50_000_000, 4_300_000_000, 3),
+                                        12: task(10, 100_000_000, 0, 0, 1_500_000)])
+    let measured = tracker.update(next)
+    let result = try #require(measured)
+    #expect(result.rates == [10: 200, 12: 100])
+    #expect(result.attribution.busy == 800 && result.attribution.kernel == 150)
+    #expect(result.attribution.exited == 300)
+    #expect(result.attribution.parents == [.init(name: "builder", load: 300)])
+    #expect(tracker.update(first) == nil)
+}
+
 @Test func historyRetainsTheWholeMinuteOfGPUTime() {
     var history = GraphicsResidency.Interval(maximumAge: AverageBaselines.maximumAge)
     var live = GraphicsResidency.Interval(maximumAge: CPURates.maximumAge)

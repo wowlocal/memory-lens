@@ -76,12 +76,16 @@ package struct ProcessGroup: Identifiable, Sendable {
     package let gpu: Double?
     package let physical: UInt64?
     package let packed: UInt64?
+    /// What an accounting row represents when there is no longer a PID to inspect.
+    package let explanation: String?
 
-    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], physical: UInt64? = nil, cpu: Double? = nil) {
+    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], physical: UInt64? = nil, cpu: Double? = nil,
+                 explanation: String? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
         self.processes = processes
+        self.explanation = explanation
         let totals = ProcessTotals(processes)
         compressed = totals.compressed
         footprint = totals.footprint
@@ -102,6 +106,7 @@ package struct ProcessSnapshot: Sendable {
     private let processLocations: [Int32: ProcessLocation]
     /// The reading of RAM the groups add up to. Nil before `reconciled`.
     package private(set) var memory: PhysicalMemory?
+    package var attribution: CPUAttribution?
 
     package struct ChainNode: Equatable, Sendable {
         package let pid: Int32
@@ -152,11 +157,29 @@ package struct ProcessSnapshot: Sendable {
         }
         result.groups.append(ProcessGroup(id: "ram.system", name: "Ядро и система", kind: .system, processes: [], physical: taken - min(taken, assigned)))
         result.groups.append(ProcessGroup(id: "ram.files", name: "Файловый кэш", kind: .files, processes: [], physical: memory.files))
-        if let load, groups.contains(where: { $0.cpu != nil }) {
-            let rest = load - groups.reduce(0) { $0 + ($1.cpu ?? 0) }
-            // The first process belongs to root. If its use is known, so is that of all others.
-            let knowsOthers = processLocations[1]?.process.cpu != nil
-            result.groups.append(ProcessGroup(id: "cpu.rest", name: knowsOthers ? "Ядро и короткие процессы" : "Система и прочее", kind: .system, processes: [], cpu: max(0, rest)))
+        if let busy = attribution.map({ Double($0.busy) / 1000 }) ?? load, groups.contains(where: { $0.cpu != nil }) {
+            var rest = max(0, busy - groups.reduce(0) { $0 + ($1.cpu ?? 0) })
+            func account(_ key: String, _ name: String, _ note: String, _ value: Double) {
+                let amount = min(rest, value)
+                guard amount >= 0.0005 else { return }
+                result.groups.append(ProcessGroup(id: key, name: name, kind: .system, processes: [], cpu: amount, explanation: note))
+                rest -= amount
+            }
+            if let attribution {
+                var exited = min(rest, Double(attribution.exited) / 1000)
+                for (index, parent) in attribution.parents.enumerated() {
+                    let amount = min(exited, Double(parent.load) / 1000)
+                    account("cpu.children.\(index).\(parent.name)", "\(parent.name) · завершённые",
+                            "Дочерние процессы за интервал", amount)
+                    exited -= amount
+                }
+                account("cpu.exited", "Завершённые процессы", "Без известного родителя за интервал", exited)
+                if let kernel = attribution.kernel {
+                    account("cpu.kernel", "Ядро macOS", "Оценка по системному времени вне процессов", Double(kernel) / 1000)
+                }
+            }
+            result.groups.append(ProcessGroup(id: "cpu.rest", name: "Не распределено", kind: .system, processes: [], cpu: max(0, rest),
+                                              explanation: "Разница общего замера и учтённой нагрузки"))
         }
         return result
     }

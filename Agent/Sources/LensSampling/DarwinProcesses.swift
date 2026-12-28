@@ -12,6 +12,8 @@ public struct KernelProcess: Sendable {
     public let compressed: UInt64?
     /// CPU time used since the process started. Own processes only.
     public let cpuNanoseconds: UInt64?
+    var started: UInt64?
+    var systemNanoseconds: UInt64?
 }
 
 /// Reads every process straight from the kernel, without helper programs.
@@ -73,7 +75,8 @@ public final class KernelProcessReader {
         let ticks = all.ptinfo.pti_total_user &+ all.ptinfo.pti_total_system
         let memory = idle.reading(for: pid, started: started, cpu: ticks) { KernelProcesses.memory(of: pid) }
         return KernelProcess(pid: pid, parent: parent, path: entry.path, name: entry.name, footprint: memory.footprint,
-                             compressed: memory.compressed, cpuNanoseconds: KernelProcesses.nanoseconds(ticks))
+                             compressed: memory.compressed, cpuNanoseconds: KernelProcesses.nanoseconds(ticks),
+                             started: started, systemNanoseconds: KernelProcesses.nanoseconds(all.ptinfo.pti_total_system))
     }
 
     /// Processes of other users, `kernel_task` and processes on their way out answer only the
@@ -152,7 +155,16 @@ public enum KernelProcesses {
     }
 
     /// Mach ticks are not nanoseconds on Apple silicon.
-    fileprivate static func nanoseconds(_ ticks: UInt64) -> UInt64 { UInt64(Double(ticks) * timebase) }
+    static func nanoseconds(_ ticks: UInt64) -> UInt64 { UInt64(Double(ticks) * timebase) }
+
+    static func childTime(_ pid: Int32) -> UInt64? {
+        var usage = rusage_info_v1()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V1, $0) }
+        }
+        guard status == 0 else { return nil }
+        return nanoseconds(usage.ri_child_user_time &+ usage.ri_child_system_time)
+    }
 
     fileprivate static func allPIDs() -> [Int32] {
         var capacity = Int(proc_listallpids(nil, 0)) + 256

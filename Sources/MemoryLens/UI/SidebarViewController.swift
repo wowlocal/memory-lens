@@ -94,11 +94,16 @@ final class GroupCellView: NSTableCellView {
         let image = Icons.icon(for: group)
         if icon.image !== image { icon.image = image }
         value.show(metric.format(amount))
-        detail.show(!metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
-            : group.processes.isEmpty ? "не программы" : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count))
+        if metric == .cpu, group.processes.isEmpty {
+            detail.show(group.id == "cpu.kernel" ? "оценка" : group.id == "cpu.rest" ? "разница" : "завершены")
+        } else {
+            detail.show(!metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
+                : group.processes.isEmpty ? "не программы"
+                    : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count))
+        }
         bar.color = metric.color
         bar.setFraction(fraction, animated: animated)
-        let tip = "\(group.name) · \(Format.processes(group.processes.count))"
+        let tip = group.explanation ?? "\(group.name) · \(Format.processes(group.processes.count))"
         if toolTip != tip { toolTip = tip }
         setAccessibilityLabel(group.name)
         setAccessibilityValue("\(value.stringValue), \(detail.stringValue)")

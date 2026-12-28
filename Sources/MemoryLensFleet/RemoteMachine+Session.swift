@@ -158,7 +158,8 @@ extension RemoteMachine {
                             throw LinkError.protocolViolation
                         }
                         let records = decoder.processes.map { ProcessRecord($0, graphics: graphics[$0.pid]) }
-                        if let snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
+                        if var snapshot = try? ProcessSnapshot.build(records, pathCache: &paths) {
+                            snapshot.attribution = decoder.attribution
                             continuation.yield(.snapshot(latest.map { snapshot.reconciled(with: $0, cores: cores) } ?? snapshot))
                         }
                     }

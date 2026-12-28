@@ -10,6 +10,9 @@ public final class HostSampler {
     private var processCPU = ProcessCPURates()
     private var processGPU = ProcessCPURates()
     private var otherCPU = ProcessCPURates()
+    private var cpuDetail = DarwinCPU()
+    private var otherSystem: [Int32: UInt64] = [:]
+    public private(set) var attribution: CPUAttribution?
     private lazy var residency = GraphicsResidency()
     private let reader = KernelProcessReader()
 
@@ -36,8 +39,9 @@ public final class HostSampler {
     public init() {}
 
     public func updateOthers(_ output: String) {
-        let now = Clock.monotonic(), times = PsText.parse(output)
+        let now = Clock.monotonic(), (times, system) = PsText.split(output)
         otherTimes = (now, times)
+        otherSystem = system
         otherLoads = otherCPU.update(times, now: now)
     }
 
@@ -77,16 +81,25 @@ public final class HostSampler {
     }
 
     /// With `everything`, sleeping processes are read again too.
-    public func processes(everything: Bool) -> [WireProcess] {
+    public func processes(everything: Bool, accountCPU: Bool = false) -> [WireProcess] {
         let records = reader.read(everything: everything)
         let used = records.reduce(into: [Int32: UInt64]()) { $0[$1.pid] = $1.cpuNanoseconds }
         let rates = processCPU.update(used, now: Clock.monotonic())
+        var detailed: DarwinCPU.Result?
+        if accountCPU {
+            if geteuid() == 0 || otherTimes.map({ Clock.monotonic() - $0.time < 600 }) == true {
+                detailed = cpuDetail.read(records, foreign: otherTimes?.values ?? [:], system: otherSystem)
+            }
+        } else {
+            cpuDetail = DarwinCPU()
+        }
+        attribution = detailed?.attribution
         return records.map { record in
             let other = record.compressed == nil ? helpers.otherUsers[record.pid] : nil
             return WireProcess(
                 pid: record.pid, parent: record.parent, identity: record.path ?? record.name,
                 footprint: record.footprint ?? other?.footprint, compressed: record.compressed ?? other?.compressed,
-                cpu: record.cpuNanoseconds == nil ? otherLoads[record.pid] : rates[record.pid]
+                cpu: detailed?.rates[record.pid] ?? (record.cpuNanoseconds == nil ? otherLoads[record.pid] : rates[record.pid])
             )
         }
     }

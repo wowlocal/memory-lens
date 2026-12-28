@@ -65,12 +65,29 @@ public enum DarwinCounters {
         let cores = (0..<Int(count)).map { core in
             let ticks = (0..<Int(CPU_STATE_MAX)).map { UInt64(UInt32(bitPattern: info[core * Int(CPU_STATE_MAX) + $0])) }
             let total = ticks.reduce(0, +)
-            let core = ProcText.CPUTicks(busy: total - ticks[Int(CPU_STATE_IDLE)], total: total)
+            let core = ProcText.CPUTicks(busy: total - ticks[Int(CPU_STATE_IDLE)], total: total, system: ticks[Int(CPU_STATE_SYSTEM)])
             all.busy += core.busy
             all.total += core.total
+            all.system += core.system
             return core
         }
         return [all] + cores
+    }
+
+    /// XNU keeps lifetime CPU time of tasks that have exited since boot, in Mach ticks.
+    static func expiredCPU() -> DarwinCPU.Time? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        var data = task_power_info_data_t()
+        let capacity = MemoryLayout.size(ofValue: data) / MemoryLayout<integer_t>.stride
+        var count = mach_msg_type_number_t(capacity)
+        let result = withUnsafeMutablePointer(to: &data) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+                host_statistics64(host, HOST_EXPIRED_TASK_INFO, $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS, count >= capacity else { return nil }
+        return .init(userTicks: data.total_user, systemTicks: data.total_system)
     }
 }
 #endif

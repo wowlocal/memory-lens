@@ -228,10 +228,10 @@ final class MemoryMonitor: MachineMonitor {
     private func sampleProcesses(everything: Bool = true) {
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
         let withOthers = section == .cpu || section == .overview || withWork
-        let memory = system?.physical, load = coresUsed
+        let memory = system?.physical, load = coresUsed, accountCPU = section == .cpu
         samplingQueue.async { [weak self] in
             self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers,
-                                         withWork: withWork, memory: memory, load: load)
+                                         withWork: withWork, accountCPU: accountCPU, memory: memory, load: load)
         }
     }
 
@@ -246,10 +246,10 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, withWork: Bool,
-                                                   memory: PhysicalMemory?, load: Double?) {
+                                                   accountCPU: Bool, memory: PhysicalMemory?, load: Double?) {
         // Dividing the RAM among thousands of processes is no work for the main thread.
         let result = Result { () throws -> ProcessSnapshot in
-            let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers)
+            let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers, accountCPU: accountCPU)
             return memory.map { raw.reconciled(with: $0, load: load) } ?? raw
         }
         let work = sampleWorkOnQueue(isWanted: withWork)

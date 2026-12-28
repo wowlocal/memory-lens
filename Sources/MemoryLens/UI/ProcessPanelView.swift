@@ -271,7 +271,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
               privilegedError: String?) {
         if group.processes.isEmpty {
             showStatus(metric == .cpu
-                ? "\(group.name) — \(metric.format(metric.value(group)))\n\nНагрузка, которую нельзя отнести к программам из списка: ядро, процессы других пользователей, например вывод окон на экран, и программы, которые быстро завершились."
+                ? "\(group.name) — \(metric.format(metric.value(group)))\n\n\(group.explanation ?? "")\n\n\(Metric.cpu.help)"
                 : terms.about(group.kind, Format.bytes(group.physical)), loading: false)
             return
         }

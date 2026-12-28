@@ -43,13 +43,23 @@ extension AgentServer {
         // Updates due within a moment of each other share one wake-up.
         let horizon = now + 20
         func isDue(_ connection: Connection) -> Bool {
-            connection.phase == .open && !connection.hasOutput && connection.due.values.contains { $0 <= horizon }
+            connection.phase == .open && !connection.hasOutput && (connection.awaitingClockUntil ?? 0) <= now
+                && connection.due.values.contains { $0 <= horizon }
         }
         if work != nil, !connections.contains(where: { $0.due[.work] != nil }) { (work, workCache) = (nil, nil) }
         guard connections.contains(where: isDue) else { return }
         refreshLists(now: now)
         startHelpers(now: now)
+        // All subscribers share one process cache. A memory-only client due on the same
+        // tick must not populate it before ps has supplied the CPU client's counters.
+        let detailed = connections.contains { $0.subscription[.cores] != nil && $0.subscription[.processes] != nil }
         for connection in connections where isDue(connection) {
+            connection.awaitingClockUntil = nil
+            if detailed, let due = connection.due[.processes], due <= horizon,
+               let clock, clock.isRunning, let start = clock.lastStart, now < start + 250 {
+                connection.awaitingClockUntil = start + 250
+                continue
+            }
             for topic in Topic.allCases {
                 guard let due = connection.due[topic], due <= horizon, let interval = connection.subscription[topic] else { continue }
                 let wait = UInt64(max(interval, Wire.minimumInterval))
@@ -93,11 +103,13 @@ extension AgentServer {
             let hadBaseline = processCache.map { now - $0.time < CPUBaseline.lifetime } ?? false
             let isFresh = processCache.map { now - $0.time <= Self.sampleLifetime && ($0.isComplete || !connection.needsEverything) } ?? false
             if !isFresh {
-                processCache = (now, connection.needsEverything, sampler.processes(everything: connection.needsEverything))
+                let detailed = connections.contains { $0.subscription[.cores] != nil && $0.subscription[.processes] != nil }
+                processCache = (now, connection.needsEverything, sampler.processes(everything: connection.needsEverything, accountCPU: detailed))
             }
             guard let cache = processCache else { return true }
             connection.needsEverything = false
-            if let frame = connection.processes.encode(cache.list) { connection.send(.processes(frame), now: now) }
+            let detail = connection.subscription[.cores] == nil ? nil : sampler.attribution
+            if let frame = connection.processes.encode(cache.list, attribution: detail) { connection.send(.processes(frame), now: now) }
             return hadBaseline
         case .work:
             if workCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {
@@ -124,7 +136,13 @@ extension AgentServer {
     private func startHelpers(now: UInt64) {
         func start(_ helper: Helper?, for topic: Topic, every interval: UInt64) {
             guard let helper, !helper.isRunning, connections.contains(where: { $0.due[topic] != nil }) else { return }
-            if let last = helper.lastStart, now < last + max(interval, helper.fairInterval) { return }
+            var minimum = max(interval, helper.fairInterval)
+            if helper === clock, connections.contains(where: { $0.subscription[.cores] != nil }) {
+                guard connections.contains(where: { ($0.due[.processes] ?? .max) <= now + 20 }) else { return }
+                // Allow timer jitter and up to 1.5% of one core while inspecting CPU.
+                minimum = max(interval - 100, helper.fairInterval * 2 / 3)
+            }
+            if let last = helper.lastStart, now < last + minimum { return }
             if let last = helper.lastStart, now > last + Self.helperLifetime { forget(helper) }
             helper.start(now: now)
         }
@@ -144,7 +162,10 @@ extension AgentServer {
         guard let output = helper.collect() else { return }
         let topic: Topic, isFirst: Bool
         #if os(macOS)
-        if helper === clock { return sampler.updateOthers(String(decoding: output, as: UTF8.self)) }
+        if helper === clock {
+            for connection in connections { connection.awaitingClockUntil = nil }
+            return sampler.updateOthers(String(decoding: output, as: UTF8.self))
+        }
         #endif
         if helper === nvidia {
             (topic, isFirst) = (.system, sampler.helpers.nvidia.isEmpty)
