@@ -60,6 +60,35 @@ private func sample(_ time: UInt64, anonymous: UInt64 = 90, cpu: UInt64? = 473, 
     #expect(isPresent(encoder.encode(next, isCoarse: true, always: false)) == true)
 }
 
+@Test func largeDisksReportSmallChangesAndDoNotDriftAcrossHeartbeats() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    var current = sample(1000)
+    current.diskTotal = 4_000_000_000_000
+    current.diskFree = 48 * gibibyte
+    _ = try decoder.apply(present(encoder.encode(current, isCoarse: true, always: false)))
+    current.uptimeMilliseconds += 5000
+    current.diskFree! -= 192 << 20
+    let change = try present(encoder.encode(current, isCoarse: true, always: false))
+    #expect(try decoder.apply(change).diskFree == current.diskFree)
+    current.uptimeMilliseconds += 5000
+    current.diskFree! += 4096
+    #expect(!isPresent(encoder.encode(current, isCoarse: true, always: false)))
+    let beat = try present(encoder.encode(current, isCoarse: true, always: true))
+    #expect(try decoder.apply(beat).diskFree == current.diskFree)
+    current.uptimeMilliseconds += 5000
+    current.cpu = 900
+    current.gpus[0].utilization = 41
+    current.diskFree! -= 8192
+    let withCPU = try present(encoder.encode(current, isCoarse: true, always: false))
+    let updated = try decoder.apply(withCPU)
+    #expect(updated.diskFree == current.diskFree)
+    #expect(updated.cpu == 900 && updated.gpus[0].utilization == 41)
+    encoder.reset()
+    current.diskFree! -= 4096
+    let afterRefresh = try present(encoder.encode(current, isCoarse: true, always: false))
+    #expect(try decoder.apply(afterRefresh).diskFree == current.diskFree)
+}
+
 @Test func driftNeverExceedsTheInstalledMemory() throws {
     var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
     var parts: [UInt64] = [40, 10, 20, 20, 10].map { $0 << 20 }

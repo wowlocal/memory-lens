@@ -9,6 +9,7 @@ private struct SystemFields {
     static let count = 15
     static let perGPU = 5
     static let memory = 1...5
+    static let diskFree = 14
 
     var values: [UInt64]
     var names: [String]
@@ -50,15 +51,16 @@ private struct SystemFields {
         )
     }
 
-    /// How far each field may drift before the client hears about it. A coarse step is what an
-    /// overview can show: a tenth of a percent of the memory or disk, one percent of the CPU.
+    /// How far each field may drift before it warrants an extra message.
     func step(_ index: Int, isCoarse: Bool) -> UInt64 {
         guard isCoarse else { return Self.memory.contains(index) || index == 7 || index == 14 ? 16 : 1 }
         switch index {
         case Self.memory, 7: return max(16, values[0] >> 10)
         case 9, 10, 12: return .max  // paging and load are shown only in detail
         case 11: return 10
-        case 14: return max(16, values[13] >> 10)
+        // The free-space label is in bytes, independent of drive capacity.
+        // A 4 TiB drive used to need a 4 GiB change to wake the overview.
+        case Self.diskFree: return min(8192, max(16, values[13] >> 10)) // at most 32 MiB
         case Self.count...:
             switch (index - Self.count) % Self.perGPU {
             case 0, 3: return 2
@@ -102,6 +104,12 @@ public struct SystemFrameEncoder: Sendable {
             changed = fields.values.indices.filter { sent[$0] != fields.values[$0] && (changed.contains($0) || SystemFields.memory.contains($0)) }
         }
         guard isFirst || always || !changed.isEmpty else { return nil }
+        // If a packet is already going out (including a heartbeat), keep the
+        // free-space counter exact. Values follow the mask in field order.
+        let disk = SystemFields.diskFree
+        if sent[disk] != fields.values[disk], !changed.contains(disk) {
+            changed.insert(disk, at: changed.firstIndex { $0 > disk } ?? changed.endIndex)
+        }
 
         var writer = WireWriter()
         writer.byte(isFirst ? 1 : 0)

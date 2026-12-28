@@ -176,6 +176,35 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     #expect(unknown.isEmpty && newer.remaining == 0)
 }
 
+@Test func volumesReportSeparateFreeAndAvailableCapacityWithoutMovingOldFields() throws {
+    let old = [DiskReply.Volume(path: "/", name: "", total: 4 << 40, free: 48 << 30),
+               DiskReply.Volume(path: "/Volumes/USB", name: "USB", total: 256 << 30, free: 0)]
+    var modern = old
+    modern[0].availableForImportantUsage = 1400 << 30
+    let places = [DiskReply.Place(kind: .home, path: "/h", allocated: 2100 << 30, scannedAt: 12)]
+    for path in ["", "/Applications/Tyto Agent.app"] {
+        var before = WireWriter(), after = WireWriter()
+        let legacy = DiskReply.volumes(old, home: "/h", places: places, lacksAccess: path)
+        let latest = DiskReply.volumes(modern, home: "/h", places: places, lacksAccess: path)
+        legacy.write(to: &before)
+        latest.write(to: &after)
+        #expect(after.bytes.starts(with: before.bytes))
+        var reader = WireReader(before.bytes)
+        #expect(try DiskReply(from: &reader) == legacy)
+        reader = WireReader(after.bytes)
+        #expect(try DiskReply(from: &reader) == latest)
+        #expect(reader.remaining == 0)
+    }
+}
+
+@Test func capacityOfRootVolumeIsARealFileSystemReading() throws {
+    let root = try #require(DiskVolumes.list().first { $0.path == "/" })
+    #expect(root.total > 0 && root.free <= root.total)
+    if let available = root.availableForImportantUsage {
+        #expect(available <= root.total)
+    }
+}
+
 @Test func placesExistAndTheLargestComeFirst() throws {
     let home = try makeFolder(), store = try makeFolder()
     defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }

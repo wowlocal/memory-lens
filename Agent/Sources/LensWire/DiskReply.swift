@@ -104,12 +104,15 @@ public enum DiskReply: Equatable, Sendable {
         public var name: String
         public var total: UInt64
         public var free: UInt64
+        /// A separate OS estimate for important writes, including reclaimable space.
+        public var availableForImportantUsage: UInt64?
 
-        public init(path: String, name: String, total: UInt64, free: UInt64) {
+        public init(path: String, name: String, total: UInt64, free: UInt64, availableForImportantUsage: UInt64? = nil) {
             self.path = path
             self.name = name
             self.total = total
             self.free = free
+            self.availableForImportantUsage = availableForImportantUsage
         }
     }
 
@@ -188,7 +191,15 @@ public enum DiskReply: Equatable, Sendable {
                 writer.varint(place.allocated.map { ($0 >> 12) + 1 } ?? 0)
                 if place.allocated != nil { writer.varint(place.scannedAt) }
             }
-            if !lacksAccess.isEmpty { writer.string(lacksAccess) }
+            // Older clients stop after the access string. Keep the original
+            // per-volume records and all place offsets intact.
+            let hasEstimates = volumes.contains { $0.availableForImportantUsage != nil }
+            if hasEstimates || !lacksAccess.isEmpty { writer.string(lacksAccess) }
+            if hasEstimates {
+                for volume in volumes {
+                    writer.varint(volume.availableForImportantUsage.map { ($0 >> 12) + 1 } ?? 0)
+                }
+            }
         case .failed: writer.byte(3)
         }
     }
@@ -236,7 +247,14 @@ public enum DiskReply: Equatable, Sendable {
                     places.append(Place(kind: kind, path: path.hasPrefix("~") ? home + path.dropFirst() : path, allocated: size == 0 ? nil : size - 4096, scannedAt: scannedAt))
                 }
             }
-            self = .volumes(volumes, home: home, places: places, lacksAccess: reader.remaining > 0 ? try reader.string(limit: 16_384).singleLine() : "")
+            let access = reader.remaining > 0 ? try reader.string(limit: 16_384).singleLine() : ""
+            if reader.remaining > 0 {
+                for index in volumes.indices {
+                    let size = try pages(&reader)
+                    if size > 0 { volumes[index].availableForImportantUsage = size - 4096 }
+                }
+            }
+            self = .volumes(volumes, home: home, places: places, lacksAccess: access)
         default: self = .failed
         }
     }

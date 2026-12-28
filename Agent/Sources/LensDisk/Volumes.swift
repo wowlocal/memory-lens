@@ -1,5 +1,8 @@
 import LensSampling
 import LensWire
+#if os(macOS)
+import struct Foundation.URL
+#endif
 
 /// Mounted disks worth looking into.
 public enum DiskVolumes {
@@ -8,14 +11,18 @@ public enum DiskVolumes {
         var table: UnsafeMutablePointer<statfs>?
         let count = getmntinfo(&table, MNT_NOWAIT)
         guard count > 0, let table else { return [] }
-        return (0..<Int(count)).compactMap { index in
+        // NOWAIT enumerates mounts without contacting network drives. Its
+        // space counters can be stale, so query each local volume directly.
+        let paths: [String] = (0..<Int(count)).compactMap { index in
             var info = table[index]
             // Network disks are slow to scan and belong to the machine that serves them.
             guard info.f_flags & UInt32(MNT_LOCAL) != 0 else { return nil }
             let path = withUnsafeBytes(of: &info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             guard path == "/" || (path.hasPrefix("/Volumes/") && info.f_flags & UInt32(MNT_DONTBROWSE) == 0) else { return nil }
-            let unit = UInt64(info.f_bsize)
-            return DiskReply.Volume(path: path, name: path == "/" ? "" : String(path.dropFirst(9)), total: info.f_blocks * unit, free: info.f_bavail * unit)
+            return path
+        }
+        return paths.compactMap { path in
+            volume(path: path, name: path == "/" ? "" : String(path.dropFirst(9)))
         }
         #else
         guard let bytes = readWhole("/proc/self/mounts") else { return [] }
@@ -28,13 +35,27 @@ public enum DiskVolumes {
             // One device can be mounted in several places; the first is the main one. On Btrfs
             // the home folders are often a part of their own, which a scan of `/` does not enter.
             guard seen.insert(fields[0]).inserted || (fields[2] == "btrfs" && path == "/home") else { continue }
-            var info = statvfs()
-            guard statvfs(path, &info) == 0, info.f_blocks > 0 else { continue }
-            let unit = UInt64(info.f_frsize)
-            volumes.append(DiskReply.Volume(path: path, name: path == "/" ? "" : path, total: UInt64(info.f_blocks) * unit, free: UInt64(info.f_bavail) * unit))
+            if let disk = volume(path: path, name: path == "/" ? "" : path) { volumes.append(disk) }
         }
         return volumes
         #endif
+    }
+
+    private static func volume(path: String, name: String) -> DiskReply.Volume? {
+        var info = statvfs()
+        guard statvfs(path, &info) == 0, info.f_frsize > 0, info.f_blocks > 0 else { return nil }
+        let unit = UInt64(info.f_frsize)
+        let total = UInt64(info.f_blocks) * unit, free = min(UInt64(info.f_bavail), UInt64(info.f_blocks)) * unit
+        var disk = DiskReply.Volume(path: path, name: name, total: total, free: free)
+        #if os(macOS)
+        // Query this in the disk worker only, never on a sampling or UI timer.
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if let available = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, available >= 0, UInt64(available) <= total {
+            disk.availableForImportantUsage = UInt64(available)
+        }
+        #endif
+        return disk
     }
 
     #if !canImport(Darwin)
