@@ -33,7 +33,8 @@ protocol MachineMonitor: AnyObject {
     var coresUsed: Double? { get }
     var isActive: Bool { get set }
     /// What is on screen. Only its readings are taken.
-    var section: MachineSection { get set }
+    var section: MachineSection { get }
+    func select(_ section: MachineSection, lastReading: Date?)
     var terms: MemoryTerms { get }
     /// Processes can be ended and files shown in Finder only on this Mac.
     var isLocal: Bool { get }
@@ -131,6 +132,7 @@ final class MemoryMonitor: MachineMonitor {
     /// Lives only while its section is open. Touched on the sampling queue alone.
     private nonisolated(unsafe) var workWatch: WorkWatch?
     private var timers: [any DispatchSourceTimer] = []
+    private var nextSample: Date = .distantPast
     private var lastPrivilegedRun: Date = .distantPast
     /// Running `top` this often keeps it at one percent of a core, whatever the machine.
     private var privilegedPause = MemoryMonitor.privilegedInterval
@@ -143,19 +145,29 @@ final class MemoryMonitor: MachineMonitor {
         }
     }
 
-    var section = MachineSection.overview {
-        didSet {
-            guard section != oldValue, isActive else { return }
-            if section == .overview || section == .disk { requestCapacity(refresh: true) }
-            guard section != .disk else {
-                cancelProcessRead()
-                work = nil
-                return
-            }
-            if section != .agents { work = nil }
-            sampleProcesses()
-            samplePrivilegedIfDue()
-        }
+    private(set) var section = MachineSection.overview
+
+    func select(_ next: MachineSection, lastReading: Date?) {
+        guard next != section else { return }
+        section = next
+        guard isActive else { return }
+        cancelProcessRead()
+        if section == .overview || section == .disk { requestCapacity(refresh: true) }
+        if section != .agents { work = nil }
+        guard section != .disk else { return }
+        // A quick trip through several tabs must not become several full
+        // process walks or produce CPU percentages for a 50 ms interval.
+        if !Self.canWaitForTimer(lastReading: lastReading, next: nextSample) { sampleProcesses() }
+        samplePrivilegedIfDue()
+    }
+
+    /// The main timer samples the *current* section. If a usable reading
+    /// is visible and a tick is due, do not insert a second, tiny interval.
+    static func canWaitForTimer(lastReading: Date?, next: Date, now: Date = .now) -> Bool {
+        guard let lastReading else { return false }
+        let age = now.timeIntervalSince(lastReading)
+        guard age >= 0, age < 2 * interval else { return false }
+        return age < interval / 2 || (-0.3...0.6).contains(next.timeIntervalSince(now))
     }
 
     func reading(_ section: MachineSection) -> ResourceReading {
@@ -185,7 +197,8 @@ final class MemoryMonitor: MachineMonitor {
         timers = [
             makeTimer(queue: .main, interval: Self.interval, leeway: .milliseconds(300)) { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self else { return }
+                    guard let self, self.isActive else { return }
+                    self.nextSample = Date.now.addingTimeInterval(Self.interval)
                     self.sampleSystem(refresh: isFirst, everything: isFirst)
                     isFirst = false
                 }
@@ -204,6 +217,7 @@ final class MemoryMonitor: MachineMonitor {
     private func stop() {
         timers.forEach { $0.cancel() }
         timers.removeAll()
+        nextSample = .distantPast
         systemRead?.cancel()
         systemRead = nil
         cancelProcessRead()
@@ -294,7 +308,7 @@ final class MemoryMonitor: MachineMonitor {
         processRevision &+= 1
     }
 
-    private func sampleProcesses(everything: Bool = true) {
+    private func sampleProcesses(everything: Bool = true, followUp: Bool = false) {
         cancelProcessRead()
         let revision = processRevision
         let withGraphics = section == .gpu || section == .agents, withWork = section == .agents
@@ -303,10 +317,14 @@ final class MemoryMonitor: MachineMonitor {
         let task = DispatchWorkItem { @Sendable [weak self] in
             self?.sampleProcessesOnQueue(everything: everything, withGraphics: withGraphics, withOthers: withOthers,
                                          withWork: withWork, accountCPU: accountCPU, memory: memory, load: load,
-                                         revision: revision)
+                                         revision: revision, followUp: followUp)
         }
         processRead = task
-        samplingQueue.async(execute: task)
+        if followUp {
+            samplingQueue.asyncAfter(deadline: .now() + .milliseconds(260), execute: task)
+        } else {
+            samplingQueue.async(execute: task)
+        }
     }
 
     private func samplePrivileged() {
@@ -320,10 +338,20 @@ final class MemoryMonitor: MachineMonitor {
     }
 
     private nonisolated func sampleProcessesOnQueue(everything: Bool, withGraphics: Bool, withOthers: Bool, withWork: Bool,
-                                                   accountCPU: Bool, memory: PhysicalMemory?, load: Double?, revision: Int) {
+                                                   accountCPU: Bool, memory: PhysicalMemory?, load: Double?, revision: Int, followUp: Bool) {
+        let graphics = withGraphics ? sampler.graphicsSample() : nil
+        // The first graphics counter is only a baseline. Publishing it as
+        // zero would flash an empty list. Take one cancellable follow-up.
+        if withGraphics, !withWork, !followUp, graphics == nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, revision == self.processRevision, self.isActive else { return }
+                self.sampleProcesses(everything: everything, followUp: true)
+            }
+            return
+        }
         // Dividing the RAM among thousands of processes is no work for the main thread.
         let result = Result { () throws -> ProcessSnapshot in
-            let raw = try sampler.sample(everything: everything, withGraphics: withGraphics, withOthers: withOthers, accountCPU: accountCPU)
+            let raw = try sampler.sample(everything: everything, graphics: graphics ?? [:], withOthers: withOthers, accountCPU: accountCPU)
             return memory.map { raw.reconciled(with: $0, load: load) } ?? raw
         }
         if case let .success(snapshot) = result {

@@ -89,11 +89,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// Keep a purely local launch independent of the fleet, its identity and the network.
     var fleetCoordinator: (() -> FleetCoordinator?)?
     private let splitController = MachineSplitViewController()
-    // RAM has expandable bands, CPU and GPU share a flat list. Switching
-    // resources should not destroy the other list's visible AppKit rows.
+    // Each resource owns its last completed reading. Only the active
+    // table receives changes. No CPU rows ever pass through the GPU table.
     private let memoryList = SidebarViewController()
-    private let loadList = SidebarViewController()
-    private var sidebar: SidebarViewController { section == .memory ? memoryList : loadList }
+    private let cpuList = SidebarViewController()
+    private let gpuList = SidebarViewController()
+    private var sidebar: SidebarViewController {
+        switch section {
+        case .cpu: cpuList
+        case .gpu: gpuList
+        default: memoryList
+        }
+    }
     private let detail = DetailViewController()
     private lazy var overview: OverviewViewController = {
         let page = OverviewViewController(monitor: monitor)
@@ -134,7 +141,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private var processError: String?
     private var privilegedError: String?
     private var selectedGroupID: ProcessGroup.ID?
-    private var displayedList: ProgramList?
+    private var displayedList: ProgramList? { sidebar.reading }
+    private var snapshotSection: MachineSection?
     private var ranking: Task<Void, Never>?
     private var rankingRevision = 0
     private var revealGroup = false
@@ -217,9 +225,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         sections.setAccessibilityLabel("Раздел")
         for section in MachineSection.allCases { sections.setToolTip("\(section.title) (⌘\(section.rawValue + 1))", forSegment: section.rawValue) }
         detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
-        detail.processPanel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
+        detail.configurePanel = { [weak self, monitor] panel in
+            panel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
+            panel.onTerminate = { [weak self] processes, group, force in
+                self?.confirmTermination(processes, groupName: group.name, force: force)
+            }
+            panel.onNavigateToProcess = { [weak self] pid in self?.navigateToProcess(pid) }
+        }
         applyTerms()
-        for list in [memoryList, loadList] {
+        for list in [memoryList, cpuList, gpuList] {
             list.isLocal = monitor.isLocal
             list.onSelect = { [weak self, weak list] id in
                 guard let self, list === sidebar, section.listsPrograms, displayedList?.metric == metric else { return }
@@ -233,10 +247,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self?.confirmTermination(group.processes, groupName: group.name, force: force)
             }
         }
-        detail.processPanel.onTerminate = { [weak self] processes, group, force in
-            self?.confirmTermination(processes, groupName: group.name, force: force)
-        }
-        detail.processPanel.onNavigateToProcess = { [weak self] pid in self?.navigateToProcess(pid) }
         (monitor as? MemoryMonitor)?.onCapacity = { [weak self] in
             guard let self else { return }
             if section == .overview { overview.updateReadings() }
@@ -269,6 +279,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             switch result {
             case let .success(raw):
                 snapshot = raw
+                snapshotSection = section
                 processError = nil
             case let .failure(error):
                 processError = error.localizedDescription
@@ -339,15 +350,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func rebuildGroups() {
         guard section.listsPrograms else { return }
         cancelRanking()
-        guard let snapshot else {
+        // Local sampling is demand-driven. A memory or GPU reading lacks
+        // some CPU counters, and CPU readings contain no GPU rates.
+        let compatible = switch section {
+        case .memory: true
+        case .cpu: snapshotSection == .cpu || !monitor.isLocal || (snapshotSection == .overview && revealGroup)
+        case .gpu: snapshotSection == .gpu || (!monitor.isLocal && snapshot?.groups.contains { $0.gpu != nil } == true)
+        default: false
+        }
+        guard let snapshot = compatible ? snapshot : displayedList?.snapshot else {
             if let processError {
+                sidebar.waiting("Нет данных о процессах")
                 detail.processPanel.showStatus("Нет данных о процессах. \(processError)", loading: false)
             } else {
-                detail.processPanel.showStatus("Читаем показатели процессов…", loading: true)
+                sidebar.waiting(metric.isMemory ? "Ждём первый замер…" : "Ждём первый замер " + section.title + "…")
+                let label = metric == .gpu ? "Измеряем загрузку GPU по программам…" : "Читаем показатели процессов…"
+                detail.processPanel.showStatus(label, loading: true)
             }
             return
         }
 
+        sidebar.waiting(nil)
         let revision = rankingRevision
         let memory = metric.isMemory || snapshot.memory == nil ? monitor.system?.physical : nil
         let load = monitor.coresUsed
@@ -366,8 +389,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func display(_ list: ProgramList) {
-        snapshot = list.snapshot
-        displayedList = list
+        if section == .memory, snapshot?.date == list.snapshot.date { snapshot = list.snapshot }
         if pendingGroupQuery != nil {
             pendingGroupQuery = nil
             if let id = list.requestedID {
@@ -438,7 +460,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         let stale = processError.map { "\($0) Показан предыдущий замер." }
         detail.processPanel.show(
-            group: group, snapshot: list.snapshot, query: query, peak: monitor.peak(for: group.id) ?? group.physical,
+            group: group, snapshot: list.snapshot, query: list.query, peak: monitor.peak(for: group.id) ?? group.physical,
             privilegedError: stale ?? privilegedError
         )
     }
@@ -471,7 +493,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func show(_ section: MachineSection, selecting group: ProcessGroup.ID? = nil) {
         guard section != self.section else { return }
         let previous = self.section
-        let wasListing = self.section.listsPrograms
         cancelRanking()
         revealGroup = group != nil
         revealPID = nil
@@ -483,7 +504,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         self.section = section
         sections.selectedSegment = section.rawValue
-        monitor.section = section
+        let previousReading = section.listsPrograms ? displayedList : nil
+        let reusable = group == nil && pendingGroupQuery == nil && previousReading?.query == query
+        monitor.select(section, lastReading: reusable ? previousReading?.snapshot.date : nil)
         updateSidebar()
         switch section {
         case .overview: presentPage(overview)
@@ -497,7 +520,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         searchItem?.searchField.isEnabled = section.listsPrograms || section == .overview
         updateStatus()
         if isPresented, window?.isVisible == true, let backdrop = currentPage?.view as? AmbientBackgroundView {
-            backdrop.enter(fromTrailing: section.rawValue > previous.rawValue)
+            let rows = section.listsPrograms && !sidebarItem.isCollapsed ? sidebar.entryLayer : nil
+            backdrop.enter(fromTrailing: section.rawValue > previous.rawValue, programRows: rows)
         }
         if section == .overview {
             overview.updateReadings()
@@ -513,9 +537,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if let readings { detail.update(system: readings.system, latest: monitor.system, history: readings.history) }
         if let metric = section.metric { self.metric = metric }
-        selectedGroupID = group
-        rebuildGroups()
-        if (!wasListing || (previous == .memory) != (section == .memory)), !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
+        selectedGroupID = group ?? sidebar.displayedSelectionID
+        // A complete previous reading is already on both sides. The next
+        // sample will replace it once, without an intermediate sort.
+        if !reusable { rebuildGroups() }
+        updateSubtitle()
+        if !sidebarItem.isCollapsed, searchItem?.searchField.currentEditor() == nil { sidebar.focus() }
     }
 
     // MARK: Sidebars
@@ -544,7 +571,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             container.view.pinned(sidebar.view)
         }
         if memoryList.isViewLoaded { memoryList.view.isHidden = section != .memory }
-        if loadList.isViewLoaded { loadList.view.isHidden = section != .cpu && section != .gpu }
+        if cpuList.isViewLoaded { cpuList.view.isHidden = section != .cpu }
+        if gpuList.isViewLoaded { gpuList.view.isHidden = section != .gpu }
         computers?.view.isHidden = section.listsPrograms
         let expanded = switch section {
         case .overview: showsComputers
@@ -646,7 +674,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func navigateToProcess(_ pid: Int32) {
-        guard let groupID = snapshot?.groupID(containing: pid) else { return }
+        guard let groupID = displayedList?.snapshot.groupID(containing: pid) else { return }
         if groupID == selectedGroupID, detail.processPanel.revealProcess(pid) { return }
         selectedGroupID = groupID
         query = ""

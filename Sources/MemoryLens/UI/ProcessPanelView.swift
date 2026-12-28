@@ -252,6 +252,11 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         scrollView.contentInsets = NSEdgeInsetsZero
     }
 
+    func leaveSection() {
+        inspector.close()
+        if !statusStack.isHidden { spinner.stopAnimation(nil) }
+    }
+
     // MARK: Updates
 
     /// The load column shows the CPU, or the GPU in its section. Memory stays in view either way.

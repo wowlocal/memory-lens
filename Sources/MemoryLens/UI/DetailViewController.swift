@@ -3,14 +3,18 @@ import MemoryLensCore
 
 @MainActor
 final class DetailViewController: NSViewController {
-    let processPanel = ProcessPanelView()
+    // A CPU process list and a GPU process list may differ by hundreds
+    // of rows. Never put one into the other's table, even for one frame.
+    private let processHost = ProgramPanels()
+    var configurePanel: ((ProcessPanelView) -> Void)?
+    var processPanel: ProcessPanelView { processHost.panel(for: section, terms: terms, configure: configurePanel) }
     private let backdrop = AmbientBackgroundView()
     private lazy var ramCard = RAMCardView()
     private lazy var swapCard = SwapCardView()
     private var terms = MemoryTerms.mac
     let loadCard = LoadCardView()
     private let stage = NSView()
-    private lazy var processGlass = GlassCard(content: processPanel, padding: NSEdgeInsets(top: 16, left: 14, bottom: 12, right: 14))
+    private lazy var processGlass = GlassCard(content: processHost, padding: NSEdgeInsets(top: 16, left: 14, bottom: 12, right: 14))
     private var memoryGlass: [NSView] = []
     private var loadGlass: NSView?
     private var headerConstraint: NSLayoutConstraint?
@@ -90,12 +94,12 @@ final class DetailViewController: NSViewController {
             loadGlass?.isHidden = isMemory
         }
         if !isMemory { loadCard.show(section) }
-        if let metric = section.metric { processPanel.setMetric(metric) }
+        processHost.display(processPanel)
     }
 
     func setTerms(_ terms: MemoryTerms) {
         self.terms = terms
-        processPanel.setTerms(terms)
+        processHost.updateTerms(terms)
         if !memoryGlass.isEmpty {
             ramCard.setTerms(terms)
             swapCard.setTitle(terms.isLinux ? "Swap" : "Swap на SSD")
@@ -110,6 +114,42 @@ final class DetailViewController: NSViewController {
             swapCard.update(used: latest.swapUsed, history: history, uptime: latest.uptime)
         }
         ramCard.setStatus(system == nil ? (latest == nil ? .unavailable : .stale) : .live)
+    }
+}
+
+/// Keep the table, sort descriptors, selection and scroll offset together.
+/// Allocate a panel only on the first visit and lay out only the visible one.
+private final class ProgramPanels: NSView {
+    private var panels: [MachineSection: ProcessPanelView] = [:]
+    private weak var current: ProcessPanelView?
+
+    func panel(for section: MachineSection, terms: MemoryTerms, configure: ((ProcessPanelView) -> Void)?) -> ProcessPanelView {
+        if let panel = panels[section] { return panel }
+        let panel = ProcessPanelView(frame: bounds)
+        panel.setTerms(terms)
+        if let metric = section.metric { panel.setMetric(metric) }
+        configure?(panel)
+        panels[section] = panel
+        return panel
+    }
+
+    func display(_ panel: ProcessPanelView) {
+        guard panel !== current else { return }
+        current?.leaveSection()
+        current?.isHidden = true
+        if panel.superview == nil { addSubview(panel) }
+        panel.isHidden = false
+        current = panel
+        needsLayout = true
+    }
+
+    func updateTerms(_ terms: MemoryTerms) {
+        for panel in panels.values { panel.setTerms(terms) }
+    }
+
+    override func layout() {
+        super.layout()
+        if let current, current.frame != bounds { current.frame = bounds }
     }
 }
 

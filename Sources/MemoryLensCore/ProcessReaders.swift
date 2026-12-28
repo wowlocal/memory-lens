@@ -74,11 +74,16 @@ package final class ProcessSampler: @unchecked Sendable {
         }
     }
 
+    /// Nil means this was the baseline. Do not spend a process walk on it.
+    package func graphicsSample() -> [Int32: UInt64]? {
+        let rates = host.graphicsLoads()
+        return host.hasGraphicsRates ? rates : nil
+    }
+
     /// Without `everything`, sleeping processes keep their last reading for up to ten samples.
-    package func sample(everything: Bool = true, withGraphics: Bool = false, withOthers: Bool = false, accountCPU: Bool = false) throws -> ProcessSnapshot {
+    package func sample(everything: Bool = true, graphics: [Int32: UInt64] = [:], withOthers: Bool = false, accountCPU: Bool = false) throws -> ProcessSnapshot {
         if pathCache.count > 20_000 { pathCache.removeAll(keepingCapacity: true) }
         if withOthers, let times = try? PrivilegedReader.cpuTimes() { host.updateOthers(times) } else { host.forgetOthers() }
-        let graphics = withGraphics ? host.graphicsLoads() : [:]
         var snapshot = try ProcessSnapshot.build(
             host.processes(everything: everything, accountCPU: accountCPU).map { ProcessRecord($0, graphics: graphics[$0.pid]) }, pathCache: &pathCache)
         snapshot.attribution = host.attribution

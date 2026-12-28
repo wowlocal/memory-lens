@@ -59,8 +59,12 @@ final class RemoteMonitor: MachineMonitor {
         }
     }
 
-    var section = MachineSection.overview {
-        didSet { if section != oldValue, isActive { fleet.opened[machine.id] = section } }
+    private(set) var section = MachineSection.overview
+
+    func select(_ next: MachineSection, lastReading: Date?) {
+        guard next != section else { return }
+        section = next
+        if isActive { fleet.opened[machine.id] = section }
     }
 
     var historyProblem: String? {

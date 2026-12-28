@@ -44,7 +44,10 @@ final class ShareBarView: NSView {
     }
 
     func setFraction(_ value: CGFloat, animated: Bool) {
-        fraction = min(1, max(0, value))
+        let next = min(1, max(0, value))
+        if !animated { fill.removeAllAnimations() }
+        guard next != fraction else { return }
+        fraction = next
         withLayerTransaction(duration: animated ? 0.4 : nil) { layoutFill() }
     }
 
@@ -223,7 +226,8 @@ struct ProgramList: Sendable {
     let bands: [GroupListSections.Section]
     let total: UInt64
     let scale: UInt64
-    let isSearching: Bool
+    let query: String
+    var isSearching: Bool { !MemoryQuery.normalized(query).isEmpty }
     let requestedID: ProcessGroup.ID?
 
     @concurrent static func prepare(_ raw: ProcessSnapshot, memory: PhysicalMemory?, load: Double?, metric: Metric,
@@ -253,7 +257,7 @@ struct ProgramList: Sendable {
             bands: metric.isMemory && !searching ? GroupListSections.partition(groups, metric: metric) : [],
             total: snapshot.groups.reduce(0) { $0 + (metric.value($1) ?? 0) },
             scale: MemoryQuery.scale(snapshot: snapshot, ranked: groups, metric: metric),
-            isSearching: searching, requestedID: requestedID
+            query: query, requestedID: requestedID
         )
     }
 }
@@ -268,10 +272,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     var isLocal = true
 
     private enum Row: Equatable {
-        case header, section(GroupListSections.Band), group(ProcessGroup.ID)
+        case header, section(GroupListSections.Band), group(ProcessGroup.ID), waiting(String)
     }
 
     private let tableView = NSTableView()
+    var entryLayer: CALayer? { tableView.layer }
     private var groups: [ProcessGroup] = []
     private var groupsByID: [ProcessGroup.ID: ProcessGroup] = [:]
     private var rows: [Row] = []
@@ -284,13 +289,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private var isSearching = false
     private var expandedBands: Set<GroupListSections.Band> = [.gigabyteAndUp]
     private var isApplyingUpdate = false
-    private var displayedSelectionID: ProcessGroup.ID?
+    private(set) var displayedSelectionID: ProcessGroup.ID?
+    private(set) var reading: ProgramList?
 
     override func loadView() {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
+        tableView.wantsLayer = true
         tableView.rowSizeStyle = .custom
         tableView.rowHeight = 44
         tableView.floatsGroupRows = false
@@ -310,9 +317,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         view = scrollView
     }
 
+    func waiting(_ message: String?) {
+        guard reading == nil else { return }
+        let next: [Row] = message.map { [.header, .waiting($0)] } ?? [.header]
+        guard next != rows else { return }
+        rows = next
+        tableView.reloadData()
+    }
+
     func update(_ list: ProgramList, selectedID: ProcessGroup.ID?, reveal: Bool) {
-        let revealSelection = reveal || selectedID != displayedSelectionID
+        // A live reordering, or a program exiting, must not scroll the
+        // table back to a newly selected default. A search or a jump may.
+        let revealSelection = reveal || reading == nil || reading?.query != list.query
         let metricChanged = metric != list.metric
+        reading = list
         displayedSelectionID = selectedID
         groups = list.groups
         groupsByID = list.byID
@@ -350,7 +368,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         rows = newRows
 
         isApplyingUpdate = true
-        defer { isApplyingUpdate = false }
+        // AppKit otherwise crossfades outgoing rows on count changes.
+        // Leave only the explicit share-bar animation on unchanged programs.
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        NSAnimationContext.current.allowsImplicitAnimation = false
+        defer {
+            NSAnimationContext.endGrouping()
+            isApplyingUpdate = false
+        }
 
         // Reorder programs in place. Only rows changing between a band and
         // a program need a new view, even when a whole section is expanded.
@@ -407,6 +433,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let view: NSTableCellView
         switch rows[row] {
+        case let .waiting(message):
+            let text = NSTextField.label(message, size: 12, color: .secondaryLabelColor)
+            text.alignment = .center
+            let cell = NSTableCellView()
+            text.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(text)
+            NSLayoutConstraint.activate([
+                text.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+                text.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+                text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
         case .header:
             view = tableView.makeView(withIdentifier: SidebarHeaderView.identifier, owner: nil) as? SidebarHeaderView
                 ?? SidebarHeaderView()

@@ -50,19 +50,27 @@ final class AmbientBackgroundView: NSView {
         needsDisplay = true
     }
 
-    /// Only the incoming cards move. The title, the pointer targets and the
-    /// gradient stay fixed. No snapshots or per-frame layout are needed.
-    func enter(fromTrailing: Bool) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    /// One Core Animation transaction for the incoming cards and the list.
+    /// The clip, scroller, divider and toolbar keep their actual positions.
+    func enter(fromTrailing: Bool, programRows: CALayer?) {
+        let key = "sectionEntry"
+        let cards = subviews.compactMap { $0.isHidden ? nil : $0.layer }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            for card in cards { card.removeAnimation(forKey: key) }
+            programRows?.removeAnimation(forKey: key)
+            return
+        }
         let right = (userInterfaceLayoutDirection == .leftToRight) == fromTrailing
         let transition = CABasicAnimation(keyPath: "transform.translation.x")
-        transition.fromValue = right ? 22.0 : -22.0
         transition.toValue = 0.0
         transition.isAdditive = true
         transition.duration = 0.16
         transition.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.72, 0.24, 1)
-        for card in subviews where !card.isHidden {
-            card.layer?.add(transition, forKey: "sectionEntry")
+        transition.fromValue = right ? 22.0 : -22.0
+        for card in cards { card.add(transition, forKey: key) }
+        if let programRows {
+            transition.fromValue = right ? 10.0 : -10.0
+            programRows.add(transition, forKey: key)
         }
     }
 

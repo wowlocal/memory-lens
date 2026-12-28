@@ -6,6 +6,95 @@ import Testing
 @testable import MemoryLensFleet
 
 @MainActor @Suite(.serialized) struct SidebarTests {
+    @Test func quickReturnsAndImminentTicksReuseAValidReadingOnly() {
+        let now = Date.now
+        func wait(_ age: TimeInterval?, _ due: TimeInterval) -> Bool {
+            MemoryMonitor.canWaitForTimer(lastReading: age.map { now.addingTimeInterval(-$0) },
+                                          next: now.addingTimeInterval(due), now: now)
+        }
+        #expect(!wait(nil, 0.1))
+        #expect(wait(0.5, 2.2))
+        #expect(wait(3.2, 0.25))
+        #expect(!wait(3.2, 2.2))
+        #expect(!wait(30, 0.01))
+        #expect(!wait(-1, 0.01))
+    }
+
+    @Test func sectionEntryMovesOnlyTheIncomingRowsAlongWithTheCards() throws {
+        _ = NSApplication.shared
+        let backdrop = AmbientBackgroundView()
+        let card = NSView()
+        card.wantsLayer = true
+        backdrop.addSubview(card)
+        let rows = CALayer()
+        let key = "sectionEntry"
+        for forward in [true, false] {
+            backdrop.enter(fromTrailing: forward, programRows: rows)
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                #expect(rows.animation(forKey: key) == nil)
+                #expect(card.layer?.animation(forKey: key) == nil)
+                continue
+            }
+            let list = try #require(rows.animation(forKey: key) as? CABasicAnimation)
+            let content = try #require(card.layer?.animation(forKey: key) as? CABasicAnimation)
+            let amount = try #require(list.fromValue as? Double)
+            let distance = try #require(content.fromValue as? Double)
+            #expect(amount * distance > 0 && abs(amount) < abs(distance))
+            #expect((amount > 0) == ((backdrop.userInterfaceLayoutDirection == .leftToRight) == forward))
+            #expect(list.duration == content.duration && list.isAdditive)
+            #expect(rows.animationKeys() == [key])
+            #expect(rows.transform.m41 == 0)
+        }
+    }
+
+    @Test func switchingResourcesKeepsEachTableWithItsOwnSelection() async throws {
+        _ = NSApplication.shared
+        let detail = DetailViewController()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 820),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentViewController = detail
+        let snapshot = try ProcessSnapshot.build([
+            ProcessRecord(pid: 70, parent: 1, path: "/bin/first", name: "first", footprint: 700, compressed: 0, cpu: 3),
+            ProcessRecord(pid: 80, parent: 1, path: "/bin/second", name: "second", footprint: 500, compressed: 0, cpu: 1, gpu: 0.9),
+        ])
+        let gpu = SidebarViewController()
+        let cpu = SidebarViewController()
+        for (page, list, expected) in [(MachineSection.cpu, cpu, Int32(70)), (.gpu, gpu, 80)] {
+            detail.show(page)
+            let scroll = try #require(list.view as? NSScrollView)
+            let table = try #require(scroll.documentView as? NSTableView)
+            scroll.frame = NSRect(x: 0, y: 0, width: 320, height: 540)
+            list.waiting("Ждём первый замер…")
+            scroll.layoutSubtreeIfNeeded()
+            #expect(table.numberOfRows == 2 && table.selectedRow == -1)
+            let value = await ProgramList.prepare(snapshot, memory: nil, load: nil, metric: try #require(page.metric),
+                                                  query: "", keeping: nil, request: nil)
+            let reading = try #require(value)
+            let group = try #require(reading.groups.first)
+            #expect(group.processes.first?.id == expected)
+            list.update(reading, selectedID: group.id, reveal: true)
+            detail.processPanel.show(group: group, snapshot: snapshot, query: "", peak: nil, privilegedError: nil)
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(detail.processPanel.revealProcess(expected))
+            #expect(table.selectedRow == 1)
+            #expect((table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? GroupCellView)?.textField?.stringValue == group.name)
+        }
+        let previous = detail.processPanel
+        for page in [MachineSection.cpu, .memory, .gpu, .cpu, .gpu] {
+            detail.show(page)
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(!detail.processPanel.isHidden)
+            #expect((detail.processPanel === previous) == (page == .gpu))
+            if page != .memory {
+                let expected: Int32 = page == .cpu ? 70 : 80
+                let list = page == .cpu ? cpu : gpu
+                #expect(list.reading?.metric == page.metric)
+                #expect(list.displayedSelectionID == snapshot.groupID(containing: expected))
+                #expect(detail.processPanel.terminationTargets?.processes.first?.id == expected)
+            }
+        }
+    }
+
     @Test func toolbarCanReopenTheSidebarWithoutAResponderInsideIt() throws {
         _ = NSApplication.shared
         let suite = "TytoToggleTests." + UUID().uuidString
