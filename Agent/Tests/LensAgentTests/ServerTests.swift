@@ -195,10 +195,16 @@ extension Client {
         guard case let .preview(final) = try client.action(5, preview) else { Issue.record("missing preview"); return }
         Thread.sleep(forTimeInterval: 4.1)
         #expect(try other.action(6, .delete(ticket: final.ticket)) == .failure(.expired))
-        #expect(try client.action(7, .delete(ticket: final.ticket)) == .done)
+        // Extending a grant changes its instance even though its visible code stays the same.
+        try server.store.decideControl(id: entry.id, allow: true, permanent: true)
+        #expect(try client.action(7, .delete(ticket: final.ticket)) == .failure(.expired))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        guard case let .preview(fresh) = try client.action(11, preview) else { Issue.record("missing preview"); return }
+        Thread.sleep(forTimeInterval: 4.1)
+        #expect(try client.action(12, .delete(ticket: fresh.ticket)) == .done)
         #expect(!FileManager.default.fileExists(atPath: file.path))
         try Data([2]).write(to: file)
-        #expect(try client.action(8, .delete(ticket: final.ticket)) == .failure(.expired))
+        #expect(try client.action(8, .delete(ticket: fresh.ticket)) == .failure(.expired))
         guard case let .preview(last) = try client.action(9, preview) else { Issue.record("missing preview"); return }
         try server.store.decideControl(id: entry.id, allow: false)
         #expect(try client.action(10, .delete(ticket: last.ticket)) == .failure(.denied))

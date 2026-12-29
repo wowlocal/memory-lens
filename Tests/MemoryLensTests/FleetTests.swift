@@ -6,6 +6,19 @@ import Testing
 @testable import MemoryLensCore
 @testable import MemoryLensFleet
 
+
+// Tests never ask for system credentials or write to the system approval store.
+private final class FleetTestApprovals: OwnerApprovals, @unchecked Sendable {
+    private let lock = NSLock()
+    private var digests: [String: String] = [:]
+    func matches(_ receipt: ApprovalReceipt) -> Bool {
+        lock.withLock { digests[receipt.key] == receipt.digest }
+    }
+    func confirm(_ receipt: ApprovalReceipt, entry: ControlEntry, channel: ApprovalChannel) throws {
+        lock.withLock { digests[receipt.key] = entry.decision == .allowed ? receipt.digest : nil }
+    }
+}
+
 /// An agent on a loopback port, stepping on its own thread.
 private final class TestAgent: @unchecked Sendable {
     let store: StateStore
@@ -15,7 +28,7 @@ private final class TestAgent: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
 
     init(_ name: String, port: UInt16 = 0, directory: String? = nil) throws {
-        store = try StateStore(directory: directory ?? temporaryDirectory().path)
+        store = try StateStore(directory: directory ?? temporaryDirectory().path, approvals: FleetTestApprovals())
         nonisolated(unsafe) let server = try AgentServer(store: store, port: port, addresses: ["127.0.0.1"], name: name)
         host = HostRecord(key: server.publicKey, name: name, port: server.port, addresses: ["127.0.0.1"])
         Thread.detachNewThread { [self] in
@@ -107,7 +120,7 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         guard case let .pending(code) = machine.control?.processes else { Issue.record("missing local request"); return }
         #expect(machine.control?.files == .off)
         let temporaryState = ["--state", directory.path]
-        try AgentCommand.control(.init(["control", "allow", code] + temporaryState))
+        try AgentCommand.control(.init(["control", "allow", code] + temporaryState), using: agent.store)
         try await eventually("grant and refreshed identities") {
             machine.control?.processes.granted == true && machine.snapshot?.groups.flatMap(\.processes).contains { $0.controlTarget != nil } == true
         }
@@ -115,8 +128,8 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         try await machine.askForControl(.files)
         guard case let .pending(files) = machine.control?.files else { Issue.record("missing file request"); return }
         #expect(files != code)
-        try AgentCommand.control(.init(["control", "deny", files] + temporaryState))
-        try AgentCommand.control(.init(["control", "revoke", code] + temporaryState))
+        try AgentCommand.control(.init(["control", "deny", files] + temporaryState), using: agent.store)
+        try AgentCommand.control(.init(["control", "revoke", code] + temporaryState), using: agent.store)
         machine.refresh()
         try await eventually("both rights closed") {
             machine.control?.files == .denied && machine.control?.processes == .denied

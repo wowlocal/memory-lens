@@ -1,5 +1,6 @@
 import LensSampling
 import LensWire
+import LensWork
 #if os(macOS)
 import Dispatch
 #endif
@@ -10,6 +11,9 @@ extension AgentCommand {
     }
 
     static func run(_ options: Options) throws -> Never {
+        if options.state == nil, let path = try? Service.programPath() {
+            SkillInstaller.refreshInstalled(program: path, isApp: false)
+        }
         #if os(macOS)
         Service.registerIcon()
         #endif
@@ -21,7 +25,7 @@ extension AgentCommand {
             let directory = server.store.directory
             server.promptControl = { code in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    _ = Spawn.run(program, ["control", "prompt", code, "--state", directory], quiet: true)
+                    _ = Spawn.run(program, ["control", "notify", code, "--state", directory], quiet: true)
                 }
             }
         }

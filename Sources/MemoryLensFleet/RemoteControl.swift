@@ -13,7 +13,7 @@ extension ControlScope {
     package var purpose: String {
         switch self {
         case .processes: "Включает принудительное завершение процессов пользователя агента."
-        case .files: "Без Корзины. Папку выбирают на управляемом Mac."
+        case .files: "Без Корзины. Папку выбирают на управляемом компьютере."
         }
     }
 }

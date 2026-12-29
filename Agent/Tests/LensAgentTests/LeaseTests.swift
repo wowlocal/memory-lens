@@ -574,6 +574,25 @@ private let sample = WorkReport(
         #expect(try installer.remove().isEmpty)
     }
 
+    @Test func automaticUpdatesRespectMissingAndEditedCopies() throws {
+        make(".codex")
+        make(".claude")
+        let previous = SkillInstaller(program: "/old", home: home)
+        let current = SkillInstaller(program: "/new", home: home)
+        #expect(try current.install(onlyUpdating: true).map(\.state) == [.missing, .missing])
+        _ = try previous.install()
+        let custom = home + "/.claude/skills/memory-lens-leases/SKILL.md"
+        try "custom skill".write(toFile: custom, atomically: true, encoding: .utf8)
+        #expect(try current.install(onlyUpdating: true).map(\.state) == [.foreign, .current])
+        #expect(try String(contentsOfFile: custom, encoding: .utf8) == "custom skill")
+        let shared = ".agents/skills/memory-lens-leases/SKILL.md"
+        #expect(tree()[shared]?.hasPrefix(current.body) == true)
+        #expect(current.body.contains("tyto lease run") && current.body.contains("mojo-run"))
+        try FileManager.default.removeItem(atPath: home + "/" + shared)
+        #expect(try current.install(onlyUpdating: true).map(\.state) == [.foreign, .missing])
+        #expect(tree()[shared] == nil)
+    }
+
     /// Folders that were made for the skill go with it, also after an update in between.
     @Test func foldersMadeForTheSkillAreRemovedToo() throws {
         make(".claude")
@@ -596,7 +615,7 @@ private let sample = WorkReport(
         try legacy.write(toFile: file, atomically: true, encoding: .utf8)
         #expect(installer.targets().map(\.state) == [.outdated])
         #expect(try installer.install().map(\.state) == [.current])
-        let changed = try String(contentsOfFile: file, encoding: .utf8).replacingOccurrences(of: "Several agents", with: "Some agents")
+        let changed = try String(contentsOfFile: file, encoding: .utf8).replacingOccurrences(of: "# Leases between coding agents", with: "# My own local rules")
         try changed.write(toFile: file, atomically: true, encoding: .utf8)
         #expect(try installer.install().map(\.state) == [.foreign])
         #expect(try installer.remove().isEmpty)
@@ -610,6 +629,21 @@ private let sample = WorkReport(
         let installer = SkillInstaller(program: "/x", home: home)
         #expect(try installer.install().map(\.state) == [.foreign])
         #expect(tree()["work/skill/SKILL.md"] == nil)
+    }
+
+    @Test func automaticUpdatesUseStableCommandsAndRespectLinkedParents() throws {
+        #expect(SkillInstaller.isInstalledProgram("/Applications/Tyto.app/Contents/Helpers/tyto", home: home))
+        #expect(!SkillInstaller.isInstalledProgram("/Volumes/Tyto/Tyto.app/Contents/Helpers/tyto", home: home))
+        #expect(!SkillInstaller.isInstalledProgram("/tmp/unpacked/tyto", home: home))
+        let unsafe = SkillInstaller(program: "/tmp/example\nthird line", home: home)
+        #expect(!unsafe.body.contains("third line"))
+        make(".codex")
+        make(".agents")
+        make("external")
+        try FileManager.default.createSymbolicLink(atPath: home + "/.agents/skills", withDestinationPath: home + "/external")
+        let installer = SkillInstaller(program: "/new", home: home)
+        #expect(try installer.install().map(\.state) == [.foreign])
+        #expect(tree()["external/memory-lens-leases/SKILL.md"] == nil)
     }
 
     @Test func withoutAgentsNothingIsWritten() throws {

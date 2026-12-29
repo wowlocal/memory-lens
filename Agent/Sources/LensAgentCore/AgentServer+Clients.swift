@@ -62,9 +62,7 @@ extension AgentServer {
         let (payload, client) = try responder.receive(greeting)
         guard case let .hello(revision, name, token, known) = try ClientMessage(payload) else { throw WireError.malformed }
         connection.client = client
-        #if os(macOS)
         connection.supportsControl = supportsControl && revision >= Wire.controlRevision
-        #endif
 
         var messages: [[UInt8]]
         if let rejection = try admit(client, name: name, token: token) {
@@ -135,17 +133,13 @@ extension AgentServer {
 
     private func handle(_ message: ClientMessage, from connection: Connection, now: UInt64) throws {
         refreshLists(now: now)
-        guard connection.phase == .open else { return }
+        guard connection.phase == .open, connections.contains(where: { $0 === connection }) else { return }
         switch message {
         case .hello, .unknown: break
         case let .subscribe(subscription): connection.subscribe(subscription, now: now)
         case let .inspect(request, pid): connection.send(.details(request: request, sampler.details(of: pid)), now: now)
         case let .control(request, command):
-            #if os(macOS)
             control(command, request: request, from: connection, now: now)
-            #else
-            connection.send(.control(request: request, .failure(.denied)), now: now)
-            #endif
         case let .disk(request, path, limit, refresh):
             startDisk(connection, request: request, path: path, limit: min(limit, 2_000), refresh: refresh, now: now)
         case let .history(request, isLong, after):

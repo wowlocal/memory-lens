@@ -12,6 +12,8 @@ struct PermissionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
     @State private var sending: Set<ControlScope> = []
+    @State private var copied: String?
+    @State private var copyCount = 0
 
     var body: some View {
         NavigationStack {
@@ -26,7 +28,28 @@ struct PermissionSheet: View {
                                     .disabled(sending.contains(scope))
                             }
                             if case let .pending(code) = permission {
-                                CopyButton(title: "Скопировать код") { code }
+                                Menu {
+                                    ForEach(ApprovalCommand.allCases, id: \.self) { kind in
+                                        if kind == .code { Divider() }
+                                        Button(kind.title, systemImage: kind.symbol) {
+                                            guard machine.isOnline, machine.control?[scope] == .pending(code: code),
+                                                  let value = kind.text(for: machine.control?[scope]) else { return }
+                                            UIPasteboard.general.string = value
+                                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                            copied = code
+                                            copyCount &+= 1
+                                        }
+                                    }
+                                } label: {
+                                    HStack {
+                                        Label(copied == code ? "Скопировано" : "Скопировать команду",
+                                              systemImage: copied == code ? "checkmark" : "terminal")
+                                        Spacer()
+                                        Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                                            .accessibilityHidden(true)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
                             }
                             if scope == .files, let folder = machine.control?.folder {
                                 Text(folder).font(.footnote).textSelection(.enabled)
@@ -35,7 +58,7 @@ struct PermissionSheet: View {
                     } footer: { Text(scope.purpose) }
                 }
                 Section {
-                    Text("Подтвердите запрос на «\(machine.name)» в течение 10 минут. Через терминал на том Mac выполните tyto-agent control list.")
+                    Text("Запрос действует 10 минут. На «\(machine.name)» сверьте код и вставьте команду в терминал. Для файлов укажите папку. Терминал запросит подтверждение через sudo. На Mac запрос также доступен под щитом в Tyto.")
                         .font(.footnote).textSelection(.enabled)
                     if let problem { Text(problem).foregroundStyle(.red) }
                     if machine.control == nil { Text("Нет связи с агентом.").foregroundStyle(.secondary) }
@@ -46,6 +69,11 @@ struct PermissionSheet: View {
             .toolbar { Button("Готово") { dismiss() } }
         }
         .task { if let asking, machine.control?[asking] == .off { await send(asking) } }
+        .task(id: copyCount) {
+            guard copied != nil else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { copied = nil }
+        }
     }
 
     private func send(_ scope: ControlScope) async {

@@ -22,6 +22,7 @@ let package = Package(
     targets: [
         // zlib is part of macOS, iOS and the static Linux SDK.
         .systemLibrary(name: "CZlib"),
+        .target(name: "CLensControl"),
         // Protocol, compression, encryption and pairing. Shared by the agent and every client.
         .target(name: "LensWire", dependencies: [
             "CZlib",
@@ -30,11 +31,15 @@ let package = Package(
         // Reads counters from the macOS and Linux kernels.
         .target(name: "LensSampling", dependencies: ["LensWire"]),
         // Finds out what fills a disk.
-        .target(name: "LensDisk", dependencies: ["LensWire", "LensSampling"]),
+        .target(name: "LensDisk", dependencies: ["LensWire", "LensSampling",
+            .target(name: "CLensControl", condition: .when(platforms: [.linux])),
+        ]),
         // Finds coding agents and what they use, and keeps their leases.
         .target(name: "LensWork", dependencies: ["LensWire", "LensSampling", "LensDisk"]),
         // The poll loop, access list and service installation.
-        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensWork"]),
+        .target(name: "LensAgentCore", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensWork",
+            .target(name: "CLensControl", condition: .when(platforms: [.linux])),
+        ]),
         .executableTarget(name: "memory-lens-agent", dependencies: ["LensAgentCore"]),
         .testTarget(name: "LensAgentTests", dependencies: ["LensWire", "LensSampling", "LensDisk", "LensWork", "LensAgentCore"]),
     ]

@@ -118,7 +118,7 @@ private func makeTree() throws -> (URL, DeletionRoot) {
     let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test Mac", pairedAt: 1)
     try store.authorize(user)
     func run(_ words: [String]) throws {
-        try AgentCommand.control(.init(["control"] + words + ["--state", store.directory]))
+        try AgentCommand.control(.init(["control"] + words + ["--state", store.directory]), using: store)
     }
     for scope in ControlScope.allCases {
         let pending = try #require(try store.askForControl(scope, client: user.key))
@@ -142,6 +142,113 @@ private func makeTree() throws -> (URL, DeletionRoot) {
         #expect(AgentCommand.controlListing(forever).contains("tyto-agent control revoke \(pending.id)"))
         try run(["revoke", pending.id])
         #expect(throws: AgentError.self) { try run(["allow", pending.id, "--always"]) }
+    }
+}
+
+@Test func editedLocalPolicyDoesNotGrantOrExtendAccess() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 123)
+    try store.authorize(user)
+    let request = try #require(try store.askForControl(.processes, client: user.key))
+    let state = URL(fileURLWithPath: store.directory).appendingPathComponent("control.json")
+    let pending = try Data(contentsOf: state)
+    func write(_ value: ControlEntry) throws {
+        try JSONEncoder().encode([value]).write(to: state, options: .atomic)
+    }
+    var forged = request
+    forged.decision = .allowed
+    forged.until = 0
+    try write(forged)
+    #expect(try store.controlEntries().isEmpty)
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.processes, for: user.key) }
+    try pending.write(to: state, options: .atomic)
+    try store.decideControl(id: request.id, allow: true)
+    let timed = try store.controlGrant(.processes, for: user.key)
+    let isolated = try StateStore(directory: store.directory)
+    #expect(try isolated.controlEntries().isEmpty)
+    try write(forged)
+    #expect(try store.controlEntries().isEmpty)
+    try write(timed)
+    try store.decideControl(id: timed.id, allow: true, permanent: true, expected: timed)
+    let granted = try store.controlGrant(.processes, for: user.key)
+    #expect(granted.until == 0)
+    try store.decideControl(id: granted.id, allow: false)
+    try write(granted)
+    #expect(try store.controlEntries().isEmpty)
+}
+
+@Test func stalePendingRequestsCannotAuthorizeDifferentRights() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 123)
+    try store.authorize(user)
+    let pending = try #require(try store.askForControl(.processes, client: user.key))
+    try store.decideControl(id: pending.id, allow: false)
+    #expect(throws: ControlFailure.expired) {
+        try store.decideControl(id: pending.id, allow: true, expected: pending)
+    }
+}
+
+@Test func restoringBackupsAfterUnpairingDoesNotRestoreTheGrant() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 123)
+    try store.authorize(user)
+    let request = try #require(try store.askForControl(.processes, client: user.key))
+    try store.decideControl(id: request.id, allow: true, permanent: true)
+    let grant = try store.controlGrant(.processes, for: user.key)
+    let state = URL(fileURLWithPath: store.directory).appendingPathComponent("control.json")
+    let marker = URL(fileURLWithPath: try ApprovalReceipt.marker(grant, in: store.directory))
+    let backup = try Data(contentsOf: state)
+    try Data("damaged".utf8).write(to: state, options: .atomic)
+    #expect(try store.revoke(user.key))
+    #expect(try store.devices().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: marker.path))
+    try store.authorize(user)
+    try backup.write(to: state, options: .atomic)
+    #expect(try store.controlEntries().isEmpty)
+    try Data().write(to: marker, options: .atomic)
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.processes, for: user.key) }
+}
+
+@Test func revokingAPairDuringConfirmationCannotSaveAGrant() throws {
+    final class Disconnect: OwnerApprovals, @unchecked Sendable {
+        weak var store: StateStore?
+        func matches(_ receipt: ApprovalReceipt) -> Bool { true }
+        func confirm(_ receipt: ApprovalReceipt, entry: ControlEntry, channel: ApprovalChannel) throws {
+            try store?.revoke(entry.client)
+        }
+    }
+    let owner = Disconnect()
+    let store = try StateStore(directory: temporaryStore().directory, approvals: owner)
+    owner.store = store
+    let device = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 123)
+    try store.authorize(device)
+    let request = try #require(try store.askForControl(.processes, client: device.key))
+    #expect(throws: ControlFailure.expired) {
+        try store.decideControl(id: request.id, allow: true, expected: request)
+    }
+    #expect(try store.controlEntries().isEmpty)
+    let files = try FileManager.default.contentsOfDirectory(atPath: store.directory)
+    #expect(files.filter { $0.hasPrefix("approval-") }.isEmpty)
+}
+
+@Test func noPrivilegeIsGrantedWhenAuthenticationIsCancelled() throws {
+    struct Reject: OwnerApprovals {
+        func matches(_ receipt: ApprovalReceipt) -> Bool { false }
+        func confirm(_ receipt: ApprovalReceipt, entry: ControlEntry, channel: ApprovalChannel) throws {
+            throw ControlFailure.denied
+        }
+    }
+    let store = try StateStore(directory: temporaryStore().directory, approvals: Reject())
+    let device = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 99)
+    try store.authorize(device)
+    let request = try #require(try store.askForControl(.processes, client: device.key))
+    for channel in [ApprovalChannel.desktop, .terminal] {
+        #expect(throws: ControlFailure.denied) {
+            try store.decideControl(id: request.id, allow: true, permanent: true, channel: channel)
+        }
+        #expect(try store.controlEntries() == [request])
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.directory)
+        #expect(files.filter { $0.hasPrefix("approval-") }.isEmpty)
     }
 }
 

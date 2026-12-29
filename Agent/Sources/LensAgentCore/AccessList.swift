@@ -42,17 +42,16 @@ extension StateStore {
     @discardableResult
     public func revoke(_ key: [UInt8]) throws -> Bool {
         try locked {
-            #if os(macOS)
-            try forgetControls(key)
-            #endif
             let devices = try devices()
             let kept = devices.filter { $0.key != key }
             // Remembered even for an unknown device, or it could walk back in over the tailnet.
             let blocked = try blockedKeys().filter { $0 != key }.suffix(Self.maximumBlocked - 1)
             try write((blocked + [key]).map(Hex.encode), to: "blocked")
-            guard kept.count < devices.count else { return false }
-            try write(kept)
-            return true
+            if kept.count < devices.count { try write(kept) }
+            // A damaged policy file must never keep a client connected.
+            do { try forgetControls(key) }
+            catch { log("Could not clean the revoked device's control history: \(error)") }
+            return kept.count < devices.count
         }
     }
 

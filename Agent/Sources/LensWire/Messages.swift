@@ -13,6 +13,7 @@ public enum Wire {
     public static let workRevision: UInt64 = 4
     #if os(macOS)
     /// No arguments or commands are forwarded to the console user.
+    public static let controlChangeNotification = "local.macos.memory-lens.controlChanged"
     public static let snapshotReviewNotification = "local.macos.memory-lens.reviewSnapshots"
     #endif
     public static let defaultPort: UInt16 = 7717

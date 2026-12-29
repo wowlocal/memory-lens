@@ -1,11 +1,13 @@
-#if os(macOS)
-import Darwin
+#if os(Linux)
+import CLensControl
+#endif
 import LensSampling
 import LensWire
 
 /// Only acts on the exact processes in a confirmed snapshot. In particular there
 /// is no signal number, process group, executable pattern or shell command on the wire.
 enum ProcessControl {
+    #if os(macOS)
     private static func info(_ pid: Int32) -> proc_bsdinfo? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
@@ -68,23 +70,56 @@ enum ProcessControl {
         }
     }
 
+    private static func running(_ target: ProcessTarget) -> Bool {
+        guard let current = info(target.pid) else { return false }
+        return isSame(current, target) && current.pbi_status != UInt32(SZOMB)
+    }
+    #else
+    private static func running(_ target: ProcessTarget) -> Bool {
+        guard let bytes = try? Files.read("/proc/\(target.pid)/stat", limit: 8192),
+              let info = ProcText.stat(bytes[...]) else { return false }
+        return info.started == target.startID && !info.isZombie
+    }
+
+    private static func signal(_ target: ProcessTarget, executable: String?, force: Bool) -> ControlReply.Outcome {
+        let pid = target.pid, uid = geteuid()
+        guard uid != 0, getuid() == uid, pid > 1, pid != getpid(), target.startID != 0 else { return .protected }
+        guard let executable, executable.hasPrefix("/"), let name = executable.split(separator: "/").last else { return .changed }
+        guard !["memory-lens-agent", "tyto-agent", "systemd", "init"].contains(name) else { return .protected }
+        // Pin the process first. A recycled PID can never receive the signal.
+        let fd = lens_pidfd_open(pid)
+        guard fd >= 0 else { return errno == ESRCH ? .exited : .protected }
+        defer { close(fd) }
+        guard let status = try? Files.read("/proc/\(pid)/status", limit: 65536),
+              let ids = status.split(separator: 10).first(where: { $0.starts(with: "Uid:".utf8) }) else { return .protected }
+        let owners = ids.dropFirst(4).split { $0 == 9 || $0 == 32 }
+        guard owners.count == 4, owners.allSatisfy({ $0.elementsEqual(String(uid).utf8) }) else { return .protected }
+        var path = [UInt8](repeating: 0, count: 4096)
+        let length = readlink("/proc/\(pid)/exe", &path, path.count)
+        guard length > 0, length < path.count, path.prefix(length).elementsEqual(executable.utf8), running(target) else {
+            return .changed
+        }
+        guard lens_pidfd_signal(fd, force ? SIGKILL : SIGTERM) != 0 else { return .running }
+        return errno == ESRCH ? .exited : .protected
+    }
+    #endif
+
     static func terminate(_ targets: [ProcessTarget], paths: [Int32: String], force: Bool,
                           authorized: () -> Bool) -> ControlReply {
         guard !targets.isEmpty, targets.count <= ControlCommand.maximumTargets else { return .failure(.tooLarge) }
         var results: [Int32: ControlReply.Outcome] = [:]
         for (index, target) in targets.enumerated() {
-            if index % 8 == 0, !authorized() { return .failure(index == 0 ? .denied : .partial) }
+            if !authorized() { return .failure(index == 0 ? .denied : .partial) }
             results[target.pid] = signal(target, executable: paths[target.pid], force: force)
         }
         let deadline = Clock.monotonic() + (force ? 2_000 : 5_000)
         while results.values.contains(.running), Clock.monotonic() < deadline {
             usleep(100_000)
             for target in targets where results[target.pid] == .running {
-                if let current = info(target.pid), isSame(current, target), current.pbi_status != UInt32(SZOMB) { continue }
+                if running(target) { continue }
                 results[target.pid] = .exited
             }
         }
         return .processes(results)
     }
 }
-#endif

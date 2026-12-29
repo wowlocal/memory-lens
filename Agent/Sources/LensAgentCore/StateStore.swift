@@ -8,13 +8,19 @@ import LensWire
 public final class StateStore: Sendable {
     public let directory: String
     private let owner: (uid_t, gid_t)
+    let approvals: any OwnerApprovals
 
     public static let maximumDevices = 64
     public static let maximumHosts = 256
     static let maximumInvitations = 16
     static let maximumBlocked = 256
 
-    public init(directory: String) throws {
+    public convenience init(directory: String) throws {
+        try self.init(directory: directory, approvals: SystemApprovals())
+    }
+
+    init(directory: String, approvals: any OwnerApprovals) throws {
+        self.approvals = approvals
         self.directory = directory
         try Files.makeDirectory(directory, mode: 0o700)
         var info = stat()

@@ -23,7 +23,11 @@ extension AgentServer {
             } catch {
                 // Without a readable access list nobody can be trusted.
                 log("\(error)")
-                connections.removeAll()
+                nextControlCheck = nil
+                for connection in connections {
+                    connection.phase = .closing
+                    drop(connection)
+                }
                 return
             }
         }
@@ -31,14 +35,13 @@ extension AgentServer {
         for connection in connections where connection.phase == .open || connection.phase == .unconfirmed {
             if !allowed.contains(connection.client) {
                 connection.phase = .closing
+                if controlJob?.0 === connection { controlJob?.1.cancel() }
             } else if connection.phase == .open, connection.rosterSeen != roster {
                 connection.rosterSeen = roster
                 connection.send(.roster(roster), now: now)
             }
         }
-        #if os(macOS)
         publishControl(now: now)
-        #endif
     }
 
     // MARK: Streams

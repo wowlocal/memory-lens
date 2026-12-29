@@ -11,7 +11,7 @@ typealias SpawnActions = posix_spawn_file_actions_t
 enum Spawn {
     /// With `output`, the program's standard output goes to that descriptor. Otherwise it keeps
     /// the terminal and gets the few variables `launchctl` and `systemctl --user` rely on.
-    static func start(_ path: String, _ arguments: [String], output: Int32?, quiet: Bool = false) -> pid_t? {
+    static func start(_ path: String, _ arguments: [String], output: Int32?, quiet: Bool = false, input: Int32? = nil) -> pid_t? {
         #if canImport(Darwin)
         var actions: SpawnActions = nil
         #else
@@ -19,7 +19,12 @@ enum Spawn {
         #endif
         guard posix_spawn_file_actions_init(&actions) == 0 else { return nil }
         defer { posix_spawn_file_actions_destroy(&actions) }
-        if let output {
+        if let input {
+            guard input > STDERR_FILENO, output == nil,
+                  posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0,
+                  posix_spawn_file_actions_addclose(&actions, input) == 0,
+                  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0 else { return nil }
+        } else if let output {
             posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
             posix_spawn_file_actions_adddup2(&actions, output, 1)
         }
@@ -36,8 +41,8 @@ enum Spawn {
     }
 
     /// Runs a program to the end and returns its exit status, or -1.
-    static func run(_ path: String, _ arguments: [String], quiet: Bool = false) -> Int32 {
-        guard let pid = start(path, arguments, output: nil, quiet: quiet) else { return -1 }
+    static func run(_ path: String, _ arguments: [String], quiet: Bool = false, input: Int32? = nil) -> Int32 {
+        guard let pid = start(path, arguments, output: nil, quiet: quiet, input: input) else { return -1 }
         var status: Int32 = 0
         while waitpid(pid, &status, 0) < 0 { if errno != EINTR { return -1 } }
         return status & 0x7F == 0 ? (status >> 8) & 0xFF : -1

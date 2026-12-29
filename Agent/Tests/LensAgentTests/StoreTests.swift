@@ -1,12 +1,26 @@
+import Foundation
 import Testing
 @testable import LensAgentCore
 @testable import LensSampling
 @testable import LensWire
 
+
+// Tests never ask for system credentials or write to the system approval store.
+final class TestApprovals: OwnerApprovals, @unchecked Sendable {
+    private let lock = NSLock()
+    private var digests: [String: String] = [:]
+    func matches(_ receipt: ApprovalReceipt) -> Bool {
+        lock.withLock { digests[receipt.key] == receipt.digest }
+    }
+    func confirm(_ receipt: ApprovalReceipt, entry: ControlEntry, channel: ApprovalChannel) throws {
+        lock.withLock { digests[receipt.key] = entry.decision == .allowed ? receipt.digest : nil }
+    }
+}
+
 func temporaryStore() throws -> StateStore {
     var generator = SystemRandomNumberGenerator()
     let base = getenv("TMPDIR").map { String(cString: $0) } ?? "/tmp"
-    return try StateStore(directory: "\(base)/memory-lens-test-\(UInt64.random(in: 0 ... .max, using: &generator))")
+    return try StateStore(directory: "\(base)/memory-lens-test-\(UInt64.random(in: 0 ... .max, using: &generator))", approvals: TestApprovals())
 }
 
 private func device(_ seed: UInt8, _ name: String = "iPhone") -> DeviceRecord {

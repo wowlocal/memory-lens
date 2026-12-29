@@ -1,26 +1,39 @@
 ---
 name: memory-lens-leases
-description: Take turns with other coding agents on this computer over simulators, emulators, heavy builds, ports and the desktop, and see which agent uses what and for which task. Use before booting or using a simulator or emulator, before a heavy build or test run, before UI automation, or when a port, device or memory is taken and you need to know by whom.
+description: Use tyto lease run before starting builds, tests, benchmarks, UI automation, simulators, emulators, physical device installs or shared servers. Covers swift build, swift test, xcodebuild, cargo, Gradle, npm, make and jobs sent through Rex, SSH or mojo-run. Claim the resource on the worker running the command. Also use to identify who holds a device, port or build.
 ---
 
 # Leases between coding agents
 
-Several agents may work on this computer at once. A lease says that a resource is taken, by whom and
-for which task. The person sees it in Tyto. Leases are advice: nothing is blocked or ended.
+Before a build, test, benchmark, UI automation run or shared device session, wrap the
+command in `tyto lease run`. The lease records the task on the machine doing the work
+and releases its resources on exit. This includes failed commands. Tyto passes the exit
+status back to the caller. A skill, task label or observed build alone takes no lease.
 
-## Hold a resource while a command runs (best)
+## Claim resources on the worker
+
+Follow the project's existing build and offloading instructions. Use the same resource
+names as other jobs on that worker. If a wrapper already holds the right resources,
+keep that wrapper. For example, replace `shop` and `UDID` with the project and device in use.
 
 ```sh
-tyto lease run build --task "Fix login" --wait 90s -- make test
-tyto lease run simulator:UDID --task "Fix login" -- xcodebuild test -destination id=UDID …
+tyto lease run build:shop --task "Shop tests" --wait 120s -- swift test --jobs 4
+tyto lease run build:shop simulator:UDID --task "Check login" --wait 120s -- xcodebuild test -destination id=UDID
+tyto lease run device:UDID --task "Install Shop" --wait 120s -- xcrun devicectl device install app --device UDID Shop.app
 ```
 
-The lease ends with the command, even after a crash. The exit status is that of the command.
+With Rex, SSH or mojo-run, put the lease **inside** the worker command. The worker with
+only Tyto Agent installed has `tyto-agent`. Use its absolute path if needed. For example,
+the following commands run on the worker, after connecting or transferring the project.
 
-Run this on the computer doing the work. For a build over Rex or SSH, put the lease inside the
-remote command. Where only the server is installed, use `tyto-agent` on that host.
-The task and the command's usage then appear on the worker, even without a local coding agent.
-Use a short, non-sensitive task name. Do not copy prompts, credentials or command lines into it.
+```sh
+"$HOME/.local/bin/tyto-agent" lease run build:shop --task "Shop tests" --wait 120s -- cargo test
+"$HOME/.local/bin/tyto-agent" lease list
+```
+
+Use a short, non-sensitive task label. Leave prompts, credentials and command lines out of it.
+When several resources are needed at once, list them in one command. Exit status 75 means
+busy. Wait for the lease or use another available resource.
 
 ## Hold a resource across several commands
 
@@ -75,7 +88,7 @@ tyto lease unmark --task "Fix login"
 ```
 
 The person sees memory, CPU, GPU and disk traffic of each task, and what its folders take on the disk. Run
-the same command again after the folders have grown. A process has one task; a mark ends with your session.
+the same command again after the folders have grown. A process has one task. A mark ends with your session.
 
 `agents` also finds agents that take no leases, by their process trees. `task` or `usedBy` that is
 null or empty means unknown, not free: ask before you stop something you did not start.

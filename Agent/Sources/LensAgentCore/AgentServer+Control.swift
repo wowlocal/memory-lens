@@ -1,5 +1,3 @@
-#if os(macOS)
-import Foundation
 import LensDisk
 import LensSampling
 import LensWire
@@ -21,32 +19,44 @@ struct PendingDeletion {
 final class ControlJob: @unchecked Sendable {
     enum Result: Sendable { case answer(ControlReply), prepared(DeletionPlan, String) }
     let request: UInt64
-    private let lock = NSLock()
+    private var lock = pthread_mutex_t()
+    private func synchronized<T>(_ operation: () -> T) -> T {
+        pthread_mutex_lock(&lock)
+        defer { pthread_mutex_unlock(&lock) }
+        return operation()
+    }
+
+    deinit { pthread_mutex_destroy(&lock) }
     private var completion: Result?
     private var cancelled = false
-    var result: Result? { lock.withLock { completion } }
+    var result: Result? { synchronized { completion } }
 
     init(request: UInt64, grant: ControlEntry, store: StateStore,
          run: @escaping @Sendable (_ authorized: () -> Bool) throws -> Result) {
         self.request = request
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
+        pthread_mutex_init(&lock, nil)
+        if let thread = Threads.start({ [self] in
             let result: Result
             do {
                 result = try run {
-                    guard !self.lock.withLock({ self.cancelled }) else { return false }
+                    guard !self.synchronized({ self.cancelled }) else { return false }
                     guard let current = try? store.controlGrant(grant.scope, for: grant.client) else { return false }
-                    return current.id == grant.id && current.root == grant.root
+                    return current.instance != nil && current.instance == grant.instance && current.root == grant.root
                 }
             } catch let reason as ControlFailure {
                 result = .answer(.failure(reason))
             } catch {
                 result = .answer(.failure(.failed))
             }
-            lock.withLock { completion = result }
+            synchronized { completion = result }
+        }) {
+            pthread_detach(thread)
+        } else {
+            completion = .answer(.failure(.failed))
         }
     }
 
-    func cancel() { lock.withLock { cancelled = true } }
+    func cancel() { synchronized { cancelled = true } }
 }
 
 extension AgentServer {
@@ -60,8 +70,11 @@ extension AgentServer {
             let status = entries.status(for: connection.client)
             let pending = ControlScope.allCases.contains { if case .pending = status[$0] { return true }; return false }
             if pending { nextControlCheck = now + 500 }
-            if let deletion = connection.deletion, now >= deletion.prepared + 120_000 || !status.files.granted {
-                connection.deletion = nil
+            if let deletion = connection.deletion {
+                let active = entries.first { $0.client == connection.client && $0.scope == .files && $0.decision == .allowed }
+                if now >= deletion.prepared + 120_000 || active?.instance != deletion.grant {
+                    connection.deletion = nil
+                }
             }
             guard status != connection.controlStatus else { continue }
             if status.processes.granted != (connection.controlStatus?.processes.granted ?? false) {
@@ -100,19 +113,20 @@ extension AgentServer {
             case let .preview(path):
                 connection.deletion = nil
                 let grant = try store.controlGrant(.files, for: client)
-                guard let root = grant.root else { return answer(.failure(.denied)) }
+                guard let root = grant.root, let instance = grant.instance else { return answer(.failure(.denied)) }
                 guard connections.filter({ $0.deletion != nil }).count < 2 else { return answer(.failure(.busy)) }
                 job = ControlJob(request: request, grant: grant, store: store) { authorized in
                     guard authorized() else { throw ControlFailure.denied }
                     let plan = try DeletionPlan(root: root, path: path)
                     guard authorized() else { throw ControlFailure.denied }
-                    return .prepared(plan, grant.id)
+                    return .prepared(plan, instance)
                 }
             case let .delete(ticket):
                 let pending = connection.deletion
                 connection.deletion = nil
                 let grant = try store.controlGrant(.files, for: client)
-                guard let pending, pending.valid(ticket, grant: grant.id, now: now), grant.root == pending.plan.root else {
+                guard let pending, let instance = grant.instance,
+                      pending.valid(ticket, grant: instance, now: now), grant.root == pending.plan.root else {
                     return answer(.failure(.expired))
                 }
                 job = ControlJob(request: request, grant: grant, store: store) { authorized in
@@ -149,4 +163,3 @@ extension AgentServer {
         connection.send(.control(request: job.request, reply), now: now)
     }
 }
-#endif

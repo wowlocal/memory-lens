@@ -14,12 +14,14 @@ import Observation
     private let explanation = NSTextField(wrappingLabelWithString: "")
     private var sending = Set<ControlScope>()
     private var problem: String?
+    private var copied: (scope: ControlScope, code: String, kind: ApprovalCommand)?
+    private var resetCopy: Task<Void, Never>?
 
     static func show(_ machine: RemoteMachine, over window: NSWindow, asking scope: ControlScope? = nil) {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Доступ к «\(machine.name)»"
-        alert.informativeText = "Каждое право действует только с этого устройства. Подтверждение и отзыв — на управляемом Mac."
+        alert.informativeText = "Каждое право действует только с этого устройства. Подтверждение и отзыв — на управляемом компьютере."
         let view = RemoteControlView(machine)
         alert.accessoryView = view
         alert.addButton(withTitle: "Готово")
@@ -29,7 +31,7 @@ import Observation
 
     init(_ machine: RemoteMachine) {
         self.machine = machine
-        super.init(frame: NSRect(x: 0, y: 0, width: 424, height: 224))
+        super.init(frame: NSRect(x: 0, y: 0, width: 488, height: 242))
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -104,14 +106,21 @@ import Observation
             details[index].show(folder ?? scope.purpose)
             details[index].toolTip = folder
             state.toolTip = [permission?.label, folder].compactMap { $0 }.joined(separator: "\n")
+            button.image = nil
+            button.imagePosition = .noImage
+            button.toolTip = nil
             button.isEnabled = false
             state.textColor = .secondaryLabelColor
             switch permission {
             case .off:
                 button.title = sending.contains(scope) ? "Отправляем…" : "Запросить"
                 button.isEnabled = !sending.contains(scope)
-            case .pending:
-                button.title = "Скопировать код"
+            case let .pending(code):
+                let done = copied?.scope == scope && copied?.code == code
+                button.title = done ? "Скопировано" : "Скопировать команду"
+                button.image = Icons.symbol(done ? "checkmark" : "chevron.down", size: 11, weight: .semibold)
+                button.imagePosition = .imageTrailing
+                button.toolTip = "На час, до отзыва или только код"
                 button.isEnabled = true
                 waiting = true
             case .allowed:
@@ -125,11 +134,18 @@ import Observation
         }
         if let problem { explanation.stringValue = problem }
         else if !machine.isOnline { explanation.stringValue = "Дождитесь подключения к компьютеру." }
-        else if control == nil { explanation.stringValue = "Нужен работающий Tyto Agent 2.9 или новее на Mac." }
+        else if control == nil { explanation.stringValue = "Нужен пользовательский Tyto Agent 2.9.2 или новее на Mac или Linux." }
         else if waiting {
-            explanation.stringValue = "Сверьте код в окне на управляемом Mac. Запрос действует 10 минут. Через терминал на том Mac выполните tyto-agent control list."
+            if let copied, control?[copied.scope] == .pending(code: copied.code), copied.kind != .code {
+                explanation.stringValue = "Вставьте команду в терминал на управляемом компьютере. " +
+                    (copied.scope == .files ? "Укажите папку и подтвердите через sudo." : "Подтвердите через sudo.")
+            } else {
+                explanation.stringValue = "Запрос действует 10 минут. Сверьте код и скопируйте команду для терминала на том компьютере. На Mac запрос также доступен под щитом в Tyto."
+            }
         } else {
-            explanation.stringValue = "На управляемом Mac откройте Tyto → Доступ к этому Mac или выполните tyto-agent control review в терминале."
+            explanation.stringValue = machine.system == .linux
+                ? "Для проверки прав выполните tyto-agent control list в терминале управляемого компьютера."
+                : "На управляемом Mac откройте Tyto → Доступ к этому Mac или выполните tyto-agent control list в терминале."
         }
     }
 
@@ -137,9 +153,36 @@ import Observation
         let scope = ControlScope.allCases[sender.tag]
         switch machine.control?[scope] {
         case .off: ask(scope)
-        case let .pending(code): copyText(code)
+        case let .pending(code):
+            let menu = NSMenu()
+            menu.addItem(.sectionHeader(title: "Скопировать команду для терминала"))
+            for kind in ApprovalCommand.allCases {
+                if kind == .code { menu.addItem(.separator()) }
+                let item = menu.addItem(withTitle: kind.title, action: #selector(copyApproval(_:)), keyEquivalent: "")
+                item.image = Icons.symbol(kind.symbol, size: 14)
+                item.target = self
+                item.representedObject = (scope, code, kind)
+                item.toolTip = kind.text(for: .pending(code: code))
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY), in: sender)
         case .allowed: if let folder = machine.control?.folder, scope == .files { copyText(folder) }
         default: break
+        }
+    }
+
+    @objc private func copyApproval(_ item: NSMenuItem) {
+        guard let (scope, code, kind) = item.representedObject as? (ControlScope, String, ApprovalCommand),
+              machine.isOnline, machine.control?[scope] == .pending(code: code),
+              let command = kind.text(for: machine.control?[scope]) else { return }
+        copyText(command)
+        copied = (scope, code, kind)
+        render()
+        resetCopy?.cancel()
+        resetCopy = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.copied = nil
+            self?.render()
         }
     }
 

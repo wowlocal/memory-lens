@@ -38,10 +38,8 @@ final class Connection {
     var system = SystemFrameEncoder()
     var processes = ProcessFrameEncoder()
     var controlStatus: ControlStatus?
-    #if os(macOS)
     var supportsControl = false
     var deletion: PendingDeletion?
-    #endif
     /// The next process list must be complete, sleeping processes included.
     var needsEverything = true
     var lastSent: UInt64 = 0

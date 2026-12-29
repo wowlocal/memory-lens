@@ -13,7 +13,7 @@ nonisolated(unsafe) private var checksAccess: sig_atomic_t = 0
 /// update, and runs helper programs only while their readings are being watched. With no client
 /// connected it wakes once a minute for the history, or never when that is turned off.
 public final class AgentServer {
-    public static let version = "2.9.1"
+    public static let version = "2.9.2"
 
     static let maximumConnections = 32
     static let maximumStrangers = 8
@@ -36,13 +36,13 @@ public final class AgentServer {
     var space = DiskSpaceCache()
     var lastSnapshotReview: UInt64?
     var requestSnapshotReview: () -> Bool = Service.requestSnapshotReview
+    #endif
     var promptControl: ((String) -> Void)?
     var controlPrompts = TokenBucket(capacity: 3, perSecond: 1.0 / 30)
     var controlActions = TokenBucket(capacity: 6, perSecond: 1)
     var controlJob: (Connection, ControlJob)?
     var nextControlCheck: UInt64?
     let supportsControl: Bool
-    #endif
     /// Nil when it was turned off.
     let history: HistoryKeeper?
     /// The history waits for this minute's CPU times without blocking other clients.
@@ -70,9 +70,7 @@ public final class AgentServer {
 
     public init(store: StateStore, port: UInt16, addresses: [String] = [], name: String? = nil, trustsTailnet: Bool = true, keepsHistory: Bool = true, isTemporary: Bool = false) throws {
         self.store = store
-        #if os(macOS)
-        supportsControl = !isTemporary && geteuid() != 0
-        #endif
+        supportsControl = !isTemporary && SystemApprovals.supported
         self.name = name ?? Machine.hostName()
         tailscale = trustsTailnet ? TailnetOwner.tool() : nil
         history = keepsHistory ? HistoryKeeper(store: store, now: Clock.monotonic()) : nil
@@ -143,13 +141,11 @@ public final class AgentServer {
         if let next = (deadlines + [limit.map { now + $0 }].compactMap { $0 }).min() {
             wait = Int32(clamping: next > now ? next - now : 0)
         }
-        #if os(macOS)
         if let nextControlCheck {
             let delay = Int32(clamping: nextControlCheck > now ? nextControlCheck - now : 0)
             wait = wait < 0 ? delay : min(wait, delay)
         }
         if controlJob != nil { wait = wait < 0 ? 50 : min(wait, 50) }
-        #endif
         let ready = poll(&entries, nfds_t(entries.count), wait)
         now = Clock.monotonic()
 
@@ -184,9 +180,7 @@ public final class AgentServer {
             historyWaitingForClock = clock?.isRunning == true
             if !historyWaitingForClock { history.record(sampler.averages(), now: now) }
         }
-        #if os(macOS)
         finishControl(now: now)
-        #endif
         serve(now: now)
         for connection in connections where connection.hasOutput {
             if !connection.flush(now: now) { drop(connection) }
@@ -197,9 +191,7 @@ public final class AgentServer {
     func pauseAccepting(until time: UInt64) { acceptAgainAt = time }
     func allowHandshake(now: UInt64) -> Bool { handshakes.take(now: now) }
     func drop(_ connection: Connection) {
-        #if os(macOS)
         if controlJob?.0 === connection { controlJob?.1.cancel() }
-        #endif
         connections.removeAll { $0 === connection }
         leaveDisks(connection)
     }

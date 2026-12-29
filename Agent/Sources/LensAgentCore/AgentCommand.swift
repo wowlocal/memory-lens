@@ -7,7 +7,7 @@ import LensWork
 public enum AgentCommand {
     static let usage = """
     tyto-agent \(AgentServer.version): lets your devices see this machine’s resources in Tyto.
-    Viewing is the default. Process termination and permanent deletion each need local approval on a Mac.
+    Viewing is the default. Process termination and permanent deletion each need local approval on the managed computer.
 
     Usage: tyto-agent COMMAND [options]
 
@@ -16,7 +16,7 @@ public enum AgentCommand {
       uninstall   Stop the agent and remove it. Keys and paired devices are kept.
       pair        Print a new pairing link. It works once, for 10 minutes.
       clients     List paired devices
-      control     On macOS, list, approve or revoke control requests. See control help
+      control     List, approve or revoke user-agent control requests. See control help
       revoke KEY  Remove a paired device, by the start of its key or by its name
       status      Print one reading and check whether the agent is running
       access      On macOS, show how to let the agent look into all folders
@@ -106,9 +106,7 @@ public enum AgentCommand {
             case "connect": try connect(options)
             case "pair": try pair(options)
             case "clients": try clients(options)
-            #if os(macOS)
             case "control": try control(options)
-            #endif
             case "revoke": try revoke(options)
             case "status": try status(options)
             case "access": try access(options)

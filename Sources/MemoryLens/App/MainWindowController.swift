@@ -120,6 +120,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let statusView = MachineStatusView()
     private let heading = MachineHeading()
     private let listToggle = NSToolbarItem(itemIdentifier: .listToggle)
+    lazy var localInbox = LocalControlInbox()
     private var searchItem: NSSearchToolbarItem?
 
     private var metric: Metric = .physical
@@ -887,7 +888,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         // The toolbar belongs to the window. Tracking the split divider
         // here moved the control under the pointer when the sidebar closed.
         var items: [NSToolbarItem.Identifier] = [.flexibleSpace, .listToggle, .sections, .flexibleSpace, .pressure, .refresh]
-        if machine != nil { items.append(.control) }
+        items.append(.control)
         return items + [.search]
     }
 
@@ -931,6 +932,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return item
         case .control:
             let item = NSToolbarItem(itemIdentifier: identifier)
+            if machine == nil {
+                localInbox.attach(to: item)
+                return item
+            }
             item.label = "Права управления"
             item.toolTip = "Завершение процессов и удаление файлов на этом компьютере"
             item.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: item.label)

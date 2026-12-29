@@ -1,6 +1,24 @@
-#if os(macOS)
-import Darwin
+#if os(macOS) || os(Linux)
+import LensSampling
 import LensWire
+#if os(Linux)
+import CLensControl
+#endif
+
+private func openDirectoryAt(_ parent: Int32, _ path: String, root: Bool = false) -> Int32 {
+    #if os(Linux)
+    return lens_open_directory(parent, path, root ? 1 : 0)
+    #else
+    return openat(parent, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (root ? O_NOFOLLOW_ANY : O_NOFOLLOW))
+    #endif
+}
+
+#if os(Linux)
+private extension stat {
+    var st_mtimespec: timespec { st_mtim }
+    var st_ctimespec: timespec { st_ctim }
+}
+#endif
 
 /// The folder chosen on the host. A path alone must not grant access to a replacement folder.
 public struct DeletionRoot: Codable, Equatable, Sendable {
@@ -16,7 +34,7 @@ public struct DeletionRoot: Codable, Equatable, Sendable {
         guard let first = parts.first, !first.hasPrefix("."),
               first.lowercased() != "library" || (parts.count >= 2 && ["caches", "logs", "developer"].contains(parts[1].lowercased()))
         else { throw ControlFailure.protected }
-        let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        let fd = openDirectoryAt(AT_FDCWD, path, root: true)
         guard fd >= 0 else { throw ControlFailure.protected }
         defer { close(fd) }
         var info = stat()
@@ -29,7 +47,7 @@ public struct DeletionRoot: Codable, Equatable, Sendable {
     /// Resolve components with respect to the approved directory, without following a symlink.
     fileprivate func withParent<T>(_ target: String, _ body: (Int32, String) throws -> T) throws -> T {
         guard ControlStatus.isAbsolutePath(target), target.utf8.starts(with: (path + "/").utf8) else { throw ControlFailure.protected }
-        var fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        var fd = openDirectoryAt(AT_FDCWD, path, root: true)
         guard fd >= 0 else { throw ControlFailure.changed }
         defer { close(fd) }
         var info = stat()
@@ -40,7 +58,7 @@ public struct DeletionRoot: Codable, Equatable, Sendable {
         let parts = target.utf8.dropFirst(path.utf8.count + 1).split(separator: 47)
         guard let leaf = parts.last, parts.count <= 128 else { throw ControlFailure.protected }
         for part in parts.dropLast() {
-            let child = openat(fd, String(decoding: part, as: UTF8.self), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let child = openDirectoryAt(fd, String(decoding: part, as: UTF8.self))
             guard child >= 0 else { throw ControlFailure.protected }
             close(fd)
             fd = child
@@ -97,7 +115,7 @@ public struct DeletionPlan: Sendable {
         }
 
         func openDirectory(_ parent: Int32) throws -> Int32 {
-            let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let fd = openDirectoryAt(parent, name)
             guard fd >= 0 else { throw ControlFailure.changed }
             var info = stat()
             guard fstat(fd, &info) == 0, matches(info) else {
@@ -125,7 +143,11 @@ public struct DeletionPlan: Sendable {
                     if errno != 0 { throw ControlFailure.failed }
                     break
                 }
+                #if os(Linux)
+                let length = withUnsafeBytes(of: &item.pointee.d_name) { $0.prefix(while: { $0 != 0 }).count }
+                #else
                 let length = Int(item.pointee.d_namlen)
+                #endif
                 let name = withUnsafeBytes(of: &item.pointee.d_name) { String(decoding: $0.prefix(length), as: UTF8.self) }
                 if name == "." || name == ".." { continue }
                 guard withUnsafeBytes(of: &item.pointee.d_name, { name.utf8.elementsEqual($0.prefix(length)) }) else {
@@ -138,15 +160,16 @@ public struct DeletionPlan: Sendable {
             children.sort { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }
         }
 
-        func remove(parent: Int32, removed: inout Int, authorized: () -> Bool) throws {
-            if removed % 128 == 0, !authorized() { throw ControlFailure.denied }
+        func remove(parent: Int32, removed: inout Int, check: (Bool) throws -> Void) throws {
+            try check(directory || removed == 0)
             var info = stat()
             guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, matches(info) else { throw ControlFailure.changed }
             if directory {
                 let fd = try openDirectory(parent)
                 defer { close(fd) }
-                for child in children { try child.remove(parent: fd, removed: &removed, authorized: authorized) }
+                for child in children { try child.remove(parent: fd, removed: &removed, check: check) }
                 // Our own unlinks have changed the timestamps. Check identity again.
+                try check(removed == 0)
                 guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_ino == inode,
                       info.st_dev == device, info.st_mode & S_IFMT == S_IFDIR else { throw ControlFailure.changed }
             }
@@ -184,8 +207,18 @@ public struct DeletionPlan: Sendable {
         // The second scan can take time. Resolve the approved root and its parent afresh
         // before any destructive operation, even if a directory was moved during the scan.
         try root.withParent(path) { parent, _ in
-            var removed = 0
-            do { try entry.remove(parent: parent, removed: &removed, authorized: authorized) }
+            var removed = 0, budget = 0
+            var next: UInt64 = 0
+            func check(_ force: Bool) throws {
+                let now = Clock.monotonic()
+                if force || budget == 0 || now >= next {
+                    guard authorized() else { throw ControlFailure.denied }
+                    next = now + 20
+                    budget = 16
+                }
+                budget -= 1
+            }
+            do { try entry.remove(parent: parent, removed: &removed, check: check) }
             catch { throw removed > 0 ? ControlFailure.partial : error }
         }
     }

@@ -1,5 +1,6 @@
 import AppKit
 import LensWire
+import LensWork
 import MemoryLensCore
 import MemoryLensFleet
 
@@ -24,10 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let cli = Bundle.main.bundleURL.appending(path: "Contents/Helpers/tyto").path
+        DispatchQueue.global(qos: .utility).async { SkillInstaller.refreshInstalled(program: cli, isApp: true) }
         NSApp.mainMenu = makeMainMenu()
         holdReadingsWhileScrolling()
         let controller = MainWindowController()
         windowController = controller
+        controller.localInbox.start()
         controller.fleetCoordinator = { [weak self] in self?.coordinator }
         let launchRequest = AppCommand.Request(arguments: CommandLine.arguments)
         if !launchRequest.isEmpty { controller.apply(launchRequest) }
@@ -79,13 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showMachines(_ sender: Any?) { coordinator?.showOverview() }
-    @objc private func reviewAccess(_ sender: Any?) {
-        let process = Process()
-        process.executableURL = LocalAgent.program
-        process.arguments = ["control", "review"]
-        do { try process.run() }
-        catch { NSAlert(error: error).runModal() }
-    }
+    @objc private func reviewAccess(_ sender: Any?) { windowController?.localInbox.reviewAll() }
     @objc func showThisMac(_ sender: Any?) {
         windowController?.showWindow(nil)
         windowController?.window?.makeKeyAndOrderFront(nil)

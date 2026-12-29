@@ -27,7 +27,10 @@ extension HostSampler {
             }
             result.append(WireProcess(
                 pid: pid, parent: stat.parent, identity: identity!,
-                footprint: status.anonymous.map { $0 + (status.swap ?? 0) }, compressed: status.swap
+                footprint: status.anonymous.map { $0 + (status.swap ?? 0) }, compressed: status.swap,
+                // In a PID namespace the real parent can have PID 2. Kernel threads
+                // have no executable. Signalling rechecks /proc/PID/exe and all UIDs.
+                startID: pid > 1 && pid != getpid() && identity!.hasPrefix("/") ? stat.started : nil
             ))
         }
         idle.end()

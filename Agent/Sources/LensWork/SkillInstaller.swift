@@ -53,13 +53,49 @@ public struct SkillInstaller: Sendable {
     }
 
     /// Writes what is missing or outdated. Doing it again changes nothing.
-    public func install() throws -> [Target] {
-        for target in targets() where target.state == .missing || target.state == .outdated {
+    public func install(onlyUpdating: Bool = false) throws -> [Target] {
+        for target in targets() where target.state == .outdated || (!onlyUpdating && target.state == .missing) {
+            // An update only replaces a still-present copy with a valid Tyto marker.
+            if onlyUpdating, state(of: target.file) != .outdated { continue }
             let folder = String(target.file.dropLast("/SKILL.md".count)), old = written(target.file)?.folders ?? 0
             let folders = max(old, try Self.makeFolder(folder))
             try LeaseFiles.replace(target.file, with: Array((body + Self.marker + Self.digest(body) + " \(folders) -->\n").utf8), mode: 0o644)
         }
         return targets()
+    }
+
+    /// Keep a user's opt-in. Never install a new skill, recreate a removed one or
+    /// change a hand-edited copy as a side effect of starting the application.
+    public static func refreshInstalled(program: String, isApp: Bool) {
+        guard let user = getpwuid(geteuid()), geteuid() != 0, let current = getenv("HOME") else { return }
+        let home = String(cString: current)
+        guard home == String(cString: user.pointee.pw_dir), home != "/",
+              isInstalledProgram(program, home: home), access(program, X_OK) == 0 else { return }
+        for skill in Skill.all(isApp: isApp) {
+            let installer = SkillInstaller(program: preferredProgram(program, home: home), skill: skill)
+            _ = try? installer.install(onlyUpdating: true)
+        }
+    }
+
+    static func preferredProgram(_ program: String, home: String) -> String {
+        #if os(macOS)
+        // The app and its agent can update the same skill. Keep its command stable.
+        let cli = "/Applications/Tyto.app/Contents/Helpers/tyto"
+        if isInstalledProgram(program, home: home), access(cli, X_OK) == 0 { return cli }
+        #endif
+        return program
+    }
+
+    static func isInstalledProgram(_ path: String, home: String) -> Bool {
+        let paths = [
+            "/Applications/Tyto.app/Contents/Helpers/tyto",
+            "\(home)/Applications/Tyto.app/Contents/Helpers/tyto",
+            "\(home)/.local/bin/memory-lens-agent", "/usr/local/bin/memory-lens-agent",
+            "\(home)/.local/libexec/Tyto Agent.app/Contents/MacOS/tyto-agent",
+            "/usr/local/libexec/Tyto Agent.app/Contents/MacOS/tyto-agent",
+            "/usr/local/libexec/memory-lens-agent",
+        ]
+        return paths.contains(path)
     }
 
     /// Deletes our files, and the folders that were made for them if nothing else is in them.
@@ -79,8 +115,14 @@ public struct SkillInstaller: Sendable {
 
     /// The skill with the place of the program. A mark after it tells our file from others: a sum of
     /// the text, and how many folders were made for it.
-    private var body: String {
-        let command = program.contains { " '\"$`\\".contains($0) } ? "'" + program.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''") + "'" : program
+    var body: String {
+        let safe = program.hasPrefix("/") && program.utf8.count < 4096 &&
+            program.singleLine(limit: 4096) == program && !program.contains("`")
+        let plain = program.utf8.allSatisfy { byte in
+            (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || "/-._".utf8.contains(byte)
+        }
+        let quoted = "'" + program.split(separator: "'", omittingEmptySubsequences: false).joined(separator: "'\\''") + "'"
+        let command = safe ? (plain ? program : quoted) : (skill == .leases ? "tyto-agent" : "tyto")
         var text = skill.source
         // The front matter has to stay first.
         if let end = text.range(ofFirst: "\n---\n") { text.insert(contentsOf: "\nOn this computer `tyto` below stands for `\(command)`.\n", at: end) }
@@ -89,6 +131,15 @@ public struct SkillInstaller: Sendable {
 
     private func state(of file: String) -> State {
         var info = stat()
+        guard file.hasPrefix(home + "/") else { return .foreign }
+        var parent = home
+        for component in file.dropFirst(home.count + 1).split(separator: "/").dropLast() {
+            if component == ".." || component == "." { return .foreign }
+            parent += "/" + component
+            if lstat(parent, &info) == 0 {
+                guard info.st_mode & S_IFMT == S_IFDIR else { return .foreign }
+            } else if errno != ENOENT { return .foreign }
+        }
         guard lstat(file, &info) == 0 else {
             // A link somebody made for the whole folder counts as theirs, even when it leads nowhere.
             let folder = String(file.dropLast("/SKILL.md".count))
@@ -134,6 +185,7 @@ public struct SkillInstaller: Sendable {
 /// `skill`: installs the skills for the agents on this computer.
 enum SkillCommand {
     static let usage = """
+    skill show [NAME]       Print the bundled Markdown, including the local command path
     skill status            Which coding agents were found, and whether they have the skills
     skill install [NAME]    Give them the skills: one file each in a folder of its own, no settings are changed
     skill remove [NAME]     Take them away again
@@ -152,9 +204,17 @@ enum SkillCommand {
             print(usage)
             return arguments.isEmpty || words.contains("--help") ? WorkExit.success : WorkExit.usage
         }
-        guard let program = programPath() else { throw WorkError("Cannot find this program's own file") }
+        guard let path = programPath() else { throw WorkError("Cannot find this program's own file") }
+        let program = SkillInstaller.preferredProgram(path, home: getenv("HOME").map { String(cString: $0) } ?? "/")
         let skills = Skill.all(isApp: isApp).filter { words.count == 1 || $0.name == words.dropFirst().first }
         guard !skills.isEmpty else { throw UsageProblem("no skill of this name") }
+        if action == "show", let skill = skills.first {
+            guard !isDry else { throw UsageProblem("--dry-run applies to install and remove") }
+            let body = SkillInstaller(program: program, skill: skill).body
+            if isJSON { print(JSONText.object([("name", .text(skill.name)), ("text", .text(body))]).encoded) }
+            else { print(body, terminator: "") }
+            return WorkExit.success
+        }
         let installers = skills.map { SkillInstaller(program: program, skill: $0) }, before = installers.flatMap { $0.targets() }
         var changed: [String] = [], after = before
         switch action {
