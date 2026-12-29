@@ -103,11 +103,13 @@ package enum Format {
     package static func clock(_ date: Date) -> String { clockFormatter.string(from: date) }
     package static func day(_ date: Date) -> String { dayFormatter.string(from: date) }
 
-    package static func bytes(_ bytes: UInt64?) -> String {
+    package static func bytes(_ bytes: UInt64?, precise: Bool = false) -> String {
         guard let bytes else { return "—" }
         let units: [(UInt64, String)] = [(1_099_511_627_776, "ТиБ"), (1_073_741_824, "ГиБ"), (1_048_576, "МиБ"), (1_024, "КиБ")]
         for (scale, unit) in units where bytes >= scale {
-            let value = decimal.string(from: NSNumber(value: Double(bytes) / Double(scale))) ?? ""
+            let amount = Double(bytes) / Double(scale)
+            let value = precise ? String(format: "%.2f", locale: locale, amount)
+                : decimal.string(from: NSNumber(value: amount)) ?? ""
             return "\(value) \(unit)"
         }
         return "\(bytes) Б"

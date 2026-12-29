@@ -310,7 +310,7 @@ extension FleetWindowController {
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = "Подключить «\(link.host.name)»?"
-        alert.informativeText = "Адреса: \(link.host.addresses.joined(separator: ", ")).\n\nЭтот Mac сможет видеть память, процессы и загрузку компьютера, но не сможет ничего на нём менять."
+        alert.informativeText = "Адреса: \(link.host.addresses.joined(separator: ", ")).\n\nСразу доступен только просмотр. Завершение процессов и удаление файлов требуют отдельных разрешений на управляемом Mac."
         alert.addButton(withTitle: "Подключить")
         alert.addButton(withTitle: "Отменить")
         alert.beginSheetModal(for: window) { [weak self] response in

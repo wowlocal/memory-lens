@@ -42,6 +42,9 @@ extension StateStore {
     @discardableResult
     public func revoke(_ key: [UInt8]) throws -> Bool {
         try locked {
+            #if os(macOS)
+            try forgetControls(key)
+            #endif
             let devices = try devices()
             let kept = devices.filter { $0.key != key }
             // Remembered even for an unknown device, or it could walk back in over the tailnet.

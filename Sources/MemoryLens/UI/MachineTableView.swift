@@ -4,6 +4,7 @@ import AppKit
 /// area serves all rows, even when scrolling reuses the visible views.
 class HoverTableView: NSTableView {
     var onOpen: ((Int) -> Void)?
+    var onUnavailableOpen: ((Int) -> Void)?
     var onHover: ((Int?) -> Void)?
     var canOpen: (Int) -> Bool = { _ in true }
     private var pointed: Int?
@@ -93,7 +94,11 @@ class HoverTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         clearHover()
-        guard selectedRow >= 0, canOpen(selectedRow), ["\r", "\u{3}", " "].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        guard selectedRow >= 0, ["\r", "\u{3}", " "].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        guard canOpen(selectedRow) else {
+            if let onUnavailableOpen { return onUnavailableOpen(selectedRow) }
+            return super.keyDown(with: event)
+        }
         onOpen?(selectedRow)
     }
 }

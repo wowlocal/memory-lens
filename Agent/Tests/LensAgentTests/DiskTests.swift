@@ -4,9 +4,9 @@ import Testing
 @testable import LensWire
 
 private func makeFolder() throws -> URL {
-    let url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "disk-\(UUID().uuidString)")
+    let url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("disk-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-    return URL(filePath: String(cString: realpath(url.path, nil)))
+    return URL(fileURLWithPath: String(cString: realpath(url.path, nil)))
 }
 
 private func write(_ megabytes: Int, _ url: URL) throws {
@@ -17,14 +17,14 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func scanAddsUpFoldersAndCountsLinkedFilesOnce() throws {
     let root = try makeFolder()
     defer { try? FileManager.default.removeItem(at: root) }
-    try write(3, root.appending(path: "a/deep/er/big"))
-    try write(2, root.appending(path: "Имя с пробелом/file"))
-    try write(1, root.appending(path: "top"))
-    try write(0, root.appending(path: "tiny/x/y/z"))
+    try write(3, root.appendingPathComponent("a/deep/er/big"))
+    try write(2, root.appendingPathComponent("Имя с пробелом/file"))
+    try write(1, root.appendingPathComponent("top"))
+    try write(0, root.appendingPathComponent("tiny/x/y/z"))
     // Two names of one file, side by side: either may be met first.
-    try write(1, root.appending(path: "linked/one"))
-    try FileManager.default.linkItem(at: root.appending(path: "linked/one"), to: root.appending(path: "linked/two"))
-    try FileManager.default.createSymbolicLink(at: root.appending(path: "loop"), withDestinationURL: root)
+    try write(1, root.appendingPathComponent("linked/one"))
+    try FileManager.default.linkItem(at: root.appendingPathComponent("linked/one"), to: root.appendingPathComponent("linked/two"))
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("loop"), withDestinationURL: root)
 
     for threads in [1, 4] {
         let tree = try #require(DiskScanner(root.path)?.run(threads: threads))
@@ -60,7 +60,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
     let path = "/usr/lib"
     let tree = try #require(DiskScanner(path)?.run())
     let process = Process(), pipe = Pipe()
-    process.executableURL = URL(filePath: "/usr/bin/du")
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/du")
     process.arguments = ["-skx", path]
     process.standardOutput = pipe
     process.standardError = FileHandle.nullDevice
@@ -74,7 +74,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func cachedScansAnswerForFoldersInside() throws {
     let root = try makeFolder(), store = try makeFolder()
     defer { [root, store].forEach { try? FileManager.default.removeItem(at: $0) } }
-    try write(2, root.appending(path: "one/two/file"))
+    try write(2, root.appendingPathComponent("one/two/file"))
     let cache = DiskCache(directory: store.path)
     #expect(cache.load(covering: root.path) == nil)
     let tree = try #require(DiskScanner(root.path)?.run())
@@ -129,8 +129,8 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func aFolderThatNeverAnswersIsPassedOver() throws {
     let root = try makeFolder()
     defer { try? FileManager.default.removeItem(at: root) }
-    try write(2, root.appending(path: "good/file"))
-    try write(3, root.appending(path: "stuck/file"))
+    try write(2, root.appendingPathComponent("good/file"))
+    try write(3, root.appendingPathComponent("stuck/file"))
     let scanner = try #require(DiskScanner(root.path)), gate = DispatchSemaphore(value: 0)
     scanner.patience = 1
     scanner.willRead = { if String(cString: $0).hasSuffix("/stuck") { gate.wait() } }
@@ -142,10 +142,10 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func sizesGrowDuringAScan() throws {
     let root = try makeFolder()
     defer { try? FileManager.default.removeItem(at: root) }
-    try write(2, root.appending(path: "a/b/c/d/file"))
-    try write(1, root.appending(path: "a/file"))
+    try write(2, root.appendingPathComponent("a/b/c/d/file"))
+    try write(1, root.appendingPathComponent("a/file"))
     let scanner = try #require(DiskScanner(root.path)), gate = DispatchSemaphore(value: 0), reached = DispatchSemaphore(value: 0)
-    try FileManager.default.createDirectory(at: root.appending(path: "a/b/c/d/last"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("a/b/c/d/last"), withIntermediateDirectories: true)
     scanner.willRead = { if String(cString: $0).hasSuffix("/last") { reached.signal(); gate.wait() } }
     let ended = DispatchSemaphore(value: 0)
     nonisolated(unsafe) var tree: DiskTree?
@@ -232,7 +232,7 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func placesExistAndTheLargestComeFirst() throws {
     let home = try makeFolder(), store = try makeFolder()
     defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }
-    for name in [".gradle", ".npm", ".cargo"] { try write(1, home.appending(path: "\(name)/file")) }
+    for name in [".gradle", ".npm", ".cargo"] { try write(1, home.appendingPathComponent("\(name)/file")) }
     let cache = DiskCache(directory: store.path)
     let before = DiskPlaces.list(home: home.path, cache: cache).filter { $0.path.hasPrefix(home.path) }
     #expect(before.map(\.kind) == [.gradle, .npm, .cargo] && before.allSatisfy { $0.allocated == nil })
@@ -248,8 +248,8 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 @Test func diskPlacesUseTheMostRecentCountOfTheRequestedDirectory() throws {
     let home = try makeFolder(), store = try makeFolder()
     defer { [home, store].forEach { try? FileManager.default.removeItem(at: $0) } }
-    let nested = home.appending(path: ".gradle")
-    try write(2, nested.appending(path: "sample"))
+    let nested = home.appendingPathComponent(".gradle")
+    try write(2, nested.appendingPathComponent("sample"))
     let cache = DiskCache(directory: store.path)
     var child = try #require(DiskScanner(nested.path)?.run())
     child.scannedAt = 200
@@ -277,21 +277,21 @@ private func write(_ megabytes: Int, _ url: URL) throws {
 /// Everything an update must notice, compared with a scan from nothing.
 private func change(_ root: URL) throws {
     let files = FileManager.default
-    try write(3, root.appending(path: "same/deep/new"))
-    try files.removeItem(at: root.appending(path: "gone"))
-    try files.moveItem(at: root.appending(path: "moved"), to: root.appending(path: "same/arrived"))
-    try write(5, root.appending(path: "added/one/two/file"))
-    try files.removeItem(at: root.appending(path: "links/a"))
-    try write(4, root.appending(path: "small/x/y/file"))
+    try write(3, root.appendingPathComponent("same/deep/new"))
+    try files.removeItem(at: root.appendingPathComponent("gone"))
+    try files.moveItem(at: root.appendingPathComponent("moved"), to: root.appendingPathComponent("same/arrived"))
+    try write(5, root.appendingPathComponent("added/one/two/file"))
+    try files.removeItem(at: root.appendingPathComponent("links/a"))
+    try write(4, root.appendingPathComponent("small/x/y/file"))
 }
 
 private func makeTree() throws -> URL {
     let root = URL(fileURLWithPath: try #require(realpath(try makeFolder().path, nil).map { String(cString: $0) }))
     for (size, name) in [(2, "same/deep/file"), (2, "gone/inside/file"), (3, "moved/inside/file"), (2, "moved/inside/more"), (2, "links/a"), (6, "untouched/file"), (2, "links/other/b")] {
-        try write(size, root.appending(path: name))
+        try write(size, root.appendingPathComponent(name))
     }
-    try FileManager.default.createDirectory(at: root.appending(path: "small/x/y"), withIntermediateDirectories: true)
-    try FileManager.default.linkItem(at: root.appending(path: "moved/inside/file"), to: root.appending(path: "links/other/same"))
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("small/x/y"), withIntermediateDirectories: true)
+    try FileManager.default.linkItem(at: root.appendingPathComponent("moved/inside/file"), to: root.appendingPathComponent("links/other/same"))
     return root
 }
 
@@ -359,21 +359,21 @@ private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
 @Test(arguments: ["a", "b"]) func aFileStaysCountedUnderItsOtherName(gone: String) throws {
     let root = URL(fileURLWithPath: try #require(realpath(try makeFolder().path, nil).map { String(cString: $0) })), files = FileManager.default
     defer { try? files.removeItem(at: root) }
-    try write(3, root.appending(path: "a/in/file"))
-    try write(2, root.appending(path: "a/in/own"))
-    try write(2, root.appending(path: "b/in/own"))
-    try files.linkItem(at: root.appending(path: "a/in/file"), to: root.appending(path: "b/in/other"))
+    try write(3, root.appendingPathComponent("a/in/file"))
+    try write(2, root.appendingPathComponent("a/in/own"))
+    try write(2, root.appendingPathComponent("b/in/own"))
+    try files.linkItem(at: root.appendingPathComponent("a/in/file"), to: root.appendingPathComponent("b/in/other"))
     let old = try #require(DiskScanner(root.path)?.run())
-    try files.removeItem(at: root.appending(path: gone))
+    try files.removeItem(at: root.appendingPathComponent(gone))
     let new = try #require(DiskScanner(root.path)?.update(old, changed: [root.path], whole: []))
     let full = try #require(DiskScanner(root.path)?.run())
     #expect(new.allocated == full.allocated && new.files == full.files)
     // The same when only the name went.
     let left = gone == "a" ? "b/in" : "a/in"
-    try files.linkItem(at: root.appending(path: left + (gone == "a" ? "/other" : "/file")), to: root.appending(path: "third"))
+    try files.linkItem(at: root.appendingPathComponent(left + (gone == "a" ? "/other" : "/file")), to: root.appendingPathComponent("third"))
     let more = try #require(DiskScanner(root.path)?.update(new, changed: [root.path], whole: []))
     #expect(more.allocated == full.allocated)
-    try files.removeItem(at: root.appending(path: left + (gone == "a" ? "/other" : "/file")))
+    try files.removeItem(at: root.appendingPathComponent(left + (gone == "a" ? "/other" : "/file")))
     let last = try #require(DiskScanner(root.path)?.update(more, changed: [root.path + "/" + left], whole: []))
     #expect(last.allocated == full.allocated && last.files == full.files)
 }
@@ -381,11 +381,11 @@ private func summary(_ tree: DiskTree, _ root: String) -> [String: [UInt64]] {
 @Test func theJournalTellsWhatChanged() async throws {
     let root = try makeTree()
     defer { try? FileManager.default.removeItem(at: root) }
-    try await Task.sleep(for: .seconds(2))
+    try await Task.sleep(nanoseconds: 2_000_000_000)
     let old = try #require(DiskScanner(root.path)?.run())
     try #require(old.origin != nil)
     try change(root)
-    try await Task.sleep(for: .seconds(2))
+    try await Task.sleep(nanoseconds: 2_000_000_000)
     // One folder alone: the others stay as they were.
     let part = try #require(DiskScanner(root.path)?.update(old, only: root.path + "/same"))
     let same = try #require(part.index(of: root.path + "/same"))

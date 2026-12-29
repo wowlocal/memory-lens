@@ -74,11 +74,11 @@ struct AgentsSection: View {
         }
         Section {
             ForEach(board.resources) { ResourceRow(resource: $0).equatable() }
-            if board.resources.isEmpty { Text("Нет активных аренд, симуляторов или портов агентов").foregroundStyle(.secondary) }
+            if board.resources.isEmpty { Text("Не видно сборок, аренд, симуляторов и портов агентов").foregroundStyle(.secondary) }
         } header: {
             Text("Общие ресурсы")
         } footer: {
-            Text("Симуляторы и открытые агентами порты видны автоматически. Аренда появляется, когда агент запрашивает её на том компьютере, где работает.")
+            Text("При запуске через Rex или SSH смотрите сборку на том компьютере, где она выполняется. Аренда появляется по запросу агента.")
         }
         if !board.leftovers.isEmpty {
             Section("Осталось без агента") { ForEach(board.leftovers) { AgentRow(agent: $0).equatable() } }
@@ -173,11 +173,11 @@ private struct ResourceRow: View, Equatable {
     let resource: WorkBoard.Resource
 
     var body: some View {
-        WorkRow(symbol: resource.symbol, color: resource.users.isEmpty ? .gray : Palette.anonymous, title: resource.title, subtitle: resource.name,
-                memory: resource.memory, load: resource.load, isDim: resource.users.isEmpty) {
+        WorkRow(symbol: resource.symbol, color: resource.isDim ? .gray : Palette.anonymous, title: resource.title, subtitle: resource.name,
+                memory: resource.memory, load: resource.load, isDim: resource.isDim) {
             ForEach(resource.users) { line($0, CodingAgent.symbol(of: $0.kind), CodingAgent.color(of: $0.kind), $0.detail()) }
             ForEach(resource.waiting) { line($0, "hourglass", .secondary, $0.detail(isWaiting: true)) }
-            if resource.users.isEmpty, resource.waiting.isEmpty { Text("Кто использует, неизвестно").font(.caption).foregroundStyle(.secondary) }
+            if resource.users.isEmpty, resource.waiting.isEmpty { Text(resource.unknownOwner).font(.caption).foregroundStyle(.secondary) }
         }
         .contextMenu { WorkCopyButtons(actions: resource.copyActions) }
     }

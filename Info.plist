@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>4.2.3</string>
+    <string>4.3.0</string>
     <key>CFBundleVersion</key>
-    <string>20</string>
+    <string>23</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -33,7 +33,7 @@
         </dict>
     </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Tyto подключается к вашим компьютерам в этой сети, чтобы показать загрузку процессора и графики, память, диски и работу агентов.</string>
+    <string>Tyto показывает ресурсы ваших компьютеров. Завершать процессы и удалять файлы можно только с отдельного разрешения на каждом Mac.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>

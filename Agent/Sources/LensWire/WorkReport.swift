@@ -87,6 +87,25 @@ public struct WorkReport: Equatable, Sendable {
         }
     }
 
+    /// A running build driver observed in the process tree. This never reserves a slot.
+    /// A worker may have a launcher (Rex or SSH) without a coding agent on that machine.
+    public struct ActiveBuild: Equatable, Sendable {
+        public let root: ProcessKey
+        public let tool: String
+        public let project: String
+        public let launcher: String
+        public let session: Int?
+        public var traffic: Traffic?
+
+        public init(root: ProcessKey, tool: String, project: String = "", launcher: String = "", session: Int? = nil) {
+            self.root = root
+            self.tool = tool
+            self.project = project
+            self.launcher = launcher
+            self.session = session
+        }
+    }
+
     /// A running simulator or emulator. The system starts it, so its process tree names no owner.
     public struct Device: Equatable, Sendable {
         public var resource: ResourceName
@@ -106,6 +125,7 @@ public struct WorkReport: Equatable, Sendable {
     public var sessions: [Session]
     public var devices: [Device]
     public var claims: [Claim]
+    public var activeBuilds: [ActiveBuild] = []
     /// Disk traffic of commands and marked processes, by the number of the claim.
     public var traffic: [UInt64: Traffic] = [:]
     /// Some agents belong to another user of the machine, so their folders and leases are hidden.
@@ -129,10 +149,19 @@ public struct WorkReport: Equatable, Sendable {
         return (own.last { $0.resources.isEmpty && !$0.isMark } ?? own.last(where: \.isMark) ?? own.max { $0.since < $1.since })?.task
     }
 
+    /// A session can hold unrelated leases at the same time. Only use its explicit
+    /// task label here, never the latest lease's task.
+    public func task(ofBuild build: ActiveBuild) -> String? {
+        guard let index = build.session else { return nil }
+        return claims.last {
+            $0.state == .held && $0.resources.isEmpty && !$0.isMark && !$0.task.isEmpty && session(of: $0) == index
+        }?.task
+    }
+
     // MARK: Wire
 
     public func write(to writer: inout WireWriter) {
-        writer.byte((isLimited ? 1 : 0) | (hasGraphicsRates ? 2 : 0))
+        writer.byte((isLimited ? 1 : 0) | (hasGraphicsRates ? 2 : 0) | (activeBuilds.isEmpty ? 0 : 4))
         writer.varint(sessions.count)
         for session in sessions {
             var record = WireWriter()
@@ -179,6 +208,22 @@ public struct WorkReport: Equatable, Sendable {
         claims.forEach { $0.write(to: &writer) }
         writer.varint(traffic.count)
         for (id, rate) in traffic.sorted(by: { $0.key < $1.key }) { [id, rate.read, rate.written].forEach { writer.varint($0) } }
+        // Old readers stop after traffic. Keep quiet frames byte-for-byte unchanged.
+        if !activeBuilds.isEmpty {
+            writer.varint(activeBuilds.count)
+            for build in activeBuilds {
+                var record = WireWriter()
+                record.varint(UInt64(UInt32(bitPattern: build.root.pid)))
+                record.varint(build.root.started)
+                record.string(build.tool)
+                record.string(build.project)
+                record.string(build.launcher)
+                record.optional(build.session.flatMap { UInt64(exactly: $0) })
+                record.optional(build.traffic?.read)
+                record.optional(build.traffic?.written)
+                writer.data(record.bytes)
+            }
+        }
     }
 
     public init(from reader: inout WireReader) throws {
@@ -229,6 +274,25 @@ public struct WorkReport: Equatable, Sendable {
             let id = try reader.varint()
             traffic[id] = Traffic(read: try reader.varint(), written: try reader.varint())
         }
+        if flags & 4 != 0 {
+            var seen = Set<Int32>()
+            for _ in 0..<(try reader.count(minimumSize: 9)) {
+                var record = WireReader(try reader.data(limit: 1024))
+                let key = ProcessKey(pid: try pid(&record), started: try record.varint())
+                let tool = try record.string(limit: 64).singleLine(limit: 64)
+                let project = try record.string(limit: 512).singleLine(limit: 180)
+                let launcher = try record.string(limit: 64).singleLine(limit: 64)
+                let index = try record.optional().flatMap { Int(exactly: $0) }
+                guard key.pid > 1, !tool.isEmpty, seen.insert(key.pid).inserted else { continue }
+                let session = index.flatMap { sessions.indices.contains($0) && sessions[$0].state == .running ? $0 : nil }
+                var build = ActiveBuild(root: key, tool: tool, project: project, launcher: launcher, session: session)
+                let reading = try record.optional(), writing = try record.optional()
+                if let read = reading, let written = writing {
+                    build.traffic = Traffic(read: read, written: written)
+                }
+                activeBuilds.append(build)
+            }
+        }
     }
 }
 
@@ -239,14 +303,16 @@ public struct WorkUsage: Equatable, Sendable {
         public var pid: Int32
         public var parent: Int32
         public var name: String
+        public var startID: UInt64?
         public var memory: UInt64
         /// Share of one core.
         public var cpu: Double?
         /// Share of the GPU.
         public var gpu: Double?
 
-        public init(pid: Int32, parent: Int32, name: String, memory: UInt64, cpu: Double?, gpu: Double? = nil) {
+        public init(pid: Int32, parent: Int32, name: String, memory: UInt64, cpu: Double?, gpu: Double? = nil, startID: UInt64? = nil) {
             self.gpu = gpu
+            self.startID = startID
             self.pid = pid
             self.parent = parent
             self.name = name
@@ -278,6 +344,8 @@ public struct WorkUsage: Equatable, Sendable {
     public var devices: [Load]
     /// Only for leases with something to measure: a command, marked processes, or a running simulator.
     public var claims: [UInt64: Load] = [:]
+    /// A second view of a subtree, never added again to the agent totals.
+    public var activeBuilds: [Int32: Load] = [:]
 
     private enum Root { case session(Int), device(Int) }
 
@@ -296,10 +364,24 @@ public struct WorkUsage: Equatable, Sendable {
         }
 
         let parents = Dictionary(processes.map { ($0.pid, $0.parent) }) { first, _ in first }
+        // A process reading and the work reading can arrive separately. Check the
+        // generation when provided. Read-only clients may have just the PID.
+        var builds = Set<Int32>()
+        if !report.activeBuilds.isEmpty {
+            let starts = Dictionary(report.activeBuilds.map { ($0.root.pid, $0.root.started) }) { first, _ in first }
+            for process in processes {
+                guard let start = starts[process.pid], process.startID == nil || process.startID == start else { continue }
+                builds.insert(process.pid)
+            }
+        }
         for (offset, process) in processes.enumerated() {
-            var current = process.pid, isSettled = false, hops = 0, counted: [UInt64] = []
+            var current = process.pid, isSettled = false, foundBuild = builds.isEmpty, hops = 0, counted: [UInt64] = []
             while current > 1, hops < 64 {
                 hops += 1
+                if !foundBuild, builds.contains(current) {
+                    activeBuilds[current, default: Load()].add(process)
+                    foundBuild = true
+                }
                 if !isSettled, let root = roots[current] {
                     isSettled = true
                     switch root {

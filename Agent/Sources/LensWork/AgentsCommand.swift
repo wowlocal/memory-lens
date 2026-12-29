@@ -6,13 +6,13 @@ import LensWire
 enum AgentsCommand {
     static let usage = """
     agents          Coding agents on this machine: task, folder, memory, CPU, GPU, disk traffic, build folders,
-                    ports and leases, running simulators, and programs left behind by finished sessions
+                    ports and leases, active builds, running simulators, and programs left behind by finished sessions
     who NAME|PID|PATH
                     Who holds or uses a resource, a process or a folder: who port:3000, who simulator:UDID,
                     who 4123, who ./target (agents that work on the same project)
 
       -j, --json    One JSON object. What is not known is null; "evidence" says how a user was found:
-                    lease, mark, process-tree, environment, command or project
+                    lease, mark, process-tree, environment, command, project or observed-build
 
     Exit status: 0 done, 1 failed, 2 wrong usage or nothing found.
     """
@@ -42,7 +42,7 @@ enum AgentsCommand {
         let unused: Double? = sampler.hasGraphicsRates ? 0 : nil
         let usage = WorkUsage(report, processes: sampler.processes(everything: true).map {
             .init(pid: $0.pid, parent: $0.parent, name: $0.name, memory: $0.footprint ?? 0, cpu: $0.cpu.map { Double($0) / 1000 },
-                  gpu: graphics[$0.pid].map { Double($0) / 1000 } ?? unused)
+                  gpu: graphics[$0.pid].map { Double($0) / 1000 } ?? unused, startID: $0.startID)
         })
         print(isJSON ? json(report, usage).encoded : text(report, usage))
         return WorkExit.success
@@ -91,6 +91,17 @@ enum AgentsCommand {
     }
 
     static func json(_ report: WorkReport, _ usage: WorkUsage) -> JSONText {
+        func activeBuild(_ build: WorkReport.ActiveBuild) -> JSONText? {
+            guard let load = usage.activeBuilds[build.root.pid] else { return nil }
+            let user = observed(build, in: report)
+            let fields: [(String, JSONText)] = [
+                ("pid", .number(UInt64(build.root.pid))), ("tool", .text(build.tool)),
+                ("project", .optional(build.project)), ("launcher", .optional(build.launcher)),
+                ("agent", .optional(user.kind)), ("agentPid", user.kind.isEmpty ? .null : number(user.pid.map(UInt64.init))),
+                ("task", .optional(user.task))
+            ]
+            return .object(fields + json(load) + traffic(build.traffic?.read, build.traffic?.written))
+        }
         func lease(_ claim: Claim) -> JSONText {
             guard claim.isCommand, let load = usage.claims[claim.id], case let .object(fields) = LeaseCommand.json(claim) else {
                 return LeaseCommand.json(claim)
@@ -106,6 +117,7 @@ enum AgentsCommand {
                     + [("usedBy", .list(users(of: device.resource, in: report).map(\.json)))])
             })),
             ("leases", .list(report.claims.filter { !$0.resources.isEmpty }.map(lease))),
+            ("activeBuilds", .list(report.activeBuilds.compactMap(activeBuild))),
             ("isLimited", .flag(report.isLimited)),
         ])
     }
@@ -146,6 +158,13 @@ enum AgentsCommand {
             if !held.isEmpty { lines.append("    holds \(held.map { "\(Words.names($0)) for “\($0.task)”" }.joined(separator: ", "))") }
         }
         if report.sessions.isEmpty { lines.append("No coding agents are running") }
+        for build in report.activeBuilds {
+            guard let load = usage.activeBuilds[build.root.pid] else { continue }
+            let user = observed(build, in: report)
+            let owner = user.kind.isEmpty ? "agent unknown" : CodingAgent.title(of: user.kind)
+            let context = [build.project, build.launcher, owner, user.task ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+            lines.append("Active build: \(build.tool) (\(build.root.pid)), \(context) — \(describe(load))")
+        }
         for (index, device) in report.devices.enumerated() {
             let users = users(of: device.resource, in: report).map(\.text).joined(separator: "; ")
             lines.append("\(device.name) (\(device.resource.text)): \(describe(usage.devices[index])), \(users.isEmpty ? "user unknown" : users)")
@@ -172,9 +191,17 @@ enum AgentsCommand {
 
         var text: String {
             let who = kind.isEmpty ? "process \(pid ?? 0)" : CodingAgent.title(of: kind) + (pid.map { " (\($0))" } ?? "")
-            let why = ["lease": "by lease", "mark": "marked for this task", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command", "project": "works on this project"][evidence] ?? evidence
+            let why = ["lease": "by lease", "mark": "marked for this task", "process-tree": "started it", "environment": "started it, then it was detached", "command": "names it in a command", "project": "works on this project", "observed-build": "observed build command"][evidence] ?? evidence
             return "\(who)\(folder.isEmpty ? "" : " in \(folder)"): \(task ?? "task not named") [\(why)]"
         }
+    }
+
+    private static func observed(_ build: WorkReport.ActiveBuild, in report: WorkReport) -> User {
+        guard let index = build.session, report.sessions.indices.contains(index) else {
+            return User(kind: "", pid: build.root.pid, folder: "", task: nil, evidence: "observed-build")
+        }
+        let session = report.sessions[index]
+        return User(kind: session.kind, pid: session.pid, folder: session.folder, task: report.task(ofBuild: build), evidence: "observed-build")
     }
 
     /// Everybody a lease or a fact connects with a resource. Leases come first.
@@ -189,6 +216,12 @@ enum AgentsCommand {
         }
         for device in report.devices where device.resource == resource { device.users.forEach { add($0, "command") } }
         if let port = resource.port { for (index, session) in report.sessions.enumerated() where session.ports.contains(port) { add(index, "process-tree") } }
+        if resource.key == "build" {
+            for build in report.activeBuilds {
+                let active = observed(build, in: report)
+                if !users.contains(where: { $0.pid == active.pid }) { users.append(active) }
+            }
+        }
         return users
     }
 
@@ -201,6 +234,7 @@ enum AgentsCommand {
 
     /// Walk up once. A task may have its own subtree, even on a worker with no agent parent.
     static func users(ofProcess chain: [ProcessKey], in report: WorkReport) -> [User] {
+        let build = report.activeBuilds.first { chain.contains($0.root) }
         for key in chain {
             if let device = report.devices.first(where: { $0.pid == key.pid }) { return users(of: device.resource, in: report) }
             if let claim = report.claims.first(where: { $0.state == .held && ($0.processes.contains(key) || ($0.isCommand && $0.owner == key)) }) {
@@ -209,10 +243,12 @@ enum AgentsCommand {
             }
             if let index = report.sessions.firstIndex(where: { $0.pid == key.pid || $0.detached.contains(key.pid) }) {
                 let session = report.sessions[index]
-                return [User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: report.task(of: index),
+                let task = if let build, build.session == index { report.task(ofBuild: build) } else { report.task(of: index) }
+                return [User(kind: session.kind, pid: session.pid > 0 ? session.pid : nil, folder: session.folder, task: task,
                              evidence: session.detached.contains(key.pid) ? "environment" : "process-tree")]
             }
         }
+        if let build { return [observed(build, in: report)] }
         return []
     }
 

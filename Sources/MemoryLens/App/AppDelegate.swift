@@ -79,6 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showMachines(_ sender: Any?) { coordinator?.showOverview() }
+    @objc private func reviewAccess(_ sender: Any?) {
+        let process = Process()
+        process.executableURL = LocalAgent.program
+        process.arguments = ["control", "review"]
+        do { try process.run() }
+        catch { NSAlert(error: error).runModal() }
+    }
     @objc func showThisMac(_ sender: Any?) {
         windowController?.showWindow(nil)
         windowController?.window?.makeKeyAndOrderFront(nil)
@@ -94,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = submenu(in: main, title: "Tyto")
         app.addItem(withTitle: "О программе Tyto",
                     action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Доступ к этому Mac…", action: #selector(reviewAccess(_:)), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Скрыть Tyto", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Скрыть остальные", action: #selector(NSApplication.hideOtherApplications(_:)),

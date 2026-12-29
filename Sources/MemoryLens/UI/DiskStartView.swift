@@ -292,15 +292,16 @@ final class DiskProgressView: NSStackView {
         title.stringValue = "Считаем «\(name)»"
         amount.stringValue = files == 0 ? "…" : Format.diskBytes(allocated)
         detail.stringValue = files == 0 ? "Читаем папки" : Format.plural(Int(files), "файл", "файла", "файлов")
-        if let expected, expected > 0, files > 0 {
+        if files > 0, let fraction = DiskScanProgress(allocated: allocated, expected: expected).fraction {
             bar.isIndeterminate = false
-            // The rest may be out of reach, so the bar never claims to be done.
-            bar.doubleValue = min(99, Double(allocated) / Double(expected) * 100)
+            bar.doubleValue = fraction * 100
         } else {
             bar.isIndeterminate = true
         }
         bar.startAnimation(nil)
     }
+
+    func stop() { bar.stopAnimation(nil) }
 
     @objc private func cancelled() { onCancel?() }
 }

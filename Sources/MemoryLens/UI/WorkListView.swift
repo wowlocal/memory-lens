@@ -34,13 +34,13 @@ extension WorkRow {
     }
 
     init(_ resource: WorkBoard.Resource) {
-        self.init(id: resource.id, symbol: resource.symbol, color: resource.users.isEmpty ? .systemGray : Palette.anonymous, title: resource.title,
+        self.init(id: resource.id, symbol: resource.symbol, color: resource.isDim ? .systemGray : Palette.anonymous, title: resource.title,
                   subtitle: resource.name, value: resource.memory.map { Format.bytes($0) } ?? "",
                   load: resource.load)
         lines = resource.users.map { Line(symbol: CodingAgent.symbol(of: $0.kind), color: CodingAgent.color(of: $0.kind), text: $0.who, detail: $0.detail()) }
             + resource.waiting.map { Line(symbol: "hourglass", color: .secondaryLabelColor, text: $0.who, detail: $0.detail(isWaiting: true)) }
-        if lines.isEmpty { lines = [Line(symbol: "questionmark", color: .tertiaryLabelColor, text: "", detail: "Кто использует, неизвестно")] }
-        isDim = resource.users.isEmpty
+        if lines.isEmpty { lines = [Line(symbol: "questionmark", color: .tertiaryLabelColor, text: "", detail: resource.unknownOwner)] }
+        isDim = resource.isDim
     }
 }
 

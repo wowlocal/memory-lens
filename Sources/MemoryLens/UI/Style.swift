@@ -145,8 +145,6 @@ enum Icons {
             image = symbol("apps.iphone")
         case .kernel, .system:
             image = symbol("gearshape.2")
-        case .files:
-            image = symbol("doc.on.doc")
         case .executable:
             image = executableIcon
         }

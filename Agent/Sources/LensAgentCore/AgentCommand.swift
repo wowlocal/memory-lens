@@ -7,7 +7,7 @@ import LensWork
 public enum AgentCommand {
     static let usage = """
     tyto-agent \(AgentServer.version): lets your devices see this machine’s resources in Tyto.
-    It is read-only: no command from a device can change or stop anything on this machine.
+    Viewing is the default. Process termination and permanent deletion each need local approval on a Mac.
 
     Usage: tyto-agent COMMAND [options]
 
@@ -16,6 +16,7 @@ public enum AgentCommand {
       uninstall   Stop the agent and remove it. Keys and paired devices are kept.
       pair        Print a new pairing link. It works once, for 10 minutes.
       clients     List paired devices
+      control     On macOS, list, approve or revoke control requests. See control help
       revoke KEY  Remove a paired device, by the start of its key or by its name
       status      Print one reading and check whether the agent is running
       access      On macOS, show how to let the agent look into all folders
@@ -52,6 +53,8 @@ public enum AgentCommand {
         var state: String?
         var trustsTailnet = true
         var keepsHistory = true
+        var folder: String?
+        var always = false
 
         init(_ arguments: [String]) throws {
             var rest = arguments[...]
@@ -78,6 +81,9 @@ public enum AgentCommand {
                     trustsTailnet = false
                 case "--no-tailnet": trustsTailnet = false
                 case "--no-history": keepsHistory = false
+                case "--folder" where command == "control": folder = try value(argument)
+                case "--always" where command == "control": always = true
+                case "--help" where command == "control": self.arguments = ["help"]
                 case "--help", "-h": command = "help"
                 case "--version": command = "version"
                 default:
@@ -100,6 +106,9 @@ public enum AgentCommand {
             case "connect": try connect(options)
             case "pair": try pair(options)
             case "clients": try clients(options)
+            #if os(macOS)
+            case "control": try control(options)
+            #endif
             case "revoke": try revoke(options)
             case "status": try status(options)
             case "access": try access(options)

@@ -73,6 +73,11 @@ enum InspectionSkillText {
     - **RAM categories** (`ram`) are disjoint and sum to installed RAM: uncompressed data (anonymous),
       compressed data in RAM (what the compressor physically occupies), wired, files in RAM (cache and
       mapped files, partly reclaimable), other, free. Units are binary (GiB).
+    - **Memory Used** (`usedBytes`) excludes free and file-backed pages. Activity Monitor's
+      `cachedFilesBytes` includes those file pages plus `purgeableBytes`, which also count as used.
+      Never add the two totals. `appMemoryBytes` is anonymous memory less purgeable pages.
+      `reusableBytes` describes resident pages that are available for reuse. They can still count
+      as used after macOS drops them from a process's footprint. These details can be null.
     - **compressed** (per group or process) is the size of its compressed pages *before* compression.
       The sum across apps is therefore larger than "compressed data in RAM". Example: an app with 6 GiB
       compressed may occupy only 3 GiB of RAM in the compressor.

@@ -11,6 +11,7 @@ struct MachineView: View {
     @State private var section: MachineSection
     @State private var search = ""
     @State private var selectedProgram: ProcessGroup.ID?
+    @State private var showsControl = false
 
     /// `section` is the one to begin with.
     init(machine: RemoteMachine, section: MachineSection = .overview) {
@@ -39,7 +40,7 @@ struct MachineView: View {
         }
         .background(Color(.systemGroupedBackground))
         .onChange(of: section) { fleet.opened[machine.id] = section }
-        .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path).id($0) }
+        .navigationDestination(for: DiskPath.self) { FolderView(machine: machine, path: $0.path, expected: $0.expected).id($0) }
         #if DEBUG
         .task {
             if let raw = ProcessInfo.processInfo.environment["MEMORY_LENS_SECTION"], let number = Int(raw) {
@@ -50,6 +51,12 @@ struct MachineView: View {
         .navigationTitle(machine.name)
         .navigationBarTitleDisplayMode(.inline)
         .navigationSubtitle(subtitle)
+        .toolbar {
+            if machine.control != nil {
+                Button("Права управления", systemImage: "lock.shield") { showsControl = true }
+            }
+        }
+        .sheet(isPresented: $showsControl) { PermissionSheet(machine: machine) }
         .searchable(text: $search, prompt: "Приложение, процесс или PID")
         .refreshable { await fleet.refreshAndWait(machine) }
         .navigationDestination(item: $selectedProgram) { GroupView(machine: machine, groupID: $0) }
@@ -100,7 +107,7 @@ struct MemoryCard: View, Equatable {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Физическая RAM").font(.subheadline).foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(Format.bytes(memory.used)).font(.title.weight(.semibold)).monospacedDigit()
+                    Text(Format.bytes(memory.used, precise: true)).font(.title.weight(.semibold)).monospacedDigit()
                     Text("из \(Format.bytes(memory.total))").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
@@ -112,6 +119,12 @@ struct MemoryCard: View, Equatable {
                         Stat(title: terms.title(category), value: Format.bytes(category.bytes(memory)))
                     }
                 }
+            }
+            Text(terms.filesNote(memory)).font(.footnote).foregroundStyle(.secondary)
+            if let note = terms.dataNote(memory) {
+                DisclosureGroup("Память приложений") {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                }.font(.subheadline)
             }
         }
         .padding(.vertical, 6)
@@ -126,7 +139,7 @@ struct ProgramRow: Identifiable, Equatable {
     let value: String
     let fraction: Double
     let detail: String
-    /// Not the kernel or the file cache, which have nothing inside.
+    /// CPU accounting rows have no processes to open.
     let isProgram: Bool
 
     @MainActor init(_ group: ProcessGroup, _ metric: Metric, largest: UInt64) {

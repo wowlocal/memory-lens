@@ -237,11 +237,17 @@ extension RemoteMachine {
 
     /// Volumes and one made-up home folder.
     /// With `MEMORY_LENS_GROW` a folder is counted for some seconds first.
-    func demoScan(_ path: String, _ handler: @escaping @MainActor (DiskReply) -> Void) {
+    func demoScan(_ path: String, limit: UInt32, refresh: Bool, _ handler: @escaping @MainActor (DiskReply) -> Void) {
+        browsing = nil
         let answer = demoReply(path)
         guard ProcessInfo.processInfo.environment["MEMORY_LENS_GROW"] != nil, case let .folder(folder) = answer else { return handler(answer) }
-        Task {
+        // Use the real request slot so Stop and navigation also discard late demo frames.
+        let id = nextRequest
+        nextRequest += 1
+        browsing = Browsing(request: id, path: path, limit: limit, refresh: refresh, handler: handler)
+        Task { [weak self] in
             for step in 1...12 {
+                guard self?.browsing?.request == id else { return }
                 let shares = folder.items.indices.map { min(1, max(0, Double(step) / 4 - Double($0 * 7 % folder.items.count) / 6)) }
                 func part(_ item: DiskReply.Item, _ share: Double) -> DiskReply.Item {
                     .init(name: item.name, isFolder: item.isFolder, allocated: UInt64(Double(item.allocated) * share), files: UInt64(Double(item.files) * share),
@@ -251,6 +257,8 @@ extension RemoteMachine {
                 handler(.scanning(files: soFar.reduce(0) { $0 + $1.files }, allocated: soFar.reduce(0) { $0 + $1.allocated }, soFar: soFar))
                 try? await Task.sleep(for: .seconds(1))
             }
+            guard self?.browsing?.request == id else { return }
+            self?.browsing = nil
             handler(answer)
         }
     }

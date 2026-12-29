@@ -15,6 +15,7 @@ public final class WorkWatch {
         /// A program with windows. A person uses it, even if an agent opened it.
         var isApp = false
         var device: (resource: ResourceName, name: String)?
+        var buildTool: String?
         /// Simulators named on the command line.
         var mentions: [String] = []
         var generation = 0
@@ -67,7 +68,9 @@ public final class WorkWatch {
             roots[pid] = .session(report.sessions.count)
             report.sessions.append(.init(kind: kind?.rawValue ?? "", pid: pid, startedAt: Processes.startTime(entry.key), folder: short(folder ?? "")))
         }
+        var tools: [Int32: String] = [:]
         for (pid, item) in known.sorted(by: { $0.key < $1.key }) {
+            if let tool = item.buildTool { tools[pid] = tool }
             guard let device = item.device else { continue }
             roots[pid] = .device
             report.devices.append(.init(resource: device.resource, name: device.name, pid: pid))
@@ -123,6 +126,14 @@ public final class WorkWatch {
             owners.removeAll(keepingCapacity: true)
         }
 
+        // A compiler running under Rex may have no coding agent on this computer.
+        // Report the job without inventing a lease, an agent or a task for it.
+        report.activeBuilds = ActiveBuilds.observed(tools, entries: entries, claims: report.claims, owner: { pid in
+            guard let index = owner(pid)?.sessionIndex, report.sessions[index].state == .running else { return nil }
+            return index
+        }, folder: Processes.folder, project: builds.projectName(at:))
+        let buildRoots = Dictionary(uniqueKeysWithValues: report.activeBuilds.indices.map { (report.activeBuilds[$0].root.pid, $0) })
+        var movedByBuild: [Int: Processes.Transfer] = [:]
         places = report.sessions.map { _ in [] }
         scopes = places.indices.map { index in report.claims.filter { $0.isMark && report.session(of: $0) == index }.flatMap(\.folders) }
         let time = Clock.monotonic(), date = Clock.now()
@@ -136,22 +147,23 @@ public final class WorkWatch {
                 if owner(key.pid)?.sessionIndex == nil { commandsOutsideAgents = true }
             }
         }
-        func claims(above pid: Int32) -> Set<UInt64> {
-            guard !tasks.isEmpty else { return [] }
-            var found: Set<UInt64> = [], next = pid, hops = 0
+        func jobs(above pid: Int32) -> (Set<UInt64>, Int?) {
+            guard !tasks.isEmpty || !buildRoots.isEmpty else { return ([], nil) }
+            var found: Set<UInt64> = [], next = pid, hops = 0, build: Int?
             while next > 1, hops < 64, let entry = entries[next] {
                 if let ids = tasks[next] { found.formUnion(ids) }
+                if build == nil { build = buildRoots[next] }
                 next = entry.parent
                 hops += 1
             }
-            return found
+            return (found, build)
         }
         var moved = [Processes.Transfer?](repeating: nil, count: report.sessions.count), counted: [Int32: (started: UInt64, bytes: Processes.Transfer)] = [:]
         for (pid, entry) in entries where entry.user == user || user == 0 {
             let session = owner(pid)?.sessionIndex
-            guard session != nil || commandsOutsideAgents else { continue }
-            let ids = claims(above: pid)
-            guard session != nil || !ids.isEmpty else { continue }
+            guard session != nil || commandsOutsideAgents || !buildRoots.isEmpty else { continue }
+            let (ids, build) = jobs(above: pid)
+            guard session != nil || !ids.isEmpty || build != nil else { continue }
             if let bytes = Processes.transfer(pid) {
                 counted[pid] = (entry.key.started, bytes)
                 var sum = Processes.Transfer(read: 0, written: 0)
@@ -162,6 +174,7 @@ public final class WorkWatch {
                     sum = bytes
                 }
                 if let session { moved[session] = (moved[session] ?? .init(read: 0, written: 0)) + sum }
+                if let build { movedByBuild[build] = (movedByBuild[build] ?? .init(read: 0, written: 0)) + sum }
                 for id in ids { movedByTask[id] = (movedByTask[id] ?? .init(read: 0, written: 0)) + sum }
             }
             guard let index = session else { continue }
@@ -185,6 +198,9 @@ public final class WorkWatch {
             func rate(_ bytes: UInt64) -> UInt64 { Self.rate(bytes, milliseconds: time - last.time) }
             for index in report.sessions.indices { if let sum = moved[index] { (report.sessions[index].diskRead, report.sessions[index].diskWritten) = (rate(sum.read), rate(sum.written)) } }
             report.traffic = movedByTask.mapValues { .init(read: rate($0.read), written: rate($0.written)) }
+            for (index, bytes) in movedByBuild {
+                report.activeBuilds[index].traffic = .init(read: rate(bytes.read), written: rate(bytes.written))
+            }
         }
         for index in report.sessions.indices {
             report.sessions[index].listeners.sort { ($0.port, $0.pid) < ($1.port, $1.pid) }
@@ -244,6 +260,7 @@ public final class WorkWatch {
             if isReadable {
                 let facts = Processes.facts(pid)
                 item.kind = CodingAgent.recognize(name: entry.name, facts: facts)
+                if entry.user == user { item.buildTool = ActiveBuilds.tool(facts) }
                 item.origin = Origin(facts.marks)
                 item.isApp = facts.program.includes(".app/Contents/MacOS/") && !facts.program.includes("/Python.app/") && item.kind == nil
                 item.device = Self.device(entry.name, facts)

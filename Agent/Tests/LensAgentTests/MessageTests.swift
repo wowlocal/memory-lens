@@ -69,6 +69,40 @@ private func sample(_ time: UInt64, anonymous: UInt64 = 90, cpu: UInt64? = 473, 
     #expect(isPresent(encoder.encode(next, isCoarse: true, always: false)) == true)
 }
 
+@Test func additionalRAMCountersNeverMovePhysicalOrGPUFields() throws {
+    var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
+    var current = sample(1000)
+    let legacy = try present(encoder.encode(current, isCoarse: false, always: false))
+    #expect(try decoder.apply(legacy) == current)
+
+    current.purgeable = 3 * gibibyte
+    current.reusable = 20 * gibibyte
+    // Nothing shown in a quiet overview has changed.
+    #expect(encoder.encode(current, isCoarse: true, always: false) == nil)
+    let detail = try present(encoder.encode(current, isCoarse: false, always: false))
+    #expect(detail.bytes.first == 4)
+    #expect(try decoder.apply(detail) == current)
+    #expect(current.memoryUsed == 101 * gibibyte)
+    #expect(encoder.encode(current, isCoarse: false, always: false) == nil)
+
+    current.diskReclaimable = 43 * gibibyte
+    current.purgeable = 0
+    current.gpus[1].utilization = 38
+    let combined = try present(encoder.encode(current, isCoarse: true, always: true))
+    #expect(combined.bytes.first == 6)
+    #expect(try decoder.apply(combined) == current)
+    current.reusable = nil
+    let missing = try present(encoder.encode(current, isCoarse: false, always: false))
+    #expect(try decoder.apply(missing) == current)
+    encoder.reset()
+    let full = try present(encoder.encode(current, isCoarse: false, always: false))
+    #expect(full.bytes.first == 7)
+    #expect(try decoder.apply(full) == current)
+    #expect(try decoder.apply(legacy) == sample(1000))
+    var broken = SystemFrameDecoder()
+    #expect(throws: WireError.self) { try broken.apply(SystemFrame(bytes: Array(full.bytes.dropLast()))) }
+}
+
 @Test func largeDisksReportSmallChangesAndDoNotDriftAcrossHeartbeats() throws {
     var encoder = SystemFrameEncoder(), decoder = SystemFrameDecoder()
     var current = sample(1000)

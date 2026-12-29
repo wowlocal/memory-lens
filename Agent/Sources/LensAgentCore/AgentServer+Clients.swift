@@ -60,8 +60,11 @@ extension AgentServer {
         if greeting == Introduction.request { return introduce(connection, now: now) }
         var responder = NoiseResponder(identity: identity)
         let (payload, client) = try responder.receive(greeting)
-        guard case let .hello(_, name, token, known) = try ClientMessage(payload) else { throw WireError.malformed }
+        guard case let .hello(revision, name, token, known) = try ClientMessage(payload) else { throw WireError.malformed }
         connection.client = client
+        #if os(macOS)
+        connection.supportsControl = supportsControl && revision >= Wire.controlRevision
+        #endif
 
         var messages: [[UInt8]]
         if let rejection = try admit(client, name: name, token: token) {
@@ -137,6 +140,12 @@ extension AgentServer {
         case .hello, .unknown: break
         case let .subscribe(subscription): connection.subscribe(subscription, now: now)
         case let .inspect(request, pid): connection.send(.details(request: request, sampler.details(of: pid)), now: now)
+        case let .control(request, command):
+            #if os(macOS)
+            control(command, request: request, from: connection, now: now)
+            #else
+            connection.send(.control(request: request, .failure(.denied)), now: now)
+            #endif
         case let .disk(request, path, limit, refresh):
             startDisk(connection, request: request, path: path, limit: min(limit, 2_000), refresh: refresh, now: now)
         case let .history(request, isLong, after):

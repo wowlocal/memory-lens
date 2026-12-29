@@ -12,6 +12,7 @@ import LensWire
     #expect(physical.free == 4)
     #expect(physical.files == 26)
     #expect(physical.other == 1)
+    #expect(physical.used == 98)
     #expect(physical.anonymous + physical.compressed + physical.wired
             + physical.files + physical.other + physical.free == physical.total)
 }
@@ -290,28 +291,86 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(Format.bytes(1_073_741_824) == "1,0 ГиБ")
 }
 
-@Test func groupsAddUpToTheMemoryInUse() throws {
+@Test func systemMemoryAndProcessFootprintsAreIndependent() throws {
+    // The reported 128 GiB Mac, in thousandths of a GiB.
+    let memory = try #require(PhysicalMemory(total: 128_000, anonymous: 44_200, compressed: 0,
+                                             wired: 7_200, files: 47_700, free: 27_700))
+    #expect(memory.used == 52_600)
+    #expect(memory.used == memory.anonymous + memory.compressed + memory.wired + memory.other)
+    let raw = try ProcessSnapshot.build([
+        record(10, 1, "/bin/a", footprint: 13_400, compressed: 0),
+        record(11, 1, "/bin/b", footprint: 10_000, compressed: 0)
+    ])
+    let snapshot = raw.reconciled(with: memory)
+    let programs = MemoryQuery.groups(in: snapshot, metric: .physical)
+    #expect(programs.map(\.physical) == [13_400, 10_000])
+    #expect(programs.allSatisfy { !$0.processes.isEmpty })
+    #expect(snapshot.processGroupCount == 2)
+    #expect(snapshot.memory?.used == 52_600)
+
+    // A smaller VM reading must not scale down the same process measurements.
+    let next = try #require(PhysicalMemory(total: 128_000, anonymous: 14_000, compressed: 0,
+                                           wired: 7_200, files: 77_900, free: 27_700))
+    let again = snapshot.reconciled(with: next)
+    #expect(again.memory?.used == 22_400)
+    #expect(MemoryQuery.groups(in: again, metric: .physical).map(\.physical) == programs.map(\.physical))
+}
+
+@MainActor @Test func activityMonitorFiguresDoNotChangeThePhysicalBreakdown() throws {
+    // 16 KiB pages. File-backed and purgeable pages both contribute to Cached Files.
+    let page: UInt64 = 16_384
+    let sample = SystemSample(uptimeMilliseconds: 1, total: 128 << 30, anonymous: 2_838_114 * page, compressed: 0,
+                              wired: 428_723 * page, files: 3_553_401 * page, free: 1_488_396 * page,
+                              purgeable: 209_357 * page, reusable: 1_313_983 * page)
+    let memory = try #require(SystemMemory(sample)?.physical)
+    #expect(memory.used == sample.memoryUsed)
+    #expect(Format.bytes(memory.used, precise: true) == "51,07 ГиБ")
+    #expect(Format.bytes(memory.appMemory, precise: true) == "40,11 ГиБ")
+    #expect(Format.bytes(memory.cachedFiles, precise: true) == "57,42 ГиБ")
+    #expect(memory.reusable == sample.reusable)
+    #expect(RAMCategory.all.reduce(0) { $0 + $1.bytes(memory) } == sample.total)
+    #expect(MemoryTerms.mac.filesNote(memory).contains("57,42 ГиБ"))
+    #expect(MemoryTerms.mac.dataNote(memory)?.contains("40,11 ГиБ") == true)
+
+    var older = sample
+    older.purgeable = nil
+    older.reusable = nil
+    let plain = try #require(SystemMemory(older)?.physical)
+    #expect(plain.used == memory.used)
+    #expect(plain.cachedFiles == nil && plain.appMemory == nil)
+    #expect(MemoryTerms.mac.dataNote(plain) == nil)
+    older.purgeable = .max
+    older.reusable = .max
+    #expect(SystemMemory(older)?.physical == plain)
+}
+
+@Test func physicalEstimatesKeepCompressionAndMissingReadingsSeparate() throws {
     let gib: UInt64 = 1 << 30
     let memory = try #require(PhysicalMemory(total: 16 * gib, anonymous: 6 * gib, compressed: 2 * gib, wired: 2 * gib, files: 4 * gib, free: gib))
-    func sum(_ snapshot: ProcessSnapshot) -> UInt64 { snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } }
     let snapshot = try ProcessSnapshot.build([
         // 6 GiB compressed before compression take 2 GiB in the compressor.
         record(10, 1, "/bin/a", footprint: 7 * gib, compressed: 4 * gib), record(11, 1, "/bin/b", footprint: 3 * gib, compressed: 2 * gib),
         record(12, 1, "/bin/unknown", footprint: nil, compressed: nil),
     ]).reconciled(with: memory)
-    #expect(sum(snapshot) == memory.total - memory.free)
-    let a = try #require(snapshot.groups.first { $0.name == "a" }?.physical)
-    #expect(abs(Int64(a) - Int64(3 * gib + 4 * gib / 3)) < 4096)
-    #expect(snapshot.groups.first { $0.id == "ram.files" }?.physical == 4 * gib)
-    // Even when the processes claim more than there is.
-    let greedy = try ProcessSnapshot.build([record(10, 1, "/bin/a", footprint: 50 * gib, compressed: 0)]).reconciled(with: memory)
-    #expect(sum(greedy) <= memory.total - memory.free && sum(greedy) + 4096 > memory.total - memory.free)
+    #expect(memory.used == 11 * gib)
+    #expect(snapshot.groups.count == 3)
+    let a = try #require(snapshot.groups.first { $0.name == "a" })
+    #expect(a.packed == 4 * gib / 3)
+    #expect(a.physical == 3 * gib + 4 * gib / 3)
+    let b = try #require(snapshot.groups.first { $0.name == "b" })
+    #expect(b.physical == gib + 2 * gib / 3)
+    let unknown = try #require(snapshot.groups.first { $0.name == "unknown" })
+    #expect(unknown.physical == nil && unknown.packed == nil)
 }
 
-@Test func thisMacAddsUp() throws {
+@Test func thisMacReportsUsedMemorySeparatelyFromPrograms() throws {
     let memory = try #require(SystemMemory.read()).physical
     let snapshot = try ProcessSampler().sample().reconciled(with: memory)
-    #expect(snapshot.groups.reduce(0) { $0 + ($1.physical ?? 0) } == memory.total - memory.free)
+    #expect(memory.used + memory.files + memory.free == memory.total)
+    let groups = MemoryQuery.groups(in: snapshot, metric: .physical)
+    #expect(groups.count == snapshot.processGroupCount)
+    #expect(groups.flatMap(\.processes).count == snapshot.processCount)
+    #expect(groups.allSatisfy { !$0.processes.isEmpty })
 }
 
 @Test func mapCopiesOnlyRealPathsIncludingNestedBuildItems() throws {
@@ -351,6 +410,7 @@ private func sampleSnapshot() throws -> ProcessSnapshot {
     #expect(!raw.groups.contains { $0.name == "Xcode" })
     let memory = try #require(SystemMemory.read()).physical
     let snapshot = raw.reconciled(with: memory, load: 2)
+    #expect(snapshot.processGroupCount == raw.groups.count)
     let rest = try #require(snapshot.groups.first { $0.id == "cpu.rest" }?.cpu)
     #expect(abs(rest - 1.5) < 0.001)
     #expect(MemoryQuery.groups(in: snapshot, metric: .cpu, search: "").first?.id == "cpu.rest")

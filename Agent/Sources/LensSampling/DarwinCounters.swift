@@ -6,6 +6,9 @@ public enum DarwinCounters {
     /// Physical memory in bytes. The categories do not overlap.
     public struct Memory: Sendable {
         public var total, anonymous, compressed, wired, files, free: UInt64
+        /// Overlapping counters. Never add these to the physical breakdown.
+        public var purgeable: UInt64
+        public var reusable: UInt64?
         public var swapUsed, swapTotal: UInt64?
         /// Pages since boot.
         public var swapIns, swapOuts: UInt64
@@ -28,6 +31,7 @@ public enum DarwinCounters {
         guard status == KERN_SUCCESS, let total: UInt64 = number("hw.memsize"),
               statistics.free_count >= statistics.speculative_count else { return nil }
         let page = UInt64(pageSize)
+        let reusablePages: UInt32? = number("vm.page_reusable_count")
         var swap = xsw_usage()
         let hasSwap = read("vm.swapusage", into: &swap)
         let memory = Memory(
@@ -35,6 +39,8 @@ public enum DarwinCounters {
             compressed: UInt64(statistics.compressor_page_count) * page, wired: UInt64(statistics.wire_count) * page,
             files: UInt64(statistics.external_page_count) * page,
             free: UInt64(statistics.free_count - statistics.speculative_count) * page,
+            purgeable: UInt64(statistics.purgeable_count) * page,
+            reusable: reusablePages.map { UInt64($0) * page },
             swapUsed: hasSwap ? swap.xsu_used : nil, swapTotal: hasSwap ? swap.xsu_total : nil,
             swapIns: statistics.swapins, swapOuts: statistics.swapouts
         )

@@ -23,6 +23,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let monitor: any MachineMonitor
     private let machine: RemoteMachine?
     private var showingSnapshots = false
+    private var preparingDeletion = false
     private lazy var comparison = NSStackView()
     private lazy var diskUsage = NSTextField.label(size: 12, color: .labelColor, monospacedDigits: true)
     private lazy var diskFree = NSTextField.label(size: 12, color: .secondaryLabelColor, monospacedDigits: true)
@@ -32,6 +33,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private let places = DiskPlacesView()
     private let placesScroll = NSScrollView()
     private let progress = DiskProgressView()
+    private lazy var scan = DiskScanView()
+    private lazy var scanHint = DiskScanHint()
     /// The path, the legend, the map and the list. Out of sight until there is a folder to show.
     private var parts: [NSView] = []
     private let content = NSStackView()
@@ -63,7 +66,14 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     private lazy var legend = NSStackView()
     /// Folders already seen, so that going back is instant.
     private var seen: [String: DiskReply.Folder] = [:]
-    private var pending: String? { didSet { if pending == nil { isRecounting = false } } }
+    private var pending: String? {
+        didSet {
+            if pending == nil {
+                isRecounting = false
+                if !parts.isEmpty { endScanFeedback() }
+            }
+        }
+    }
     /// The folder on screen is an old count, and a new one is under way.
     private var isRecounting = false
     /// The folder on screen is being counted for the first time and still grows.
@@ -183,6 +193,8 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         refreshButton.target = self
         refreshButton.action = #selector(rescan)
         stopButton.title = "Остановить"
+        stopButton.image = Icons.symbol("stop.fill", size: 10, weight: .medium)
+        stopButton.imagePosition = .imageLeading
         stopButton.bezelStyle = .glass
         stopButton.keyEquivalent = "\u{1b}"
         stopButton.target = self
@@ -209,6 +221,11 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         table.target = self
         table.action = #selector(openRow)
         table.onOpen = { [weak self] in self?.open(item: $0) }
+        table.onUnavailableOpen = { [weak self] row in
+            guard let self, isGrowing, let folder, folder.items.indices.contains(row), folder.items[row].isFolder else { return }
+            let rect = table.convert(table.rect(ofRow: row), to: body)
+            scanHint.present(near: NSPoint(x: rect.midX, y: rect.midY), in: body)
+        }
         table.canOpen = { [weak self] row in
             guard let self, !isGrowing, let folder, folder.items.indices.contains(row) else { return false }
             return folder.items[row].isFolder
@@ -227,6 +244,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
         legend.spacing = 16
         map.onOpen = { [weak self] in self?.load($0) }
+        map.onUnavailableOpen = { [weak self] point in self?.explainScan(at: point) }
         map.menuForItem = { [weak self] path, isFolder in
             let menu = NSMenu()
             self?.populate(menu, path: path, isFolder: isFolder)
@@ -261,9 +279,10 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         comparison.addArrangedSubview(explain)
         comparison.spacing = 12
         comparison.isHidden = true
-        for (index, item) in [bar, comparison, legend].enumerated() {
+        for (index, item) in [bar, scan, comparison, legend].enumerated() {
             content.insertArrangedSubview(item, at: index)
         }
+        scan.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         content.addArrangedSubview(foot)
         bar.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         warning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -375,12 +394,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     /// Puts one of the states on screen: the places, a scan, a message, or with nil the folder.
     private func display(_ state: NSView?) {
+        if state !== progress { progress.stop() }
         placesScroll.isHidden = state !== places
         for view in [places, progress, overlay] as [NSView] { view.isHidden = view !== state }
         if state == nil || (state === overlay && !volumes.isEmpty) { installBrowser() }
         guard !parts.isEmpty else { return }
         upButton.isEnabled = state == nil && !isGrowing && folder != nil && folder?.path != root
-        if state != nil { table.clearHover() }
+        if state != nil { table.clearHover(); endScanFeedback() }
         parts.forEach { $0.isHidden = state != nil }
         // A folder that cannot be read must leave a way back to the other places.
         if state === overlay, !volumes.isEmpty { parts.first?.isHidden = false }
@@ -459,7 +479,7 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc func rescan() {
-        guard !isGrowing else { return }
+        guard !isGrowing, !isRecounting else { return }
         guard let folder else {
             if progress.isHidden { recountAll() }
             return
@@ -532,17 +552,18 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func load(_ path: String, refresh: Bool = false) {
+        guard !isGrowing else { return }  // it would be counted a second time
+        // A cached folder needs no new reply. Clear the previous progress as we leave it.
+        if pending != nil { pending = nil }
         if !refresh, let known = seen[path] {
             folder = known
             return show()
         }
-        guard !isGrowing else { return }  // it would be counted a second time
-        isRecounting = false
         pending = path
         // A folder of a finished scan comes at once. Do not flash a spinner for it.
         Task {
             try? await Task.sleep(for: .milliseconds(250))
-            if pending == path, progress.isHidden { report(path, files: 0, allocated: 0) }
+            if pending == path, progress.isHidden, !isGrowing { report(path, files: 0, allocated: 0) }
         }
         monitor.browse(path, refresh: refresh) { [weak self] reply in
             guard let self, pending == path else { return }
@@ -564,13 +585,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func report(_ path: String, files: UInt64, allocated: UInt64, soFar: [DiskReply.Item] = []) {
-        if isGrowing || (!progress.isHidden && !soFar.isEmpty) { return grow(path, files: files, allocated: allocated, soFar: soFar) }
-        let name = path == root ? rootName : String(path.split(separator: "/").last ?? "/")
-        if folder != nil, places.isHidden, progress.isHidden, overlay.isHidden, pending == nil || isRecounting {
+        if !isGrowing, folder != nil, places.isHidden, progress.isHidden, overlay.isHidden, pending == nil || isRecounting {
             isRecounting = true
-            summary.stringValue = files == 0 ? "Пересчитываем «\(name)»…" : "Пересчитываем «\(name)»: прочитано \(Format.plural(Int(files), "файл", "файла", "файлов"))"
+            showScan(path, files: files, allocated: allocated, recount: true)
             return
         }
+        if isGrowing || !soFar.isEmpty { return grow(path, files: files, allocated: allocated, soFar: soFar) }
+        let name = path == root ? rootName : String(path.split(separator: "/").last ?? "/")
         progress.show(name, files: files, allocated: allocated, expected: path == root ? expected : nil)
         display(progress)
     }
@@ -588,18 +609,37 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
             showLegend()
             table.reloadData()
         }
-        let used = path == root ? expected.map { "\(Format.diskBytes(allocated)) из \(Format.diskBytes(max($0, allocated)))" } : nil
-        summary.show("Считаем: \(used ?? Format.diskBytes(allocated)) · \(Format.plural(Int(files), "файл", "файла", "файлов"))")
+        showScan(path, files: files, allocated: allocated, recount: false)
+    }
+
+    private func showScan(_ path: String, files: UInt64, allocated: UInt64, recount: Bool) {
+        let reading = DiskScanProgress(allocated: allocated, expected: path == root ? expected : nil)
+        scan.update(reading, recount: recount)
+        summary.textColor = .labelColor
+        let count = Format.plural(Int(clamping: files), "файл", "файла", "файлов")
+        summary.show(files == 0 ? "Читаем папки…" : "\(reading.amount) · \(count)")
         stopButton.isHidden = false
         refreshButton.isHidden = true
+    }
+
+    private func endScanFeedback() {
+        guard !scan.isHidden else { return }
+        scan.stop()
+        scanHint.dismiss()
+        summary.textColor = .secondaryLabelColor
+        stopButton.isHidden = true
+        refreshButton.isHidden = false
+    }
+
+    private func explainScan(at windowPoint: NSPoint) {
+        guard isGrowing else { return }
+        scanHint.present(near: body.convert(windowPoint, from: nil), in: body)
     }
 
     private func stopGrowing() {
         guard isGrowing else { return }
         isGrowing = false
         folder = nil
-        stopButton.isHidden = true
-        refreshButton.isHidden = false
     }
 
     // MARK: Showing
@@ -675,7 +715,13 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
-    @objc private func openStep(_ sender: NSButton) { if let path = sender.identifier?.rawValue { load(path) } }
+    @objc private func openStep(_ sender: NSButton) {
+        if isGrowing {
+            let rect = sender.convert(sender.bounds, to: body)
+            return scanHint.present(near: NSPoint(x: rect.midX, y: body.bounds.maxY), in: body)
+        }
+        if let path = sender.identifier?.rawValue { load(path) }
+    }
 
     private func path(of item: DiskReply.Item) -> String { folder?.path(of: item) ?? "" }
 
@@ -689,12 +735,15 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func open(item index: Int) {
         guard let folder, folder.items.indices.contains(index), folder.items[index].isFolder else { return }
+        if isGrowing {
+            if let event = NSApp.currentEvent { explainScan(at: event.locationInWindow) }
+            return
+        }
         load(path(of: folder.items[index]))
     }
 
     @objc private func openRow() {
         if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 { return }
-        guard !isGrowing else { return }
         open(item: table.clickedRow)
     }
 
@@ -750,6 +799,40 @@ final class DiskViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         if monitor.isLocal { add("Показать в Finder", #selector(reveal(_:))) }
         add("Скопировать путь", #selector(copyPath(_:)))
+        guard !isGrowing, !preparingDeletion, ControlStatus.isAbsolutePath(path) else { return }
+        let permission = machine?.control?.files
+        guard monitor.isLocal || permission != nil else { return }
+        menu.addItem(.separator())
+        if let permission, !permission.granted {
+            add(permission == .off ? "Запросить право на удаление…" : permission.actionTitle, #selector(requestDeletion(_:)))
+            return
+        }
+        if let machine, machine.control?.permitsDeletion(of: path) != true {
+            add("Вне разрешённой папки…", #selector(requestDeletion(_:)))
+            return
+        }
+        add("Удалить навсегда…", #selector(deleteFromMenu(_:)))
+        menu.items.last?.tag = isFolder ? 1 : 0
+    }
+
+    @objc private func requestDeletion(_ sender: NSMenuItem) {
+        guard let machine, let window = view.window else { return }
+        RemoteControlView.show(machine, over: window, asking: .files)
+    }
+
+    @objc private func deleteFromMenu(_ sender: NSMenuItem) {
+        guard !isGrowing, !preparingDeletion, let path = sender.representedObject as? String,
+              let window = view.window, let shown = folder?.path, monitor.isLocal || machine != nil else { return }
+        let isFolder = sender.tag == 1
+        preparingDeletion = true
+        Task {
+            defer { preparingDeletion = false }
+            if await DiskDeletion.remove(path, isFolder: isFolder, from: machine, over: window) {
+                seen.removeAll()
+                monitor.refreshNow()
+                if folder?.path == shown, !isGrowing { recount(shown) }
+            }
+        }
     }
 
     @objc private func openFromMenu(_ sender: NSMenuItem) { if let path = sender.representedObject as? String { load(path) } }
@@ -798,11 +881,12 @@ private final class DiskNameCell: NSTableCellView {
         toolTip = "\(item.name)\n\(item.origin == .rebuildable ? "Можно собрать заново" : item.origin == .untracked ? "Вне git: возможно, единственная копия" : kind.title)"
         if item.isFolder {
             let count = Format.plural(Int(clamping: item.files), "файл", "файла", "файлов")
-            toolTip = toolTip.map { $0 + " · " + count }
+            toolTip = toolTip.map { $0 + " · " + count + (canOpen ? "" : "\n" + DiskScanProgress.hint) }
             setAccessibilityLabel("Папка \(name), \(count)")
         } else {
             setAccessibilityLabel("Файл \(name)")
         }
+        setAccessibilityHelp(item.isFolder && !canOpen ? DiskScanProgress.hint : nil)
         needsLayout = true
     }
 

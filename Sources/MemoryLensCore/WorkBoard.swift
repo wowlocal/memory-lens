@@ -85,6 +85,12 @@ package struct WorkBoard: Equatable, Sendable {
         package let disk: UInt64?
         package let users: [User]
         package let waiting: [User]
+        /// A live driver, even when the coding agent is on another machine.
+        var buildPID: Int32?
+        package var isDim: Bool { users.isEmpty && buildPID == nil }
+        package var unknownOwner: String {
+            buildPID == nil ? "Кто использует, неизвестно" : "Кто запустил, неизвестно · без аренды"
+        }
     }
 
     package struct User: Identifiable, Equatable, Sendable {
@@ -129,7 +135,7 @@ package struct WorkBoard: Equatable, Sendable {
         var members = [[ProcessMemory]](repeating: [], count: report.sessions.count)
         let usage = WorkUsage(report, processes: processes.map {
             .init(pid: $0.id, parent: $0.parentPID ?? 0, name: $0.name, memory: $0.physical ?? $0.footprint ?? 0,
-                  cpu: $0.cpu, gpu: $0.gpu ?? (report.hasGraphicsRates ? 0 : nil))
+                  cpu: $0.cpu, gpu: $0.gpu ?? (report.hasGraphicsRates ? 0 : nil), startID: $0.startID)
         }) { session, offset in
             members[session].append(processes[offset])
         }
@@ -207,7 +213,23 @@ package struct WorkBoard: Equatable, Sendable {
                             isDevice: devices[resource] != nil, resource: resource, memory: load?.memory, cpu: load?.cpu, gpu: load?.gpu, disk: disk,
                             users: users, waiting: claims.filter { $0.state == .waiting }.map(Self.user))
         }
-        .sorted { ($0.users.isEmpty ? 1 : 0, $0.title, $0.id) < ($1.users.isEmpty ? 1 : 0, $1.title, $1.id) }
+        for build in report.activeBuilds {
+            guard let load = usage.activeBuilds[build.root.pid] else { continue }
+            let id = "build#\(build.root.pid)-\(build.root.started)"
+            var users: [User] = []
+            if let index = build.session, report.sessions.indices.contains(index) {
+                let session = report.sessions[index]
+                users.append(User(id: "session-\(index)", kind: session.kind, who: CodingAgent.title(of: session.kind),
+                                  task: report.task(ofBuild: build), until: nil, claim: nil))
+            }
+            let title = build.project.isEmpty ? build.tool : build.project
+            let parts = [build.project.isEmpty ? "" : build.tool, "PID \(build.root.pid)", build.launcher]
+            resources.append(Resource(id: id, symbol: "hammer", title: "Сборка · \(title)",
+                                      name: parts.filter { !$0.isEmpty }.joined(separator: " · "),
+                                      isDevice: false, resource: ResourceName("build")!, memory: load.memory, cpu: load.cpu,
+                                      gpu: load.gpu, disk: build.traffic?.total, users: users, waiting: [], buildPID: build.root.pid))
+        }
+        resources.sort { ($0.isDim ? 1 : 0, $0.title, $0.id) < ($1.isDim ? 1 : 0, $1.title, $1.id) }
     }
 
     package var isEmpty: Bool { agents.isEmpty && leftovers.isEmpty && resources.isEmpty }

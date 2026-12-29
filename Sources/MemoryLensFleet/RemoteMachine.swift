@@ -69,6 +69,10 @@ package final class RemoteMachine: Identifiable {
     package internal(set) var host: HostRecord
     package internal(set) var state = State.paused
     package internal(set) var info: MachineInfo?
+    /// Specific to this connection and device. An older or read-only agent sends no status.
+    package internal(set) var control: ControlStatus? {
+        didSet { if oldValue != control { onControl?() } }
+    }
     package internal(set) var sample: SystemSample?
     /// Keep a dimmed reading through a disconnect, but never count it as
     /// live just because the next handshake has already completed.
@@ -102,6 +106,7 @@ package final class RemoteMachine: Identifiable {
     @ObservationIgnored package var onProcesses: (() -> Void)?
     @ObservationIgnored package var onWork: (() -> Void)?
     @ObservationIgnored package var onState: (() -> Void)?
+    @ObservationIgnored package var onControl: (() -> Void)?
 
     @ObservationIgnored var link: AgentLink?
     @ObservationIgnored var demand = Demand() {
@@ -248,6 +253,7 @@ package final class RemoteMachine: Identifiable {
     func change(to state: State) {
         guard state != self.state else { return }
         self.state = state
+        if state != .online { control = nil }
         onState?()
     }
 }

@@ -13,21 +13,33 @@ package struct MemoryTerms: Equatable, Sendable {
     package var secondary: Metric { isLinux ? .compressed : .packed }
     package var compressedColumn: String { isLinux ? "В swap" : "Из них сжатые" }
     package var systemName: String { isLinux ? "Linux" : "macOS" }
-    package var filesNote: String {
-        "Файлы в RAM включают кэш. Часть этой памяти \(systemName) может освободить."
+    @MainActor package func filesNote(_ memory: PhysicalMemory) -> String {
+        guard !isLinux, let cached = memory.cachedFiles, let purgeable = memory.purgeable else {
+            return "Файлы в RAM включают кэш. В «Занято» они не входят."
+        }
+        let total = "Кэш macOS — \(Format.bytes(cached, precise: true))."
+        guard purgeable > 0 else { return total + " Файлы в RAM не входят в «Занято»." }
+        return total + " Это файлы в RAM и \(Format.bytes(purgeable, precise: true)) из занятой памяти."
     }
 
-    /// What the rows without processes are.
-    package func about(_ kind: ProcessGroup.Kind, _ size: String) -> String {
-        if case .files = kind {
-            return "Файловый кэш — \(size)\n\nФайлы, которые \(systemName) держит в RAM, чтобы не читать их с диска снова. Большую часть этой памяти система сразу отдаст программам, когда она понадобится."
+    @MainActor package func dataNote(_ memory: PhysicalMemory) -> String? {
+        guard !isLinux else { return nil }
+        var lines: [String] = []
+        if let app = memory.appMemory {
+            lines.append("Память приложений в «Мониторинге системы» — \(Format.bytes(app, precise: true)).")
         }
-        return "Ядро и система — \(size)\n\nЗанятая RAM, которая не принадлежит ни одному процессу: ядро, драйверы, буферы видеокарты и общая память. Это остаток: занятая RAM без программ и файлового кэша."
+        if let reusable = memory.reusable {
+            lines.append("Для повторного использования доступно \(Format.bytes(reusable, precise: true)). Эти страницы остаются в RAM, хотя macOS уже вычла их из памяти процессов.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
     package func title(_ metric: Metric) -> String { metric == secondary ? compressedColumn : metric.title }
 
     package func help(_ metric: Metric) -> String {
+        if isLinux, metric == .physical {
+            return "Оценка по процессам не включает общую память и память ядра. Сумма может отличаться от общего расхода."
+        }
         guard isLinux, metric == .compressed || metric == .footprint else { return metric.help }
         return metric == .compressed
             ? "Страницы процесса, вытесненные в swap."

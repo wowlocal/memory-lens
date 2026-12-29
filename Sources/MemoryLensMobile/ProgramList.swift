@@ -198,7 +198,7 @@ final class ProgramTable: UITableViewController {
         guard groups.indices.contains(path.row), !groups[path.row].processes.isEmpty else { return nil }
         let group = groups[path.row]
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            func copy(_ title: String, _ symbol: String, _ text: @escaping @MainActor @Sendable () -> String) -> UIAction {
+            @MainActor func copy(_ title: String, _ symbol: String, _ text: @escaping @MainActor @Sendable () -> String) -> UIAction {
                 UIAction(title: title, image: UIImage(systemName: symbol)) { _ in
                     Task { @MainActor in
                         UIPasteboard.general.string = text()

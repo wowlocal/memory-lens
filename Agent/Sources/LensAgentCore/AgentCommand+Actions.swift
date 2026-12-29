@@ -1,5 +1,8 @@
 import LensSampling
 import LensWire
+#if os(macOS)
+import Dispatch
+#endif
 
 extension AgentCommand {
     static func store(_ options: Options) throws -> StateStore {
@@ -13,6 +16,16 @@ extension AgentCommand {
         let server = try AgentServer(store: try store(options), port: options.port ?? Wire.defaultPort,
                                      addresses: options.bind, name: options.name, trustsTailnet: options.trustsTailnet,
                                      keepsHistory: options.keepsHistory)
+        #if os(macOS)
+        if let program = try Service.programPath() {
+            let directory = server.store.directory
+            server.promptControl = { code in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = Spawn.run(program, ["control", "prompt", code, "--state", directory], quiet: true)
+                }
+            }
+        }
+        #endif
         log("version \(AgentServer.version), listening on port \(server.port)")
         server.run()
     }
@@ -72,8 +85,8 @@ extension AgentCommand {
         \(info.name): \(info.systemVersion), \(info.processor), \(info.cores) cores
         Agent      \(Sockets.isListening(address: options.bind.first ?? "127.0.0.1", port: port) ? "running" : "not running") on port \(port)
         Addresses  \(info.addresses.joined(separator: ", "))
-        RAM        \(size(sample.total)) total, \(size(sample.free)) free
-                   \(size(sample.anonymous)) data, \(size(sample.compressed)) compressed, \(size(sample.wired)) kernel, \(size(sample.files)) files
+        RAM        \(size(sample.memoryUsed)) used of \(size(sample.total)), \(size(sample.free)) free
+                   \(size(sample.anonymous)) data, \(size(sample.compressed)) compressed, \(size(sample.wired)) \(info.system == .macOS ? "wired" : "kernel"), \(size(sample.files)) files
         Swap       \(size(sample.swapUsed)) of \(size(sample.swapTotal))
         CPU        \(percent(sample.cpu))
         Processes  \(sampler.processes(everything: true).count)

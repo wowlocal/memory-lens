@@ -10,6 +10,8 @@ struct GroupView: View {
     let groupID: ProcessGroup.ID
     @State private var sort = ProcessSortKey.physical
     @State private var inspected: ProcessMemory?
+    @State private var ending: ProcessSelection?
+    @State private var showsControl = false
 
     var body: some View {
         let group = machine.snapshot?.groups.first { $0.id == groupID }
@@ -35,7 +37,10 @@ struct GroupView: View {
                     ForEach(MemoryQuery.processes(in: group, sort: sort)) { process in
                         Button { inspected = process } label: { ProcessRow(process: process, terms: machine.terms) }
                             .foregroundStyle(.primary)
-                            .contextMenu { CopyProcessButtons(machine: machine, process: process) }
+                            .contextMenu {
+                                CopyProcessButtons(machine: machine, process: process)
+                                termination(process.name, processes: [process], group: false)
+                            }
                     }
                 }
             } else {
@@ -47,6 +52,11 @@ struct GroupView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let group {
+                if machine.control != nil, !group.processes.isEmpty {
+                    Menu("Управление", systemImage: "ellipsis.circle") {
+                        termination(group.name, processes: group.processes, group: true)
+                    }
+                }
                 Menu("Скопировать", systemImage: "doc.on.doc") {
                     CopyProgramButtons(machine: machine, id: groupID, name: group.name, path: group.kind.path)
                 }
@@ -62,6 +72,22 @@ struct GroupView: View {
             }
         }
         .sheet(item: $inspected) { ProcessInspectorView(machine: machine, process: $0) }
+        .sheet(isPresented: $showsControl) { PermissionSheet(machine: machine, asking: .processes) }
+        .sheet(item: $ending) { TerminationSheet(machine: machine, selection: $0) }
+    }
+
+    @ViewBuilder private func termination(_ name: String, processes: [ProcessMemory], group: Bool) -> some View {
+        if let access = machine.control?.processes {
+            if access.granted {
+                Button(group ? "Завершить группу…" : "Завершить процесс…", systemImage: "xmark.circle", role: .destructive) {
+                    ending = ProcessSelection(name, processes: processes)
+                }
+            } else {
+                Button(access == .off ? "Запросить право завершать процессы…" : access.actionTitle, systemImage: "lock") {
+                    showsControl = true
+                }
+            }
+        }
     }
 }
 

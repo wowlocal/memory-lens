@@ -175,11 +175,35 @@ import Testing
         #expect(cpu?.bands.isEmpty == true)
         let ram = await ProgramList.prepare(snapshot, memory: memory, load: 1, metric: .physical,
                                             query: "", keeping: nil, request: nil)
-        #expect(ram?.total == memory.total - memory.free)
+        #expect(memory.used == 1100)
+        #expect(ram?.total == 900)
+        #expect(ram?.groups.count == 2)
+        #expect(ram?.bands.first?.bytes == 900)
         #expect(ram?.bands.first?.processCount == 2)
         let search = await ProgramList.prepare(snapshot, memory: memory, load: nil, metric: .cpu,
                                                query: "222", keeping: nil, request: nil)
         #expect(search?.groups.map(\.id) == [quiet])
+    }
+
+    @Test func memoryCardSeparatesCachedFilesFromMemoryUsed() throws {
+        _ = NSApplication.shared
+        let gib: UInt64 = 1 << 30
+        let memory = try #require(PhysicalMemory(total: 128 * gib, anonymous: 44 * gib, compressed: 0, wired: 7 * gib,
+                                                 files: 48 * gib, free: 28 * gib, purgeable: 3 * gib, reusable: 20 * gib))
+        let card = RAMCardView()
+        card.update(memory)
+        func labels(_ view: NSView) -> [String] {
+            if let text = view as? NSTextField { return [text.stringValue] }
+            return view.subviews.flatMap { labels($0) }
+        }
+        let lines = labels(card)
+        #expect(lines.contains("Занято 52,00 из 128,0 ГиБ"))
+        #expect(lines.contains("48,0 ГиБ"))
+        #expect(lines.contains { $0.contains("Кэш macOS") && $0.contains("51,00 ГиБ") })
+        let older = try #require(PhysicalMemory(total: memory.total, anonymous: memory.anonymous, compressed: 0,
+                                                wired: memory.wired, files: memory.files, free: memory.free))
+        card.update(older)
+        #expect(!labels(card).contains { $0.contains("51,00 ГиБ") })
     }
 
     @Test func openingAResourceDirectlyDoesNotConstructTheOverview() throws {

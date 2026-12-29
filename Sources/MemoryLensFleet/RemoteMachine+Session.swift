@@ -53,6 +53,7 @@ extension RemoteMachine {
     }
 
     private func disconnect(_ error: any Error) {
+        control = nil
         invalidatePendingReadings()
         recentRead?.cancel()
         recentRead = nil
@@ -128,7 +129,9 @@ extension RemoteMachine {
                             self.browsing = nil
                             browsing.handler(reply)
                         }
-                    case let .details(request, _), let .result(request, _, _), let .history(request, _):
+                    case let .controlStatus(status):
+                        control = status
+                    case let .details(request, _), let .result(request, _, _), let .history(request, _), let .control(request, _):
                         requests.removeValue(forKey: request)?.resume(returning: message)
                     default: break
                     }
@@ -285,7 +288,7 @@ extension RemoteMachine {
     /// previous one, whose scan goes on over there.
     package func browse(_ path: String, limit: UInt32 = 500, refresh: Bool = false, handler: @escaping @MainActor (DiskReply) -> Void) {
         #if DEBUG
-        if Fleet.isDemo { return demoScan(path, handler) }
+        if Fleet.isDemo { return demoScan(path, limit: limit, refresh: refresh, handler) }
         #endif
         if case .offline = state { return handler(.failed) }
         browsing = Browsing(request: 0, path: path, limit: limit, refresh: refresh, handler: handler)

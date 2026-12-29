@@ -66,6 +66,10 @@ extension WorkBoard.Agent {
 @MainActor
 extension WorkBoard.Resource {
     package var copyActions: [WorkCopy] {
+        if let buildPID {
+            return [WorkCopy("Скопировать сведения") { listing },
+                    WorkCopy("Скопировать PID", "number") { String(buildPID) }]
+        }
         var actions = [WorkCopy("Скопировать сведения") { listing },
                        WorkCopy("Скопировать идентификатор", "tag") { resource.text }]
         if let port = resource.port {
@@ -79,13 +83,14 @@ extension WorkBoard.Resource {
     }
 
     fileprivate var listing: String {
-        var lines = [title == resource.text ? title : "\(title) · \(resource.text)"]
+        var lines = [title == resource.text || buildPID != nil ? title : "\(title) · \(resource.text)"]
+        if buildPID != nil { lines.append(name) }
         if resource.port != nil, !name.isEmpty { lines.append(name) }
         if let memory { lines.append("RAM \(Format.bytes(memory)) · \(load)") }
         else if !load.isEmpty { lines.append(load) }
         lines += users.map { "\($0.who) · \($0.detail())" }
         lines += waiting.map { "\($0.who) · \($0.detail(isWaiting: true))" }
-        if users.isEmpty && waiting.isEmpty { lines.append("Кто использует, неизвестно") }
+        if users.isEmpty && waiting.isEmpty { lines.append(unknownOwner) }
         return lines.joined(separator: "\n")
     }
 }

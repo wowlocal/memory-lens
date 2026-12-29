@@ -1,4 +1,5 @@
 import AppKit
+import LensWire
 import MemoryLensCore
 
 @MainActor
@@ -106,6 +107,10 @@ final class DetailViewController: NSViewController {
         }
     }
 
+    func setProcessPermission(_ permission: ControlPermission?) {
+        processHost.setProcessPermission(permission)
+    }
+
     func update(system: SystemMemory?, latest: SystemMemory?, history: [SwapPoint]) {
         backdrop.pressure = latest?.pressure
         guard section == .memory else { return }
@@ -145,6 +150,10 @@ private final class ProgramPanels: NSView {
 
     func updateTerms(_ terms: MemoryTerms) {
         for panel in panels.values { panel.setTerms(terms) }
+    }
+
+    func setProcessPermission(_ permission: ControlPermission?) {
+        for panel in panels.values { panel.remotePermission = permission }
     }
 
     override func layout() {

@@ -36,7 +36,7 @@ package struct FleetTotals: Equatable, Sendable {
         composition = PhysicalMemory(total: sum { $0.total }, anonymous: sum { $0.anonymous }, compressed: sum { $0.compressed },
                                      wired: sum { $0.wired }, files: sum { $0.files }, free: sum { $0.free })
         for (sample, cores) in machines {
-            memory.add(used: sample.total - min(sample.total, sample.free + sample.files), total: sample.total)
+            memory.add(used: sample.memoryUsed, total: sample.total)
             swap.add(used: sample.swapUsed, total: sample.swapTotal)
             if let volume = sample.rootVolume {
                 disk.add(used: volume.total - volume.available, total: volume.total)

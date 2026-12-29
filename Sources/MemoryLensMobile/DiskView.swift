@@ -73,7 +73,9 @@ struct DiskSection: View {
                 }
                 .contextMenu { CopyButton(title: "Скопировать путь") { home } }
                 ForEach(volumes, id: \.path) { volume in
-                    NavigationLink(value: DiskPath(path: volume.path)) { DiskCapacityRow(machine: machine, volume: volume) }
+                    NavigationLink(value: DiskPath(path: volume.path, expected: volume.total - min(volume.free, volume.total))) {
+                        DiskCapacityRow(machine: machine, volume: volume)
+                    }
                     .contextMenu { CopyButton(title: "Скопировать путь") { volume.path } }
                 }
                 if hasFailed { Button("Повторить обновление дисков", action: reload) }
@@ -208,7 +210,10 @@ private struct DiskCapacityRow: View {
     }
 }
 
-struct DiskPath: Hashable { let path: String }
+struct DiskPath: Hashable {
+    let path: String
+    var expected: UInt64?
+}
 
 /// Avoid rebuilding the map or directory listing on every system sample.
 private struct FolderCapacity: View {
@@ -233,6 +238,7 @@ private struct FolderCapacity: View {
 struct FolderView: View {
     let machine: RemoteMachine
     let path: String
+    var expected: UInt64?
     @State private var folder: DiskReply.Folder?
     @State private var progress: String?
     @State private var hasFailed = false
@@ -244,6 +250,10 @@ struct FolderView: View {
     @State private var stamp = 0
     @State private var width: CGFloat = 0
     @State private var kinds: [DiskKind] = []
+    @State private var removal: FileSelection?
+    @State private var showsControl = false
+    @State private var tappedFolder: String?
+    @State private var attempt = 0
 
     var body: some View {
         Group {
@@ -251,6 +261,18 @@ struct FolderView: View {
             if let folder, width >= 640 { wide(folder) } else { narrow }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isGrowing, let folder {
+                DiskScanHeader(reading: DiskScanProgress(allocated: folder.allocated, expected: expected),
+                               tappedFolder: tappedFolder, attempt: attempt)
+                    .task(id: attempt) {
+                        guard tappedFolder != nil else { return }
+                        try? await Task.sleep(for: .seconds(2.4))
+                        if !Task.isCancelled { tappedFolder = nil }
+                    }
+            }
+        }
+        .onChange(of: isGrowing) { tappedFolder = nil }
         .navigationTitle(path == "/" ? "Весь диск" : DiskReply.Origin.list(path).map { $0.origin == .rebuildable ? "Сборки проектов" : "Вне git" } ?? String(path.split(separator: "/").last ?? ""))
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
@@ -266,6 +288,10 @@ struct FolderView: View {
             if DiskReply.Origin.list(path) == nil { CopyButton(title: "Скопировать путь") { path } }
         }
         .task { if folder == nil { load() } }
+        .sheet(isPresented: $showsControl) { PermissionSheet(machine: machine, asking: .files) }
+        .sheet(item: $removal) { item in
+            DeletionSheet(machine: machine, item: item) { load(refresh: true) }
+        }
         // A folder inside was counted again meanwhile.
         .onAppear {
             guard folder != nil else { return }
@@ -296,7 +322,7 @@ struct FolderView: View {
         VStack(alignment: .leading, spacing: 14) {
             summary(folder)
             HStack(spacing: 14) {
-                FolderMap(folder: folder, kinds: kinds, opensFolders: !isGrowing)
+                FolderMap(folder: folder, kinds: kinds, opensFolders: !isGrowing, onPending: explainScan, menu: itemMenu)
                 List { rows(folder).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 8)) }
                     .holdReadingsWhileScrolling()
                     .listStyle(.plain).scrollContentBackground(.hidden)
@@ -310,13 +336,13 @@ struct FolderView: View {
 
     private func summary(_ folder: DiskReply.Folder) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text((path == "/" ? "На карте " : "") + Format.diskBytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
-            if path == "/", !isGrowing { FolderCapacity(machine: machine, folder: folder) }
-            HStack {
-                if isGrowing { ProgressView().controlSize(.small) }
-                Text("\(Format.plural(Int(folder.files), "файл", "файла", "файлов")) · \(isGrowing ? "ещё считаем" : "посчитано \(Format.age(since: folder.scannedAt))")")
-                    .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            if !isGrowing {
+                Text((path == "/" ? "На карте " : "") + Format.diskBytes(folder.allocated)).font(.title.weight(.semibold)).monospacedDigit().contentTransition(.numericText())
             }
+            if path == "/", !isGrowing { FolderCapacity(machine: machine, folder: folder) }
+            let count = Format.plural(Int(clamping: folder.files), "файл", "файла", "файлов")
+            Text(isGrowing ? count : "\(count) · посчитано \(Format.age(since: folder.scannedAt))")
+                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
             // The old sizes stay until the new ones are there.
             if isRecounting {
                 HStack { ProgressView().controlSize(.small); Text(progress ?? "Пересчитываем…").font(.footnote).foregroundStyle(.secondary).monospacedDigit() }
@@ -337,11 +363,22 @@ struct FolderView: View {
             let kind = kinds.indices.contains(index) ? kinds[index] : .other
             if item.isFolder, !isGrowing {
                 NavigationLink(value: DiskPath(path: folder.path(of: item))) { row(item, kind, folder) }
+            } else if item.isFolder {
+                row(item, kind, folder)
+                    .contentShape(Rectangle())
+                    .onTapGesture { explainScan(folder.shortName(of: item)) }
+                    .accessibilityHint(Text(DiskScanProgress.hint))
             } else {
                 row(item, kind, folder)
             }
         }
         if folder.omitted > 0 { LabeledContent("Ещё \(folder.omitted)", value: Format.diskBytes(folder.omittedBytes)).foregroundStyle(.secondary) }
+    }
+
+    private func explainScan(_ name: String) {
+        tappedFolder = name
+        attempt &+= 1
+        UIAccessibility.post(notification: .announcement, argument: DiskScanProgress.hint)
     }
 
     private func stop() {
@@ -361,19 +398,17 @@ struct FolderView: View {
                 if isGrowing || (folder == nil && !soFar.isEmpty) {
                     isGrowing = true
                     let next = DiskReply.Folder(counting: path, files: files, allocated: allocated, soFar: soFar.isEmpty ? folder?.items ?? [] : soFar)
-                    withAnimation(.smooth(duration: 0.45)) {
-                        kinds = DiskKind.all(in: next)
-                        folder = next
-                    }
+                    // The progress bar animates independently. Don't slide changing hit targets
+                    // across one another as a new folder takes its place in the map.
+                    kinds = DiskKind.all(in: next)
+                    folder = next
                 }
                 progress = "Обходим папки: \(Format.count(Int(files))) файлов, \(Format.diskBytes(allocated))"
             case let .folder(folder):
                 let changed = refresh || isGrowing
-                withAnimation(isGrowing ? .smooth(duration: 0.45) : nil) {
-                    kinds = DiskKind.all(in: folder)
-                    self.folder = folder
-                    isGrowing = false
-                }
+                kinds = DiskKind.all(in: folder)
+                self.folder = folder
+                isGrowing = false
                 if changed {
                     machine.diskStamp += 1
                     machine.refresh()
@@ -402,7 +437,22 @@ struct FolderView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .contextMenu { CopyButton(title: "Скопировать путь") { folder.path(of: item) } }
+        .contextMenu { itemMenu(folder.path(of: item), item.isFolder) }
+    }
+
+    @ViewBuilder private func itemMenu(_ selected: String, _ directory: Bool) -> some View {
+        CopyButton(title: "Скопировать путь") { selected }
+        if !isGrowing, !isRecounting, let control = machine.control, ControlStatus.isAbsolutePath(selected) {
+            if control.permitsDeletion(of: selected) {
+                Button("Удалить навсегда…", systemImage: "trash", role: .destructive) {
+                    removal = FileSelection(path: selected, folder: directory)
+                }
+            } else {
+                Button(control.files.granted ? "Вне разрешённой папки…" :
+                    (control.files == .off ? "Запросить право на удаление…" : control.files.actionTitle),
+                       systemImage: "lock") { showsControl = true }
+            }
+        }
     }
 
     /// One bar with the share of each kind, and its legend.
@@ -439,11 +489,13 @@ struct FolderView: View {
 }
 
 /// The folder as areas, colored by the kind of data, the same map as on a Mac. A tap goes in.
-private struct FolderMap: View {
+private struct FolderMap<MenuContent: View>: View {
     let folder: DiskReply.Folder
     let kinds: [DiskKind]
     /// False while the folder is being counted: opening one would count it twice.
     let opensFolders: Bool
+    let onPending: (String) -> Void
+    let menu: (String, Bool) -> MenuContent
 
     var body: some View {
         GeometryReader { area in
@@ -453,12 +505,14 @@ private struct FolderMap: View {
                     Group {
                         if tile.isFolder, opensFolders {
                             NavigationLink(value: DiskPath(path: tile.path)) { TileView(tile: tile, canOpen: true) }.buttonStyle(.plain).hoverEffect(.highlight)
+                        } else if tile.isFolder {
+                            TileView(tile: tile).onTapGesture { onPending(tile.title) }
                         } else {
                             TileView(tile: tile)
                         }
                     }
                     .contextMenu {
-                        if let path = tile.copyPath { CopyButton(title: "Скопировать путь") { path } }
+                        if let path = tile.copyPath { menu(path, tile.isFolder) }
                     }
                     .frame(width: max(0, tile.frame.width - 2), height: max(0, tile.frame.height - 2))
                     .offset(x: tile.frame.minX + 1, y: tile.frame.minY + 1)

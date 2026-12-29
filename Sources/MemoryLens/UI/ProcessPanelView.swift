@@ -1,5 +1,7 @@
 import AppKit
+import LensWire
 import MemoryLensCore
+import MemoryLensFleet
 
 /// Single-label table cell with manual layout.
 final class TextCellView: NSTableCellView {
@@ -82,6 +84,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var replacingRows = false
     private lazy var breakdownHeight = breakdown.heightAnchor.constraint(equalToConstant: 0)
     private var isLocal = true
+    var remotePermission: ControlPermission? { didSet { updateAction() } }
     private var terms = MemoryTerms.mac
 
     override init(frame frameRect: NSRect) {
@@ -180,12 +183,21 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// For another machine: no way to end a process.
+    /// Local inspection and the right to signal a remote process are independent.
     func configure(isLocal: Bool, inspect: @escaping @MainActor (Int32) async -> ProcessInspection?) {
         self.isLocal = isLocal
-        terminateButton.isHidden = !isLocal
+        updateAction()
         inspector.isLocal = isLocal
         inspector.read = inspect
+    }
+
+    private func updateAction() {
+        terminateButton.isHidden = !isLocal && remotePermission == nil
+        let authorized = isLocal || remotePermission?.granted == true
+        terminateButton.title = authorized ? "Завершить" : (remotePermission?.actionTitle ?? "Нет связи")
+        terminateButton.image = Icons.symbol(authorized ? "xmark.circle" : "lock", size: 13)
+        terminateButton.toolTip = authorized ? "Завершить выбранные процессы или всю группу (⌘⌫). С клавишей ⌥ — принудительно."
+            : "Доступ к завершению процессов на этом Mac"
     }
 
     func setTerms(_ terms: MemoryTerms) {
@@ -286,9 +298,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
     func show(group: ProcessGroup, snapshot: ProcessSnapshot, query: String, peak: UInt64?,
               privilegedError: String?) {
         if group.processes.isEmpty {
-            showStatus(metric == .cpu
-                ? "\(group.name) — \(metric.format(metric.value(group)))\n\n\(group.explanation ?? "")\n\n\(Metric.cpu.help)"
-                : terms.about(group.kind, Format.bytes(group.physical)), loading: false)
+            showStatus("\(group.name) — \(metric.format(metric.value(group)))\n\n\(group.explanation ?? "")\n\n\(terms.help(metric))", loading: false)
             return
         }
         let groupChanged = group.id != self.group?.id
@@ -313,7 +323,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         case .simulator: details.append("Все процессы симуляторов Apple")
         case .androidEmulator: details.append("Виртуальная машина Android")
         case .kernel: details.append("Ядро Linux, без собственной памяти")
-        case .system, .files: break
+        case .system: break
         case .executable(nil): break
         }
         subtitle.show(details.joined(separator: " · "))
@@ -321,7 +331,7 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let peakText = Format.bytes(peak)
         if metric.isMemory {
             footprintStat.show("В RAM \(current)")
-            footprintStat.toolTip = Metric.physical.help
+            footprintStat.toolTip = terms.help(.physical)
             compressedStat.show("·  \(terms.compressedColumn.lowercased()) \(Format.bytes(terms.secondary.value(group)))")
             peakStat.show("·  Пик \(peakText)")
             breakdownHeight.isActive = false
@@ -501,8 +511,12 @@ final class ProcessPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate
             menu.addItem(withTitle: "Сведения о процессе", action: #selector(inspectSelection(_:)),
                          keyEquivalent: "").target = self
         }
-        guard isLocal else { return }
+        guard isLocal || remotePermission != nil else { return }
         menu.addItem(.separator())
+        if !isLocal, let permission = remotePermission, !permission.granted {
+            menu.addItem(withTitle: permission.actionTitle, action: #selector(terminateSelected(_:)), keyEquivalent: "").target = self
+            return
+        }
         let count = selectedProcesses.count
         let suffix = count > 1 ? " (\(Format.processes(count)))" : ""
         menu.addItem(withTitle: "Завершить\(suffix)…", action: #selector(terminateSelected(_:)), keyEquivalent: "").target = self

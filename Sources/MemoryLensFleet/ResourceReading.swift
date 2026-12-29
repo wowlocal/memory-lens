@@ -40,8 +40,8 @@ package struct ResourceReading: Equatable, Sendable {
     package var spoken: String { ([value] + [amount, note].filter { !$0.isEmpty }).joined(separator: ", ") }
 
     /// "1,3 из 1,8 ТиБ", or both units when they differ.
-    @MainActor static func part(_ used: UInt64, of total: UInt64, disk: Bool = false) -> String {
-        let used = (disk ? Format.capacity(used) : Format.bytes(used)).split(separator: " ")
+    @MainActor package static func part(_ used: UInt64, of total: UInt64, disk: Bool = false, precise: Bool = false) -> String {
+        let used = (disk ? Format.capacity(used) : Format.bytes(used, precise: precise)).split(separator: " ")
         let total = disk ? Format.capacity(total) : Format.bytes(total)
         guard used.count == 2 else { return "\(used.joined(separator: " ")) из \(total)" }
         return total.hasSuffix(" " + used[1]) ? "\(used[0]) из \(total)" : "\(used[0]) \(used[1]) из \(total)"

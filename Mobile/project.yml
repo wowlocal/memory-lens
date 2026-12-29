@@ -21,8 +21,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.ios.memory-lens
         PRODUCT_NAME: Tyto
-        MARKETING_VERSION: "4.2.4"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "4.3.0"
+        CURRENT_PROJECT_VERSION: "16"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "6.0"
@@ -39,7 +39,7 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        NSLocalNetworkUsageDescription: Tyto подключается к вашим компьютерам в этой сети, чтобы показать загрузку процессора и графики, память, диски и работу агентов.
+        NSLocalNetworkUsageDescription: Tyto показывает ресурсы ваших компьютеров. Завершать процессы и удалять файлы можно только с отдельного разрешения на каждом Mac.
         CFBundleURLTypes:
           - CFBundleURLName: Tyto pairing
             CFBundleURLSchemes: [tyto, memorylens]

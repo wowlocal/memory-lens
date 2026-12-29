@@ -70,9 +70,8 @@ extension HostSampler {
         let fallback: UInt16? = hadGraphics && !graphicsTimes.isEmpty
             ? UInt16(clamping: min(1000, graphics.values.reduce(0, +)))
             : sample.gpus.compactMap(\.utilization).max().map { UInt16(clamping: min(100, $0) * 10) }
-        let used = sample.total - min(sample.total, sample.free + sample.files)
         return HostAverages(
-            cpu: UInt16(clamping: cpu), gpu: baselines.gpu ?? fallback, memory: sample.total > 0 ? UInt16(clamping: used * 1000 / sample.total) : 0,
+            cpu: UInt16(clamping: cpu), gpu: baselines.gpu ?? fallback, memory: sample.total > 0 ? UInt16(clamping: sample.memoryUsed * 1000 / sample.total) : 0,
             swap: UInt32(clamping: (sample.swapUsed ?? 0) >> 20), topCPU: ProgramNames.top(loads, identities),
             topGPU: ProgramNames.top(graphics, identities))
     }

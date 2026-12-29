@@ -26,6 +26,7 @@ extension DiskKind {
 /// them. Folder navigation swaps the layout without animating it.
 final class TreemapView: NSView {
     var onOpen: ((String) -> Void)?
+    var onUnavailableOpen: ((NSPoint) -> Void)?
     var menuForItem: ((String, Bool) -> NSMenu?)?
     var onHover: ((Int?) -> Void)?
     private var folder: DiskReply.Folder?
@@ -214,6 +215,7 @@ final class TreemapView: NSView {
             (action ? NSCursor.pointingHand : NSCursor.arrow).set()
             let kind = tile.path.isEmpty ? "Группа мелких объектов" : action ? "Открыть папку" : tile.isFolder ? "Папка" : "Файл"
             toolTip = "\(tile.title)\n\(kind) · \(Format.diskBytes(tile.bytes))"
+                + (tile.isFolder && !opensFolders ? "\n" + DiskScanProgress.hint : "")
         } else {
             toolTip = nil
         }
@@ -227,7 +229,9 @@ final class TreemapView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if opensFolders, let index = tile(at: event), tiles[index].isFolder { onOpen?(tiles[index].path) }
+        guard let index = tile(at: event), tiles[index].isFolder else { return }
+        if opensFolders { onOpen?(tiles[index].path) }
+        else { onUnavailableOpen?(event.locationInWindow) }
     }
 }
 

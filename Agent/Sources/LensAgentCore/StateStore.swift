@@ -5,7 +5,7 @@ import LensWire
 ///
 /// Plain text, one record per line. The running agent and the `pair`, `clients` and `revoke`
 /// commands share it through a lock, so a change made in a terminal takes effect at once.
-public final class StateStore {
+public final class StateStore: Sendable {
     public let directory: String
     private let owner: (uid_t, gid_t)
 

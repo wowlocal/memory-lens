@@ -5,12 +5,12 @@ import MemoryLensCore
 enum Text {
     nonisolated(unsafe) static var rawBytes = false
 
-    static func bytes(_ value: UInt64?) -> String {
+    static func bytes(_ value: UInt64?, precise: Bool = false) -> String {
         guard let value else { return "—" }
         if rawBytes { return String(value) }
         let units: [(UInt64, String)] = [(1 << 40, "TiB"), (1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")]
         for (scale, unit) in units where value >= scale {
-            return String(format: "%.1f %@", Double(value) / Double(scale), unit)
+            return String(format: precise ? "%.2f %@" : "%.1f %@", Double(value) / Double(scale), unit)
         }
         return "\(value) B"
     }
@@ -68,7 +68,11 @@ enum JSON {
         let physical = system.physical
         return [
             "totalBytes": physical.total,
-            "usedBytes": physical.total - physical.free,
+            "usedBytes": physical.used,
+            "appMemoryBytes": value(physical.appMemory),
+            "cachedFilesBytes": value(physical.cachedFiles),
+            "purgeableBytes": value(physical.purgeable),
+            "reusableBytes": value(physical.reusable),
             "pressure": nullable(system.pressure?.id),
             "categories": RAMCategory.all.map { category in
                 let bytes = category.bytes(physical)
@@ -132,7 +136,7 @@ enum JSON {
             "date": date(snapshot.date),
             "metric": metric.id,
             "processCount": snapshot.processCount,
-            "groupCount": snapshot.groups.count,
+            "groupCount": snapshot.processGroupCount,
             "compressedTotalBytes": snapshot.compressedTotal,
             "footprintTotalBytes": snapshot.footprintTotal,
             "missingCompressedCount": snapshot.missingCompressedCount,

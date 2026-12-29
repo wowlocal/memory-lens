@@ -5,7 +5,8 @@
 /// calls it may make. Changing the meaning of an existing field needs a new `prologue`.
 public enum Wire {
     public static let prologue = Array("memory-lens/2".utf8)
-    public static let revision: UInt64 = 4
+    public static let revision: UInt64 = 5
+    public static let controlRevision: UInt64 = 5
     /// Agents before this one know neither the disk calls nor the core and graphics topics.
     public static let diskRevision: UInt64 = 3
     /// Agents before this one do not tell which coding agents work on their machine.
@@ -146,6 +147,7 @@ public enum ClientMessage: Equatable, Sendable {
     case disk(request: UInt64, path: String, limit: UInt32, refresh: Bool)
     /// A day by minutes, or a month by quarters of an hour; only points after the given minute.
     case history(request: UInt64, isLong: Bool, after: UInt32)
+    case control(request: UInt64, ControlCommand)
     #if os(macOS)
     /// Ask an already running Mac app to show the local review sheet only.
     case showSnapshotReview(request: UInt64)
@@ -208,6 +210,10 @@ public enum ClientMessage: Equatable, Sendable {
             writer.byte(11)
             writer.varint(request)
         #endif
+        case let .control(request, command):
+            writer.byte(12)
+            writer.varint(request)
+            command.write(to: &writer)
         case let .unknown(type):
             writer.byte(type)
         }
@@ -246,6 +252,7 @@ public enum ClientMessage: Equatable, Sendable {
             self = .showSnapshotReview(request: try reader.varint())
             guard reader.remaining == 0 else { throw WireError.malformed }
         #endif
+        case 12: self = .control(request: try reader.varint(), try ControlCommand(from: &reader))
         default: self = .unknown(type)
         }
     }
@@ -279,6 +286,8 @@ public enum AgentMessage: Sendable {
     case history(request: UInt64, History)
     /// Sent when it changes.
     case work(WorkReport)
+    case controlStatus(ControlStatus)
+    case control(request: UInt64, ControlReply)
     case unknown(UInt8)
 
     public func encoded() -> [UInt8] {
@@ -336,6 +345,13 @@ public enum AgentMessage: Sendable {
         case let .work(report):
             writer.byte(13)
             report.write(to: &writer)
+        case let .controlStatus(status):
+            writer.byte(14)
+            status.write(to: &writer)
+        case let .control(request, reply):
+            writer.byte(15)
+            writer.varint(request)
+            reply.write(to: &writer)
         case let .unknown(type):
             writer.byte(type)
         }
@@ -372,6 +388,8 @@ public enum AgentMessage: Sendable {
         case 11: self = .disk(request: try reader.varint(), try DiskReply(from: &reader))
         case 12: self = .history(request: try reader.varint(), try History(from: &reader))
         case 13: self = .work(try WorkReport(from: &reader))
+        case 14: self = .controlStatus(try ControlStatus(from: &reader))
+        case 15: self = .control(request: try reader.varint(), try ControlReply(from: &reader))
         default: self = .unknown(type)
         }
     }
@@ -483,6 +501,14 @@ public struct SystemSample: Equatable, Sendable {
     public var wired: UInt64
     public var files: UInt64
     public var free: UInt64
+    /// macOS detail counters already included in physical memory. Older agents omit both.
+    public var purgeable: UInt64?
+    public var reusable: UInt64?
+    /// File pages and free pages are disjoint on the wire, on both macOS and Linux.
+    public var memoryUsed: UInt64 {
+        let resident = total - min(total, free)
+        return resident - min(resident, files)
+    }
     /// 1 normal, 2 elevated, 4 critical: the values macOS uses.
     public var pressure: UInt8?
     public var swapUsed: UInt64?
@@ -503,7 +529,8 @@ public struct SystemSample: Equatable, Sendable {
     public var gpus: [GPUSample]
 
     public init(uptimeMilliseconds: UInt64, total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64,
-                files: UInt64, free: UInt64, pressure: UInt8? = nil, swapUsed: UInt64? = nil, swapTotal: UInt64? = nil,
+                files: UInt64, free: UInt64, purgeable: UInt64? = nil, reusable: UInt64? = nil,
+                pressure: UInt8? = nil, swapUsed: UInt64? = nil, swapTotal: UInt64? = nil,
                 swapIns: UInt64 = 0, swapOuts: UInt64 = 0, cpu: UInt64? = nil, load: UInt64? = nil,
                 diskTotal: UInt64? = nil, diskFree: UInt64? = nil, diskReclaimable: UInt64? = nil, gpus: [GPUSample] = []) {
         self.uptimeMilliseconds = uptimeMilliseconds
@@ -513,6 +540,8 @@ public struct SystemSample: Equatable, Sendable {
         self.wired = wired
         self.files = files
         self.free = free
+        self.purgeable = purgeable
+        self.reusable = reusable
         self.pressure = pressure
         self.swapUsed = swapUsed
         self.swapTotal = swapTotal

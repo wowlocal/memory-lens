@@ -35,6 +35,9 @@ package struct PhysicalMemory: Equatable, Sendable {
     package let files: UInt64
     package let other: UInt64
     package let free: UInt64
+    /// Supplemental macOS counters, not extra segments of the physical memory bar.
+    package private(set) var purgeable: UInt64?
+    package private(set) var reusable: UInt64?
 
     package init?(
         total: UInt64,
@@ -63,13 +66,22 @@ package struct PhysicalMemory: Equatable, Sendable {
 
 extension PhysicalMemory {
     /// Bytes of each category. `other` is what they leave of the installed memory.
-    package init?(total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64, files: UInt64, free: UInt64) {
+    package init?(total: UInt64, anonymous: UInt64, compressed: UInt64, wired: UInt64, files: UInt64, free: UInt64,
+                  purgeable: UInt64? = nil, reusable: UInt64? = nil) {
         self.init(total: total, pageSize: 1, anonymousPages: anonymous, compressorPages: compressed, wiredPages: wired,
                   filePages: files, freePages: free, speculativePages: 0)
+        // A separately sampled or stale detail must not invalidate the main reading.
+        self.purgeable = purgeable.flatMap { $0 <= anonymous ? $0 : nil }
+        self.reusable = reusable.flatMap { $0 <= anonymous ? $0 : nil }
     }
 
-    /// Memory that cannot be had back just by dropping cached files.
+    /// Activity Monitor's Memory Used. File-backed pages already include speculative reads.
+    /// Some anonymous pages can be reclaimed too, but still count here while resident.
     package var used: UInt64 { total - free - files }
+
+    /// Activity Monitor includes purgeable pages in both Memory Used and Cached Files.
+    package var cachedFiles: UInt64? { purgeable.map { files + $0 } }
+    package var appMemory: UInt64? { purgeable.map { anonymous - $0 } }
 }
 
 package struct SystemMemory: Sendable {
@@ -94,7 +106,7 @@ package struct SystemMemory: Sendable {
     package init?(_ sample: SystemSample) {
         guard let physical = PhysicalMemory(
             total: sample.total, anonymous: sample.anonymous, compressed: sample.compressed, wired: sample.wired,
-            files: sample.files, free: sample.free
+            files: sample.files, free: sample.free, purgeable: sample.purgeable, reusable: sample.reusable
         ) else { return nil }
         self.init(physical: physical, pressure: sample.pressure.flatMap { Pressure(rawValue: UInt32($0)) },
                   swapUsed: sample.swapUsed, swapIns: sample.swapIns, swapOuts: sample.swapOuts,
@@ -105,7 +117,7 @@ package struct SystemMemory: Sendable {
     package static func read() -> Self? {
         guard let memory = DarwinCounters.memory(), let physical = PhysicalMemory(
             total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed, wired: memory.wired,
-            files: memory.files, free: memory.free
+            files: memory.files, free: memory.free, purgeable: memory.purgeable, reusable: memory.reusable
         ) else { return nil }
         return Self(
             physical: physical, pressure: DarwinCounters.pressure().flatMap { Pressure(rawValue: UInt32($0)) },

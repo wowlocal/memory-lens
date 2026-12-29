@@ -110,7 +110,7 @@ struct CLI {
 
         let physical = system.physical
         print("Memory pressure  \(system.pressure?.id ?? "unknown")")
-        print("RAM              \(Text.bytes(physical.total - physical.free)) used of \(Text.bytes(physical.total))")
+        print("RAM              \(Text.bytes(physical.used, precise: true)) used of \(Text.bytes(physical.total))")
         printRAMCategories(physical, indent: "  ")
         print("Swap             \(Text.bytes(system.swapUsed)) on disk")
         print("")
@@ -123,9 +123,16 @@ struct CLI {
         let system = try sampling.system()
         if options.json { emit(JSON.ram(system)); return ExitCode.success }
         let physical = system.physical
-        print("\(Text.bytes(physical.total - physical.free)) used of \(Text.bytes(physical.total)) · pressure \(system.pressure?.id ?? "unknown")")
+        print("\(Text.bytes(physical.used, precise: true)) used of \(Text.bytes(physical.total)) · pressure \(system.pressure?.id ?? "unknown")")
         printRAMCategories(physical, indent: "")
-        print("Files in RAM include cache; macOS can reclaim part of it.")
+        print("Memory used excludes free memory and files in RAM.")
+        if let app = physical.appMemory, let cached = physical.cachedFiles, let purgeable = physical.purgeable {
+            print("App Memory       \(Text.bytes(app, precise: true))")
+            print("Cached Files     \(Text.bytes(cached, precise: true)) (includes \(Text.bytes(purgeable, precise: true)) of purgeable memory also counted as used)")
+        }
+        if let reusable = physical.reusable {
+            print("Reusable         \(Text.bytes(reusable, precise: true)) (already counted in uncompressed data)")
+        }
         return ExitCode.success
     }
 
@@ -476,7 +483,7 @@ struct CLI {
 
 enum AppLocator {
     static var version: String {
-        appURL().flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String } ?? "4.2.3"
+        appURL().flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String } ?? "4.3.0"
     }
 
     /// The app this CLI ships in, a `Tyto.app` beside it, or the one LaunchServices knows.

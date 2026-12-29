@@ -79,6 +79,8 @@ public struct SystemFrameEncoder: Sendable {
     private var names: [String] = []
     private var time: UInt64 = 0
     private var reclaimable: UInt64?
+    private var purgeable: UInt64?
+    private var reusable: UInt64?
 
     public init() {}
 
@@ -93,6 +95,8 @@ public struct SystemFrameEncoder: Sendable {
             names = fields.names
             time = 0
             reclaimable = nil
+            purgeable = nil
+            reusable = nil
         }
         var changed = fields.values.indices.filter { index in
             let old = sent[index], new = fields.values[index]
@@ -109,7 +113,12 @@ public struct SystemFrameEncoder: Sendable {
         // same number of blocks (for example after emptying the Trash).
         let extra = sample.diskReclaimable.map { $0 >> 12 }
         let hasEstimateUpdate = extra != reclaimable
-        guard isFirst || always || !changed.isEmpty || hasEstimateUpdate else { return nil }
+        // The extra counters describe existing pages. Keep them out of the physical sum
+        // and don't wake an idle overview just because a page changed its reclaim policy.
+        let purgeablePages = sample.purgeable.map { $0 >> 12 }
+        let reusablePages = sample.reusable.map { $0 >> 12 }
+        let hasRAMUpdate = purgeablePages != purgeable || reusablePages != reusable
+        guard isFirst || always || !changed.isEmpty || hasEstimateUpdate || (!isCoarse && hasRAMUpdate) else { return nil }
         // If a packet is already going out (including a heartbeat), keep the
         // free-space counter exact. Values follow the mask in field order.
         let disk = SystemFields.diskFree
@@ -120,7 +129,7 @@ public struct SystemFrameEncoder: Sendable {
         var writer = WireWriter()
         // Earlier readers test bit 0 and stop after the last GPU. Keep all
         // field offsets intact and append a trailer only when it changes.
-        writer.byte((isFirst ? 1 : 0) | (hasEstimateUpdate ? 2 : 0))
+        writer.byte((isFirst ? 1 : 0) | (hasEstimateUpdate ? 2 : 0) | (hasRAMUpdate ? 4 : 0))
         writer.varint(sample.uptimeMilliseconds - min(time, sample.uptimeMilliseconds))
         time = sample.uptimeMilliseconds
         if isFirst {
@@ -138,6 +147,12 @@ public struct SystemFrameEncoder: Sendable {
             writer.optional(extra)
             reclaimable = extra
         }
+        if hasRAMUpdate {
+            writer.optional(purgeablePages)
+            writer.optional(reusablePages)
+            purgeable = purgeablePages
+            reusable = reusablePages
+        }
         return SystemFrame(bytes: writer.bytes)
     }
 }
@@ -146,6 +161,8 @@ public struct SystemFrameDecoder: Sendable {
     private var fields = SystemFields()
     private var time: UInt64 = 0
     private var reclaimable: UInt64?
+    private var purgeable: UInt64?
+    private var reusable: UInt64?
 
     public init() {}
 
@@ -169,13 +186,20 @@ public struct SystemFrameDecoder: Sendable {
             guard value < 1 << 50 else { throw WireError.malformed }
             fields.values[index] = value
         }
-        if flags & 2 != 0 {
+        func optionalBytes() throws -> UInt64? {
             let pages = try reader.optional()
             guard (pages ?? 0) < 1 << 50 else { throw WireError.malformed }
-            reclaimable = pages.map { $0 << 12 }
+            return pages.map { $0 << 12 }
+        }
+        if flags & 2 != 0 { reclaimable = try optionalBytes() }
+        if flags & 4 != 0 {
+            purgeable = try optionalBytes()
+            reusable = try optionalBytes()
         }
         var sample = fields.sample(uptimeMilliseconds: time)
         sample.diskReclaimable = reclaimable
+        sample.purgeable = purgeable
+        sample.reusable = reusable
         return sample
     }
 }

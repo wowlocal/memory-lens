@@ -24,6 +24,10 @@ package struct MachineStatus: Equatable, Sendable {
                 return Self(level: .elevated, title: "В очереди \(waiting)",
                             help: "Активных сеансов — \(active). Заявок на занятые ресурсы в очереди — \(waiting)." + limited)
             }
+            if active == 0, !work.activeBuilds.isEmpty {
+                return Self(level: .normal, title: Format.plural(work.activeBuilds.count, "сборка", "сборки", "сборок"),
+                            help: "Сборки видны по процессам. На этом компьютере активных агентов не найдено." + limited)
+            }
             return Self(level: active == 0 ? nil : .normal, title: active == 0 ? "Нет активных агентов" : running,
                         help: "Активных сеансов — \(active). Очереди за ресурсами нет." + limited)
         }

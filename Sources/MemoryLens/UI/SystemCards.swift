@@ -87,7 +87,9 @@ final class RAMBarView: NSView, NSViewToolTipOwner {
             return ""
         }
         let segment = RAMSegment.all[raw]
-        return "\(terms.title(segment.category)) · \(Format.bytes(segment.bytes(memory)))\n\(terms.explanation(segment.category))"
+        let hint = segment.category.id == "anonymous" ? terms.dataNote(memory) : nil
+        let detail = hint ?? terms.explanation(segment.category)
+        return "\(terms.title(segment.category)) · \(Format.bytes(segment.bytes(memory)))\n\(detail)"
     }
 }
 
@@ -138,7 +140,11 @@ final class LegendItemView: NSView {
 
     func setTerms(_ terms: MemoryTerms) {
         title = terms.title(category)
-        compactTitle = terms.isLinux && category.id == "compressed" ? "Сжатый swap" : category.shortTitle
+        compactTitle = switch category.id {
+        case "compressed" where terms.isLinux: "Сжат. swap"
+        case "wired": terms.isLinux ? title : "Закрепл."
+        default: category.shortTitle
+        }
         caption.show(title)
         titleWidth = caption.intrinsicContentSize.width
         toolTip = terms.explanation(category)
@@ -157,13 +163,19 @@ final class LegendItemView: NSView {
     override func layout() {
         super.layout()
         let width = max(0, bounds.width - 16)
-        caption.show(width < titleWidth ? compactTitle : title)
+        caption.show(width < titleWidth + 6 ? compactTitle : title)
+        let size: CGFloat = width < 76 ? 13 : 15
+        if value.font?.pointSize != size { value.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold) }
         caption.frame = NSRect(x: 16, y: 0, width: width, height: 14)
         value.frame = NSRect(x: 16, y: 15, width: width, height: 19)
     }
 
-    func update(_ bytes: UInt64) {
-        let text = Format.bytes(bytes)
+    func update(_ memory: PhysicalMemory, terms: MemoryTerms) {
+        if category.id == "anonymous" {
+            toolTip = terms.dataNote(memory) ?? terms.explanation(category)
+            setAccessibilityHelp(toolTip)
+        }
+        let text = Format.bytes(category.bytes(memory))
         guard value.stringValue != text else { return }
         value.stringValue = text
         setAccessibilityValue(text)
@@ -171,15 +183,16 @@ final class LegendItemView: NSView {
 }
 
 final class RAMCardView: NSView {
+    private let title = NSTextField.label("Физическая RAM", size: 15, weight: .semibold)
     private let summary = NSTextField.label("Читаем счётчики RAM…", size: 12, color: .secondaryLabelColor, monospacedDigits: true)
     private let bar = RAMBarView()
     private let legend = RAMSegment.all.map { LegendItemView(segment: $0) }
-    private let note = NSTextField.label(MemoryTerms.mac.filesNote, size: 11, color: .tertiaryLabelColor)
+    private let note = NSTextField.label(size: 11, color: .secondaryLabelColor, monospacedDigits: true)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        let title = NSTextField.label("Физическая RAM", size: 15, weight: .semibold)
         title.setAccessibilityRole(.staticText)
+        title.setAccessibilityLabel("Физическая RAM")
         summary.alignment = .right
         summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // A single unbreakable caption used to expand a 980 pt window
@@ -225,10 +238,14 @@ final class RAMCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layout() {
+        title.show(bounds.width < 345 ? "RAM" : "Физическая RAM")
+        super.layout()
+    }
+
     func setTerms(_ terms: MemoryTerms) {
         guard terms != bar.terms else { return }
         bar.terms = terms
-        note.stringValue = terms.filesNote
         legend.forEach { $0.setTerms(terms) }
     }
 
@@ -241,9 +258,10 @@ final class RAMCardView: NSView {
     }
 
     func update(_ memory: PhysicalMemory) {
-        summary.show("\(Format.bytes(memory.total - memory.free)) занято из \(Format.bytes(memory.total))")
+        summary.show("Занято \(ResourceReading.part(memory.used, of: memory.total, precise: true))")
+        note.show(bar.terms.filesNote(memory))
         bar.update(memory)
-        for (segment, item) in zip(RAMSegment.all, legend) { item.update(segment.bytes(memory)) }
+        for item in legend { item.update(memory, terms: bar.terms) }
     }
 }
 

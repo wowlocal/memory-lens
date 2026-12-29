@@ -73,7 +73,8 @@ public final class HostSampler {
         if let busy { gpus[0].utilization = UInt64((busy * 100).rounded()) }
         return SystemSample(
             uptimeMilliseconds: now, total: memory.total, anonymous: memory.anonymous, compressed: memory.compressed,
-            wired: memory.wired, files: memory.files, free: memory.free, pressure: DarwinCounters.pressure(),
+            wired: memory.wired, files: memory.files, free: memory.free,
+            purgeable: memory.purgeable, reusable: memory.reusable, pressure: DarwinCounters.pressure(),
             swapUsed: memory.swapUsed, swapTotal: memory.swapTotal, swapIns: memory.swapIns, swapOuts: memory.swapOuts,
             cpu: rates?.total, load: loadAverage(),
             diskTotal: disk?.total, diskFree: disk?.free, gpus: gpus
@@ -99,7 +100,8 @@ public final class HostSampler {
             return WireProcess(
                 pid: record.pid, parent: record.parent, identity: record.path ?? record.name,
                 footprint: record.footprint ?? other?.footprint, compressed: record.compressed ?? other?.compressed,
-                cpu: detailed?.rates[record.pid] ?? (record.cpuNanoseconds == nil ? otherLoads[record.pid] : rates[record.pid])
+                cpu: detailed?.rates[record.pid] ?? (record.cpuNanoseconds == nil ? otherLoads[record.pid] : rates[record.pid]),
+                startID: record.pid > 1 && record.pid != getpid() ? record.started : nil
             )
         }
     }

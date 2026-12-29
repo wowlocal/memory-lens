@@ -162,7 +162,7 @@ final class AgentsViewController: NSViewController {
 
         agents.show(board.agents.map(WorkRow.init), and: board.leftovers.map(WorkRow.init), titled: "Осталось без агента",
                     placeholder: "Сейчас агентов нет.")
-        resources.show(board.resources.map(WorkRow.init), placeholder: "Нет активных аренд, симуляторов или портов агентов.\n\nЗагрузка слева считается по процессам. Прочерк означает, что замера нет. Если агент не назвал задачу, показана его папка.\n\nАренда появится, когда агент запросит её на компьютере, где работает.")
+        resources.show(board.resources.map(WorkRow.init), placeholder: "Сейчас на этом компьютере не видно сборок, аренд, симуляторов и портов агентов.\n\nПри запуске через Rex или SSH смотрите сборку на том компьютере, где она выполняется. Имя задачи появится, если агент его передал.")
     }
 
     private func showEmpty(isKnown: Bool) {

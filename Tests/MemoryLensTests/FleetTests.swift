@@ -1,5 +1,5 @@
 import Foundation
-import LensAgentCore
+@testable import LensAgentCore
 import LensWire
 import Network
 import Testing
@@ -90,6 +90,43 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
     }
 
     #if os(macOS)
+    @Test func controlStartsOffAndTerminalDecisionsReachAnOpenWindow() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let agent = try TestAgent("Control", directory: directory.path)
+        defer { agent.stop() }
+        let fleet = try makeFleet("Requesting Mac")
+        defer { fleet.isActive = false }
+        let machine = try await fleet.pair(try agent.link())
+        fleet.opened = [machine.id: .memory]
+        try await eventually("viewer has a process list") { machine.control != nil && machine.snapshot != nil }
+        let connection = try #require(machine.link)
+        #expect(machine.control == ControlStatus())
+        #expect(machine.snapshot?.groups.flatMap(\.processes).allSatisfy { $0.controlTarget == nil } == true)
+        try await machine.askForControl(.processes)
+        guard case let .pending(code) = machine.control?.processes else { Issue.record("missing local request"); return }
+        #expect(machine.control?.files == .off)
+        let temporaryState = ["--state", directory.path]
+        try AgentCommand.control(.init(["control", "allow", code] + temporaryState))
+        try await eventually("grant and refreshed identities") {
+            machine.control?.processes.granted == true && machine.snapshot?.groups.flatMap(\.processes).contains { $0.controlTarget != nil } == true
+        }
+        #expect(machine.link === connection)
+        try await machine.askForControl(.files)
+        guard case let .pending(files) = machine.control?.files else { Issue.record("missing file request"); return }
+        #expect(files != code)
+        try AgentCommand.control(.init(["control", "deny", files] + temporaryState))
+        try AgentCommand.control(.init(["control", "revoke", code] + temporaryState))
+        machine.refresh()
+        try await eventually("both rights closed") {
+            machine.control?.files == .denied && machine.control?.processes == .denied
+                && machine.snapshot?.groups.flatMap(\.processes).allSatisfy { $0.controlTarget == nil } == true
+        }
+        #expect(machine.link === connection)
+        fleet.isActive = false
+        #expect(machine.control == nil)
+    }
+
     @Test func aHiddenComputerListDoesNotConnectOrDisturbAnOpenMachine() async throws {
         let a = try TestAgent("A"), b = try TestAgent("B")
         defer { a.stop(); b.stop() }

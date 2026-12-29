@@ -1,5 +1,7 @@
 import AppKit
+import LensWire
 import MemoryLensCore
+import MemoryLensFleet
 
 /// Thin capsule showing a group's share. Layer-only; the fill animates on in-place updates.
 final class ShareBarView: NSView {
@@ -98,8 +100,7 @@ final class GroupCellView: NSTableCellView {
             detail.show(group.id == "cpu.kernel" ? "оценка" : group.id == "cpu.rest" ? "разница" : "завершены")
         } else {
             detail.show(!metric.isMemory ? Format.bytes(group.physical ?? group.footprint)
-                : group.processes.isEmpty ? "не программы"
-                    : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count))
+                : showShare && amount != nil ? Format.percent(fraction) : Format.processes(group.processes.count))
         }
         bar.color = metric.color
         bar.setFraction(fraction, animated: animated)
@@ -268,8 +269,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Asks to terminate every process of a group; `force` sends SIGKILL.
     var onTerminateGroup: ((ProcessGroup, _ force: Bool) -> Void)?
 
-    /// Files and signals reach only this Mac.
+    /// Finder actions remain local, even on a Mac with process controls.
     var isLocal = true
+    var remotePermission: ControlPermission?
 
     private enum Row: Equatable {
         case header, section(GroupListSections.Band), group(ProcessGroup.ID), waiting(String)
@@ -339,8 +341,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         metricTotal = list.total
         isSearching = list.isSearching
         bands = list.bands
-        headerDetail = metric.isMemory || metricTotal > 0
-            ? "\(metric.isMemory ? "занято" : "всего") \(metric.format(metricTotal))" : ""
+        headerDetail = metric.isMemory ? "По процессам \(metric.format(metricTotal))"
+            : metricTotal > 0 ? "всего \(metric.format(metricTotal))" : ""
         updateRows(revealSelection: revealSelection, forceReload: metricChanged)
     }
 
@@ -465,6 +467,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     private func configure(_ view: NSView?, row: Int, animated: Bool) {
         if let header = view as? SidebarHeaderView {
             header.title.stringValue = isSearching ? "Результаты" : "Группы"
+            header.detail.toolTip = metric.isMemory && !isSearching ? "Доли групп рассчитаны от суммы по процессам." : nil
             header.detail.stringValue = isSearching
                 ? Format.plural(groups.count, "группа", "группы", "групп")
                 : headerDetail
@@ -516,24 +519,28 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let name = menu.addItem(withTitle: "Скопировать название", action: #selector(copyText(_:)), keyEquivalent: "")
         name.representedObject = group.name
         name.target = self
-        guard isLocal else { return }
+        guard isLocal || remotePermission != nil else { return }
         menu.addItem(.separator())
+        if !isLocal, let permission = remotePermission, !permission.granted {
+            let ask = menu.addItem(withTitle: permission.actionTitle, action: #selector(terminateGroup(_:)), keyEquivalent: "")
+            ask.representedObject = group
+            ask.target = self
+            return
+        }
         let processes = Format.processes(group.processes.count)
         let quit = menu.addItem(withTitle: "Завершить группу (\(processes))…",
                                 action: #selector(terminateGroup(_:)), keyEquivalent: "")
-        quit.representedObject = group.id
+        quit.representedObject = group
         quit.target = self
         let force = menu.addItem(withTitle: "Завершить группу принудительно…",
                                  action: #selector(terminateGroup(_:)), keyEquivalent: "")
-        force.representedObject = group.id
+        force.representedObject = group
         force.target = self
         force.tag = 1
     }
 
     @objc private func terminateGroup(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let group = groupsByID[id] else {
-            return
-        }
+        guard let group = sender.representedObject as? ProcessGroup else { return }
         onTerminateGroup?(group, sender.tag == 1)
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import LensWire
 import MemoryLensCore
 import MemoryLensFleet
 
@@ -8,6 +9,7 @@ private extension NSToolbarItem.Identifier {
     static let refresh = Self("refresh")
     static let search = Self("search")
     static let sections = Self("sections")
+    static let control = Self("remoteControl")
 }
 
 /// Keep the entire name on NSWindow for the Window menu, accessibility
@@ -227,6 +229,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         detail.loadCard.onNeedHistory = { [weak self] in self?.loadHistory($0) }
         detail.configurePanel = { [weak self, monitor] panel in
             panel.configure(isLocal: monitor.isLocal) { [monitor] in await monitor.inspect($0) }
+            panel.remotePermission = self?.machine?.control?.processes
             panel.onTerminate = { [weak self] processes, group, force in
                 self?.confirmTermination(processes, groupName: group.name, force: force)
             }
@@ -235,6 +238,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         applyTerms()
         for list in [memoryList, cpuList, gpuList] {
             list.isLocal = monitor.isLocal
+            list.remotePermission = machine?.control?.processes
             list.onSelect = { [weak self, weak list] id in
                 guard let self, list === sidebar, section.listsPrograms, displayedList?.metric == metric else { return }
                 selectedGroupID = id
@@ -246,6 +250,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             list.onTerminateGroup = { [weak self] group, force in
                 self?.confirmTermination(group.processes, groupName: group.name, force: force)
             }
+        }
+        machine?.onControl = { [weak self] in
+            guard let self else { return }
+            let permission = self.machine?.control?.processes
+            self.detail.setProcessPermission(permission)
+            for list in [self.memoryList, self.cpuList, self.gpuList] { list.remotePermission = permission }
         }
         (monitor as? MemoryMonitor)?.onCapacity = { [weak self] in
             guard let self else { return }
@@ -436,14 +446,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         if let snapshot, section.listsPrograms || machine == nil {
             parts.append(Format.processes(snapshot.processCount))
-            parts.append(Format.plural(snapshot.groups.count, "группа", "группы", "групп"))
+            parts.append(Format.plural(snapshot.processGroupCount, "группа", "группы", "групп"))
         }
         if let cpu = machine?.cpuUse { parts.append("CPU \(Format.percent((cpu * 100).rounded() / 100))") }
         if let gpu = machine?.gpuUse { parts.append("GPU \(Format.percent(gpu))") }
         let subtitle = parts.isEmpty ? section.title : parts.joined(separator: " · ")
         let compact: String
         if let snapshot, section.listsPrograms || machine == nil {
-            compact = Format.processes(snapshot.processCount) + " · " + Format.plural(snapshot.groups.count, "группа", "группы", "групп")
+            compact = Format.processes(snapshot.processCount) + " · " + Format.plural(snapshot.processGroupCount, "группа", "группы", "групп")
         } else if let machine, !machine.isOnline {
             compact = machine.stateText
         } else {
@@ -705,6 +715,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Termination
 
     private func confirmTermination(_ processes: [ProcessMemory], groupName: String, force: Bool) {
+        if let machine, let window {
+            RemoteTermination.confirm(processes, group: groupName, on: machine, over: window, force: force)
+            return
+        }
         guard monitor.isLocal, let window, !processes.isEmpty else { return }
         let targets = processes.filter { ProcessTerminator.protectionReason($0.id) == nil }
         guard !targets.isEmpty else {
@@ -844,7 +858,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             menuItem.title = sidebarItem.isCollapsed ? "Показать боковую панель" : "Скрыть боковую панель"
             return true
         case #selector(terminateSelection(_:)), #selector(forceTerminateSelection(_:)):
-            return monitor.isLocal && section.listsPrograms && detail.processPanel.terminationTargets != nil
+            return (monitor.isLocal || machine?.control?.processes.granted == true) && section.listsPrograms
+                && detail.processPanel.terminationTargets != nil
         default: break
         }
         return true
@@ -863,10 +878,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Toolbar
 
+    @objc private func showControl(_ sender: Any?) {
+        guard let machine, let window else { return }
+        RemoteControlView.show(machine, over: window)
+    }
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // The toolbar belongs to the window. Tracking the split divider
         // here moved the control under the pointer when the sidebar closed.
-        [.flexibleSpace, .listToggle, .sections, .flexibleSpace, .pressure, .refresh, .search]
+        var items: [NSToolbarItem.Identifier] = [.flexibleSpace, .listToggle, .sections, .flexibleSpace, .pressure, .refresh]
+        if machine != nil { items.append(.control) }
+        return items + [.search]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -906,6 +928,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.toolTip = "Обновить системные счётчики и список процессов (⌘R)"
             item.target = self
             item.action = #selector(refresh(_:))
+            return item
+        case .control:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Права управления"
+            item.toolTip = "Завершение процессов и удаление файлов на этом компьютере"
+            item.image = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: item.label)
+            item.target = self
+            item.action = #selector(showControl(_:))
             return item
         case .search:
             let item = NSSearchToolbarItem(itemIdentifier: identifier)

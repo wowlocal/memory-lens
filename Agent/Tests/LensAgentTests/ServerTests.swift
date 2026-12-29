@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import LensAgentCore
+@testable import LensDisk
 @testable import LensSampling
 @testable import LensWire
 
@@ -71,9 +72,9 @@ private final class Client {
     private var waiting: [AgentMessage] = []
 
     /// Greets the agent. Its answer waits in `next`.
-    func handshake(agent: [UInt8], identity: IdentityKey, token: [UInt8]? = nil, known: [UInt8] = []) throws {
+    func handshake(agent: [UInt8], identity: IdentityKey, token: [UInt8]? = nil, known: [UInt8] = [], revision: UInt64 = 1) throws {
         var initiator = NoiseInitiator(identity: identity, remote: agent)
-        let hello = ClientMessage.hello(revision: 1, name: "tester", token: token, known: known)
+        let hello = ClientMessage.hello(revision: revision, name: "tester", token: token, known: known)
         let greeting = try initiator.start(payload: hello.encoded())
         write([UInt8(greeting.count >> 8), UInt8(greeting.count & 255)] + greeting)
         var answer: [UInt8] = []
@@ -112,17 +113,98 @@ private final class Client {
 }
 
 extension Client {
-    static func paired(with agent: RunningAgent, identity: IdentityKey = IdentityKey(), token: [UInt8]? = nil) throws -> Client {
+    static func paired(with agent: RunningAgent, identity: IdentityKey = IdentityKey(), token: [UInt8]? = nil,
+                       revision: UInt64 = 1) throws -> Client {
         let client = try Client(port: agent.port)
-        try client.handshake(agent: agent.key, identity: identity, token: try token ?? agent.store.invite().token)
+        try client.handshake(agent: agent.key, identity: identity, token: try token ?? agent.store.invite().token, revision: revision)
         guard case let .welcome(info)? = try client.next() else { throw AgentError("not welcomed") }
         #expect(info.name == "test" && info.port == agent.port)
         return client
+    }
+
+    func action(_ id: UInt64, _ command: ControlCommand) throws -> ControlReply {
+        try send(.control(request: id, command))
+        let reply: ControlReply? = try first { message in
+            guard case let .control(request, result) = message, request == id else { return nil }
+            return result
+        }
+        return try #require(reply, "No reply to control request \(id)")
     }
 }
 
 @Suite(.serialized) struct ServerTests {
     #if os(macOS)
+    @Test func processRightsAreExplicitLocalAndSpecificToOneDevice() throws {
+        let server = try RunningAgent()
+        defer { server.stop() }
+        let identity = IdentityKey()
+        let client = try Client.paired(with: server, identity: identity, revision: Wire.revision)
+        let observer = try Client.paired(with: server, revision: Wire.revision)
+        try observer.send(.subscribe(.init()))
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["120"]
+        try child.run()
+        defer { if child.isRunning { child.terminate() }; child.waitUntilExit() }
+        let pid = child.processIdentifier
+        let start = try #require(KernelProcesses.read().first(where: { $0.pid == pid })?.started)
+        let action = ControlCommand.terminate([ProcessTarget(pid: pid, startID: start)], force: false)
+        #expect(try client.action(1, action) == .failure(.denied))
+        #expect(try client.action(2, .ask(.processes)) == .done)
+        #expect(try client.action(3, action) == .failure(.denied))
+        let entry = try #require(try server.store.controlEntries().first)
+        #expect(entry.client == identity.publicKey)
+        try server.store.decideControl(id: entry.id, allow: true)
+        // The permission is pushed even when the viewer has no active streams.
+        let status: ControlStatus? = try client.first { if case let .controlStatus(value) = $0 { value } else { nil } }
+        #expect(status?.processes.granted == true)
+        #expect(try observer.action(4, action) == .failure(.denied))
+        #expect(try client.action(5, .preview("/Users/test/file")) == .failure(.denied))
+        #expect(child.isRunning)
+        try client.send(.subscribe(.init([.processes: 3000])))
+        let frame: ProcessFrame? = try client.first { if case let .processes(value) = $0 { value } else { nil } }
+        var decoder = ProcessFrameDecoder()
+        try decoder.apply(#require(frame))
+        #expect(decoder.processes.first { $0.pid == pid }?.startID == start)
+        #expect(try client.action(6, action) == .processes([pid: .exited]))
+        try server.store.decideControl(id: entry.id, allow: false)
+        #expect(try client.action(7, action) == .failure(.denied))
+    }
+
+    @Test func deletionRightsNeedAnUnexpiredOneUsePreviewOnTheSameConnection() throws {
+        let server = try RunningAgent()
+        defer { server.stop() }
+        let identity = IdentityKey()
+        let client = try Client.paired(with: server, identity: identity, revision: Wire.revision)
+        let other = try Client.paired(with: server, identity: identity, revision: Wire.revision)
+        try other.send(.subscribe(.init()))
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let folder = home.appendingPathComponent("TytoTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("remove-me")
+        try Data([1]).write(to: file)
+        let preview = ControlCommand.preview(file.path)
+        #expect(try client.action(1, preview) == .failure(.denied))
+        #expect(try client.action(2, .ask(.files)) == .done)
+        let entry = try #require(try server.store.controlEntries().first)
+        try server.store.decideControl(id: entry.id, allow: true, root: DeletionRoot(path: folder.path, home: home.path))
+        guard case let .preview(first) = try client.action(3, preview) else { Issue.record("missing preview"); return }
+        #expect(try client.action(4, .delete(ticket: first.ticket)) == .failure(.expired))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        guard case let .preview(final) = try client.action(5, preview) else { Issue.record("missing preview"); return }
+        Thread.sleep(forTimeInterval: 4.1)
+        #expect(try other.action(6, .delete(ticket: final.ticket)) == .failure(.expired))
+        #expect(try client.action(7, .delete(ticket: final.ticket)) == .done)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        try Data([2]).write(to: file)
+        #expect(try client.action(8, .delete(ticket: final.ticket)) == .failure(.expired))
+        guard case let .preview(last) = try client.action(9, preview) else { Issue.record("missing preview"); return }
+        try server.store.decideControl(id: entry.id, allow: false)
+        #expect(try client.action(10, .delete(ticket: last.ticket)) == .failure(.denied))
+        #expect(try Data(contentsOf: file) == Data([2]))
+    }
+
     @Test func snapshotReviewIsRateLimitedAcrossClients() throws {
         let server = try RunningAgent()
         defer { server.stop() }
@@ -285,7 +367,7 @@ extension Client {
 
     @Test func aScanOutlivesTheConnection() throws {
         // Stands in for the disk worker: tells of some progress and then waits for `go`.
-        let folder = FileManager.default.temporaryDirectory.appending(path: "job-\(UUID().uuidString)")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("job-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         func frame(_ reply: DiskReply) -> String {
@@ -295,7 +377,7 @@ extension Client {
         }
         let progress = DiskReply.scanning(files: 7, allocated: 8192, soFar: [.init(name: "a", isFolder: true, allocated: 8192, files: 7)])
         let answer = DiskReply.folder(.init(path: "/x", scannedAt: 1, allocated: 4096, files: 1, unreadable: 0, isPartial: false, items: [], omitted: 0, omittedBytes: 0))
-        let program = folder.appending(path: "worker"), starts = folder.appending(path: "starts"), go = folder.appending(path: "go")
+        let program = folder.appendingPathComponent("worker"), starts = folder.appendingPathComponent("starts"), go = folder.appendingPathComponent("go")
         try """
         #!/bin/sh
         echo "$2 $4" >> '\(starts.path)'
@@ -330,7 +412,7 @@ extension Client {
         // It ends with nobody listening. Asking for new sizes afterwards takes the ones just counted.
         Thread.sleep(forTimeInterval: 0.2)
         try Data().write(to: go)
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appending(path: "ended").path) { Thread.sleep(forTimeInterval: 0.05) }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: folder.appendingPathComponent("ended").path) { Thread.sleep(forTimeInterval: 0.05) }
         Thread.sleep(forTimeInterval: 0.2)
         let phone = try Client.paired(with: agent, identity: identity)
         try phone.send(.disk(request: 6, path: "/x", limit: 9, refresh: true))

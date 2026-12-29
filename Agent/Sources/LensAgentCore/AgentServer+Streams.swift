@@ -36,6 +36,9 @@ extension AgentServer {
                 connection.send(.roster(roster), now: now)
             }
         }
+        #if os(macOS)
+        publishControl(now: now)
+        #endif
     }
 
     // MARK: Streams
@@ -128,7 +131,10 @@ extension AgentServer {
             guard let cache = processCache else { return true }
             connection.needsEverything = false
             let detail = connection.subscription[.cores] == nil ? nil : sampler.attribution
-            if let frame = connection.processes.encode(cache.list, attribution: detail) { connection.send(.processes(frame), now: now) }
+            if let frame = connection.processes.encode(cache.list, attribution: detail,
+                                                       includeStartIDs: connection.controlStatus?.processes.granted == true) {
+                connection.send(.processes(frame), now: now)
+            }
             return hadBaseline
         case .work:
             if workCache.map({ now - $0.time > Self.sampleLifetime }) ?? true {

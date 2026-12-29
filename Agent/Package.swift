@@ -5,7 +5,8 @@ import PackageDescription
 // older Mac, can build it without the macOS 26 SDK the app needs.
 let package = Package(
     name: "MemoryLensAgent",
-    platforms: [.macOS(.v13), .iOS(.v17)],
+    // The standalone command also serves Intel Macs running Monterey.
+    platforms: [.macOS(.v12), .iOS(.v17)],
     products: [
         .library(name: "LensWire", targets: ["LensWire"]),
         .library(name: "LensSampling", targets: ["LensSampling"]),

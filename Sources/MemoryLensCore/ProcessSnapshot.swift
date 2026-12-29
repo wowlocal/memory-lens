@@ -4,6 +4,7 @@ import LensWire
 /// One process as read from the kernel (or from `top` for processes we may not inspect).
 package struct ProcessRecord: Sendable {
     package let pid: Int32
+    package var startID: UInt64?
     package let parent: Int32
     /// Absolute executable path, when the kernel reveals it.
     package let path: String?
@@ -31,11 +32,17 @@ package struct ProcessRecord: Sendable {
         self.init(pid: process.pid, parent: process.parent, path: process.path, name: process.name,
                   footprint: process.footprint, compressed: process.compressed, cpu: process.cpu.map { Double($0) / 1000 },
                   gpu: graphics.map { Double($0) / 1000 })
+        startID = process.startID
     }
 }
 
 package struct ProcessMemory: Identifiable, Sendable, Equatable {
     package let id: Int32
+    package let startID: UInt64?
+    package var controlTarget: ProcessTarget? {
+        guard id > 1, let startID, startID != 0 else { return nil }
+        return ProcessTarget(pid: id, startID: startID)
+    }
     package let name: String
     /// Keep the path from this reading, even if the process exits while its menu is open.
     package let executablePath: String?
@@ -45,7 +52,7 @@ package struct ProcessMemory: Identifiable, Sendable, Equatable {
     package let compressed: UInt64?
     package let cpu: Double?
     package let gpu: Double?
-    /// Its part of the RAM in use. Known only next to a reading of the whole machine.
+    /// Estimated resident footprint, with compressed pages counted at their size in RAM.
     package fileprivate(set) var physical: UInt64?
     /// The compressed part of `physical`: what the compressor needs for its pages, not their
     /// size before compression.
@@ -59,10 +66,8 @@ package struct ProcessGroup: Identifiable, Sendable {
         case androidEmulator
         /// Threads of the Linux kernel, which the process list shows as processes without memory.
         case kernel
-        /// RAM in use that no process owns: the kernel, drivers and shared memory.
+        /// CPU time accounted for outside the current process list.
         case system
-        /// Files kept in RAM.
-        case files
         case executable(path: String?)
     }
 
@@ -79,7 +84,7 @@ package struct ProcessGroup: Identifiable, Sendable {
     /// What an accounting row represents when there is no longer a PID to inspect.
     package let explanation: String?
 
-    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], physical: UInt64? = nil, cpu: Double? = nil,
+    package init(id: String, name: String, kind: Kind, processes: [ProcessMemory], cpu: Double? = nil,
                  explanation: String? = nil) {
         self.id = id
         self.name = name
@@ -92,7 +97,7 @@ package struct ProcessGroup: Identifiable, Sendable {
         self.cpu = cpu ?? processes.reduce(nil) { sum, process in process.cpu.map { (sum ?? 0) + $0 } ?? sum }
         gpu = processes.reduce(nil) { sum, process in process.gpu.map { (sum ?? 0) + $0 } ?? sum }
         packed = processes.reduce(nil) { sum, process in process.packed.map { (sum ?? 0) + $0 } ?? sum }
-        self.physical = physical ?? processes.reduce(nil) { sum, process in process.physical.map { (sum ?? 0) + $0 } ?? sum }
+        physical = processes.reduce(nil) { sum, process in process.physical.map { (sum ?? 0) + $0 } ?? sum }
     }
 }
 
@@ -100,11 +105,13 @@ package struct ProcessSnapshot: Sendable {
     package let date: Date
     package private(set) var groups: [ProcessGroup]
     package let processCount: Int
+    /// Excludes CPU accounting rows that have no processes.
+    package let processGroupCount: Int
     package let compressedTotal: UInt64
     package let footprintTotal: UInt64
     package let missingCompressedCount: Int
     private let processLocations: [Int32: ProcessLocation]
-    /// The reading of RAM the groups add up to. Nil before `reconciled`.
+    /// The reading used to estimate each process's share of the compressor.
     package private(set) var memory: PhysicalMemory?
     package var attribution: CPUAttribution?
 
@@ -119,12 +126,9 @@ package struct ProcessSnapshot: Sendable {
         let groupID: ProcessGroup.ID
     }
 
-    /// Divides the RAM in use among programs, the file cache and the system, so that the groups
-    /// add up to exactly `total - free`.
-    ///
-    /// A process keeps its uncompressed pages in RAM as they are. Its compressed ones take less
-    /// there, and part of them may be in swap, so each gets its share of what the compressor
-    /// really occupies.
+    /// Estimate how much RAM each process uses. A process's footprint can include wired memory
+    /// and exclude resident pages marked reusable. The system counts pages by type instead.
+    /// Their difference has no single owner, and the sum of footprints can exceed Memory Used.
     ///
     /// `load` is the load of the whole processor in cores. What the programs do not explain gets a
     /// row too: the kernel, those that ended between two samples and, from an older agent for
@@ -133,30 +137,18 @@ package struct ProcessSnapshot: Sendable {
         var result = self
         result.memory = memory
         let groups = groups.filter { !$0.processes.isEmpty }
-        let taken = memory.total - memory.free - memory.files
         let ratio = compressedTotal > 0 ? min(1, Double(memory.compressed) / Double(compressedTotal)) : 0
-        func share(_ process: ProcessMemory) -> (all: Double, packed: Double)? {
-            guard let footprint = process.footprint else { return nil }
-            let compressed = min(footprint, process.compressed ?? 0)
-            let packed = Double(compressed) * ratio
-            return (Double(footprint - compressed) + packed, packed)
-        }
-        let sum = groups.reduce(0.0) { $1.processes.reduce($0) { $0 + (share($1)?.all ?? 0) } }
-        // Processes are read a moment after the counters, and a page they share counts for each.
-        let scale = sum > Double(taken) ? Double(taken) / sum : 1
-        var assigned: UInt64 = 0
         result.groups = groups.map { group in
             ProcessGroup(id: group.id, name: group.name, kind: group.kind, processes: group.processes.map { process in
+                guard let footprint = process.footprint else { return process }
+                let compressed = min(footprint, process.compressed ?? 0)
+                let packed = UInt64(Double(compressed) * ratio)
                 var process = process
-                let share = share(process)
-                process.physical = share.map { UInt64($0.all * scale) }
-                process.packed = share.map { UInt64($0.packed * scale) }
-                assigned += process.physical ?? 0
+                process.physical = footprint - compressed + packed
+                process.packed = packed
                 return process
             })
         }
-        result.groups.append(ProcessGroup(id: "ram.system", name: "Ядро и система", kind: .system, processes: [], physical: taken - min(taken, assigned)))
-        result.groups.append(ProcessGroup(id: "ram.files", name: "Файловый кэш", kind: .files, processes: [], physical: memory.files))
         if let busy = attribution.map({ Double($0.busy) / 1000 }) ?? load, groups.contains(where: { $0.cpu != nil }) {
             var rest = max(0, busy - groups.reduce(0) { $0 + ($1.cpu ?? 0) })
             func account(_ key: String, _ name: String, _ note: String, _ value: Double) {
@@ -260,7 +252,7 @@ package struct ProcessSnapshot: Sendable {
             footprintTotal += record.footprint ?? 0
             let parent = record.parent > 0 && record.parent != record.pid ? record.parent : nil
             let row = ProcessMemory(
-                id: record.pid, name: record.name, executablePath: record.path,
+                id: record.pid, startID: record.startID, name: record.name, executablePath: record.path,
                 parentPID: parent, parentName: parent.flatMap { identities[$0]?.name },
                 footprint: record.footprint, compressed: record.compressed, cpu: record.cpu, gpu: record.gpu, physical: nil, packed: nil
             )
@@ -273,6 +265,7 @@ package struct ProcessSnapshot: Sendable {
             date: date,
             groups: members.map { ProcessGroup(id: $0.key.id, name: $0.key.name, kind: $0.key.kind, processes: $0.value) },
             processCount: records.count,
+            processGroupCount: members.count,
             compressedTotal: compressedTotal,
             footprintTotal: footprintTotal,
             missingCompressedCount: missing,
@@ -333,7 +326,7 @@ package struct ProcessSnapshot: Sendable {
                 case .simulator: return known
                 case .app: return candidate ?? known
                 case .executable: current = 1; continue
-                case .androidEmulator, .kernel, .system, .files: break  // named after the process itself, not its chain
+                case .androidEmulator, .kernel, .system: break  // named after the process itself, not its chain
                 }
             }
             switch identity.pathClass {

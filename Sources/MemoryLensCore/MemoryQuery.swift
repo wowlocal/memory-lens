@@ -21,7 +21,7 @@ package enum Metric: Int, CaseIterable, Sendable {
     case footprint
     case cpu
     case gpu
-    /// Physical RAM. Together with the file cache and the system it adds up to the RAM in use.
+    /// Estimated RAM by process. The system-wide total comes from the VM counters.
     case physical
     /// The part of it that is compressed, after compression.
     case packed
@@ -48,7 +48,7 @@ package enum Metric: Int, CaseIterable, Sendable {
         case .cpu: "100 % соответствует одному ядру. У завершённых процессов показана родительская программа, когда она известна. Нагрузка ядра оценивается по системному времени за вычетом учтённых процессов. Разница замеров остаётся в строке «Не распределено»."
         case .gpu: "Доля времени GPU, которое заняла программа, по данным драйвера. Окна на экран выводит WindowServer, поэтому его доля растёт от прокрутки, анимации и прозрачности в любых программах."
         case .physical:
-            "Сколько RAM занимает программа: несжатые данные и её доля в компрессоре. Вместе со строками «Файловый кэш» и «Ядро и система» сумма равна занятой RAM."
+            "Оценка по процессам включает несжатые данные и долю в компрессоре. macOS может оставить в RAM страницы, которые уже вычла из памяти процесса. Поэтому сумма отличается от общего расхода."
         case .packed: "Сколько RAM занимают сжатые данные программы, уже после сжатия. Это часть того, что она занимает в RAM."
         }
     }
@@ -106,8 +106,8 @@ package struct RAMCategory: Sendable {
 
     package static let all: [RAMCategory] = [
         RAMCategory(id: "anonymous", title: "Несжатые данные", englishTitle: "Uncompressed data",
-                    explanation: "Несжатые страницы приложений и системы, у которых нет исходного файла.",
-                    englishExplanation: "Uncompressed anonymous pages of apps and the system (no backing file).",
+                    explanation: "Данные без исходного файла. Сюда входят и страницы, которые программы уже разрешили использовать повторно.",
+                    englishExplanation: "Anonymous pages, including resident pages that apps have marked as reusable.",
                     bytes: { $0.anonymous }),
         RAMCategory(id: "compressed", title: "Сжатые данные в RAM", englishTitle: "Compressed data in RAM",
                     explanation: "Объём RAM, который физически занимает системный компрессор.",
@@ -118,11 +118,11 @@ package struct RAMCategory: Sendable {
                     englishExplanation: "Memory that must stay resident, including part of the kernel and drivers.",
                     bytes: { $0.wired }),
         RAMCategory(id: "files", title: "Файлы в RAM", englishTitle: "Files in RAM",
-                    explanation: "Файловые страницы, включая кэш и файлы, отображённые в память. Часть может быть освобождена.",
-                    englishExplanation: "File-backed pages: cache and memory-mapped files. Partly reclaimable.",
+                    explanation: "Файлы, которые macOS держит в RAM, включая кэш и файлы, отображённые в память. В «Занято» они не входят.",
+                    englishExplanation: "File-backed pages, including cache and memory-mapped files. Excluded from memory used.",
                     bytes: { $0.files }),
         RAMCategory(id: "other", title: "Прочая", englishTitle: "Other",
-                    explanation: "Остаток физической RAM, не распределённый системными счётчиками по показанным категориям.",
+                    explanation: "Память вне остальных категорий, включая память, которую система резервирует при загрузке.",
                     englishExplanation: "Remainder of installed RAM not attributed to the categories above.",
                     bytes: { $0.other }),
         RAMCategory(id: "free", title: "Свободная", englishTitle: "Free",
@@ -150,7 +150,6 @@ extension ProcessGroup.Kind {
         case .androidEmulator: "android-emulator"
         case .kernel: "kernel"
         case .system: "system"
-        case .files: "files"
         case .executable: "executable"
         }
     }
@@ -160,7 +159,7 @@ extension ProcessGroup.Kind {
         switch self {
         case let .app(bundlePath): bundlePath
         case let .executable(path): path
-        case .simulator, .androidEmulator, .kernel, .system, .files: nil
+        case .simulator, .androidEmulator, .kernel, .system: nil
         }
     }
 }
