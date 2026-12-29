@@ -12,6 +12,9 @@ final class LocalControlInbox: NSObject {
         let until: UInt64
         let decision: String
         let scope: ControlScope
+        struct Proposal: Decodable, Equatable { let deadline: UInt64 }
+        let proposal: Proposal?
+        var expires: UInt64 { min(until, proposal?.deadline ?? until) }
     }
 
     private var requests: [Request] = []
@@ -43,9 +46,10 @@ final class LocalControlInbox: NSObject {
         guard data.count <= 1 << 20, let entries = try? JSONDecoder().decode([Request].self, from: data),
               entries.count <= 128, Set(entries.map(\.id)).count == entries.count else { return [] }
         return entries.filter {
-            $0.decision == "pending" && $0.until > now && $0.until - now <= 600 &&
+            ($0.decision == "pending" || ($0.decision == "allowed" && $0.proposal != nil)) &&
+                $0.expires > now && $0.expires - now <= 600 &&
                 $0.id.utf8.count == 12 && Hex.decode($0.id)?.count == 6 && $0.name == $0.name.singleLine()
-        }.sorted { $0.until < $1.until }
+        }.sorted { $0.expires < $1.expires }
     }
 
     private func read() -> [Request] {
@@ -73,7 +77,7 @@ final class LocalControlInbox: NSObject {
             item.button?.title = " \(requests.count)"
             item.button?.toolTip = "Tyto · Запросы на управление этим Mac"
             item.menu = requestMenu()
-            let delay = max(1, Double(first.until) - Date.now.timeIntervalSince1970 + 0.1)
+            let delay = max(1, Double(first.expires) - Date.now.timeIntervalSince1970 + 0.1)
             expiry = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(delay))
                 if !Task.isCancelled { self?.refresh() }

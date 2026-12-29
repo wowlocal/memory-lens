@@ -55,6 +55,10 @@ public enum AgentCommand {
         var keepsHistory = true
         var folder: String?
         var always = false
+        var noInteraction = false
+        var json = false
+        var gui = false
+        var terminal = false
 
         init(_ arguments: [String]) throws {
             var rest = arguments[...]
@@ -83,6 +87,10 @@ public enum AgentCommand {
                 case "--no-history": keepsHistory = false
                 case "--folder" where command == "control": folder = try value(argument)
                 case "--always" where command == "control": always = true
+                case "--non-interactive" where command == "control": noInteraction = true
+                case "--json" where command == "control": json = true
+                case "--gui" where command == "control": gui = true
+                case "--terminal" where command == "control": terminal = true
                 case "--help" where command == "control": self.arguments = ["help"]
                 case "--help", "-h": command = "help"
                 case "--version": command = "version"

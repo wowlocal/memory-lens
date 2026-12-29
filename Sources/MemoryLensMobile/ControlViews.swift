@@ -23,8 +23,8 @@ struct PermissionSheet: View {
                         if let permission = machine.control?[scope] {
                             Label(scope.title, systemImage: scope == .processes ? "xmark.circle" : "trash").font(.headline)
                             Text(permission.label).textSelection(.enabled).monospacedDigit()
-                            if case .off = permission {
-                                Button("Запросить доступ") { Task { await send(scope) } }
+                            if permission == .off || permission == .denied {
+                                Button(permission == .denied ? "Запросить снова" : "Запросить доступ") { Task { await send(scope) } }
                                     .disabled(sending.contains(scope))
                             }
                             if case let .pending(code) = permission {
@@ -58,7 +58,7 @@ struct PermissionSheet: View {
                     } footer: { Text(scope.purpose) }
                 }
                 Section {
-                    Text("Запрос действует 10 минут. На «\(machine.name)» сверьте код и вставьте команду в терминал. Для файлов укажите папку. Терминал запросит подтверждение через sudo. На Mac запрос также доступен под щитом в Tyto.")
+                    Text("Запрос действует 10 минут. На «\(machine.name)» сверьте код и вставьте команду в терминал. Выберите папку по номеру и подтвердите доступ отдельно. На Mac нажмите щит в строке меню. Пароль в Tyto вводить не нужно.")
                         .font(.footnote).textSelection(.enabled)
                     if let problem { Text(problem).foregroundStyle(.red) }
                     if machine.control == nil { Text("Нет связи с агентом.").foregroundStyle(.secondary) }
@@ -68,7 +68,7 @@ struct PermissionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Готово") { dismiss() } }
         }
-        .task { if let asking, machine.control?[asking] == .off { await send(asking) } }
+        .task { if let asking, machine.control?[asking] == .off || machine.control?[asking] == .denied { await send(asking) } }
         .task(id: copyCount) {
             guard copied != nil else { return }
             try? await Task.sleep(for: .seconds(3))

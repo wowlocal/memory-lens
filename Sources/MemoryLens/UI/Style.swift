@@ -89,6 +89,20 @@ func withLayerTransaction(duration: CFTimeInterval? = nil, _ body: () -> Void) {
     CATransaction.commit()
 }
 
+extension CALayer {
+    /// Horizontal properties only. A new measurement must never animate a bar's height.
+    @MainActor func animateBarChange(_ key: String, from start: CGFloat, to end: CGFloat) {
+        removeAnimation(forKey: key)
+        guard start != end else { return }
+        let animation = CABasicAnimation(keyPath: key)
+        animation.fromValue = start
+        animation.toValue = end
+        animation.duration = 0.35
+        animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.70, 0.28, 1)
+        add(animation, forKey: key)
+    }
+}
+
 /// App and process-group icons, resolved lazily and cached.
 @MainActor
 enum Icons {

@@ -26,7 +26,7 @@ import Observation
         alert.accessoryView = view
         alert.addButton(withTitle: "Готово")
         alert.beginSheetModal(for: window)
-        if let scope, machine.control?[scope] == .off { view.ask(scope) }
+        if let scope, machine.control?[scope] == .off || machine.control?[scope] == .denied { view.ask(scope) }
     }
 
     init(_ machine: RemoteMachine) {
@@ -127,20 +127,25 @@ import Observation
                 state.textColor = .labelColor
                 button.title = folder == nil ? "Разрешено" : "Скопировать путь"
                 button.isEnabled = folder != nil
-            case .denied: button.title = "Отказано"
+            case .denied:
+                button.title = sending.contains(scope) ? "Отправляем…" : "Запросить снова"
+                button.isEnabled = !sending.contains(scope)
+                state.toolTip = permission?.label
+                state.show("Отклонено · повтор без уведомления")
             case nil: button.title = "Нет связи"
             }
             button.setAccessibilityLabel("\(scope.title). \(button.title)")
         }
         if let problem { explanation.stringValue = problem }
         else if !machine.isOnline { explanation.stringValue = "Дождитесь подключения к компьютеру." }
-        else if control == nil { explanation.stringValue = "Нужен пользовательский Tyto Agent 2.9.2 или новее на Mac или Linux." }
+        else if control == nil { explanation.stringValue = "Нужен пользовательский Tyto Agent 2.9.3 или новее на Mac или Linux." }
         else if waiting {
             if let copied, control?[copied.scope] == .pending(code: copied.code), copied.kind != .code {
-                explanation.stringValue = "Вставьте команду в терминал на управляемом компьютере. " +
-                    (copied.scope == .files ? "Укажите папку и подтвердите через sudo." : "Подтвердите через sudo.")
+                explanation.stringValue = "Вставьте команду на управляемом компьютере. " +
+                    (copied.scope == .files ? "Выберите папку по номеру. " : "") +
+                    "Подтвердите отдельно. Не вводите пароль в Tyto."
             } else {
-                explanation.stringValue = "Запрос действует 10 минут. Сверьте код и скопируйте команду для терминала на том компьютере. На Mac запрос также доступен под щитом в Tyto."
+                explanation.stringValue = "Запрос действует 10 минут. Сверьте код и скопируйте команду для терминала на том компьютере. На Mac запросы доступны под щитом в строке меню."
             }
         } else {
             explanation.stringValue = machine.system == .linux
@@ -152,7 +157,7 @@ import Observation
     @objc private func activate(_ sender: NSButton) {
         let scope = ControlScope.allCases[sender.tag]
         switch machine.control?[scope] {
-        case .off: ask(scope)
+        case .off, .denied: ask(scope)
         case let .pending(code):
             let menu = NSMenu()
             menu.addItem(.sectionHeader(title: "Скопировать команду для терминала"))

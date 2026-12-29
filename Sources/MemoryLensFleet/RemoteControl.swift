@@ -23,7 +23,7 @@ extension ControlPermission {
         switch self {
         case .off: "Только просмотр"
         case let .pending(code): "Запрос отправлен · \(code)"
-        case .denied: "Доступ закрыт. Повторить можно через минуту."
+        case .denied: "Отклонено. Повторный запрос появится без уведомления."
         case .allowed(0): "Разрешено до отзыва"
         case let .allowed(until):
             "Разрешено до " + Date(timeIntervalSince1970: Double(until)).formatted(date: .omitted, time: .shortened)
@@ -34,7 +34,7 @@ extension ControlPermission {
         switch self {
         case .off: "Запросить доступ…"
         case .pending: "Запрос отправлен"
-        case .denied: "Доступ закрыт"
+        case .denied: "Запросить снова…"
         case .allowed: "Разрешено"
         }
     }
@@ -83,7 +83,7 @@ extension RemoteMachine {
     }
 
     package func askForControl(_ scope: ControlScope) async throws {
-        guard control?[scope] == .off else { throw ControlFailure.denied }
+        guard control?[scope] == .off || control?[scope] == .denied else { throw ControlFailure.denied }
         guard case .done = try await sendControl(.ask(scope)) else { throw LinkError.protocolViolation }
     }
 

@@ -118,7 +118,14 @@ private func makeTree() throws -> (URL, DeletionRoot) {
     let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test Mac", pairedAt: 1)
     try store.authorize(user)
     func run(_ words: [String]) throws {
-        try AgentCommand.control(.init(["control"] + words + ["--state", store.directory]), using: store)
+        try AgentCommand.control(.init(["control"] + words + ["--state", store.directory, "--non-interactive"]), using: store)
+    }
+    func ownerAccepts(_ code: String) throws {
+        let request = try #require(try store.controlEntries().first { $0.id == code })
+        let candidate = try #require(request.candidate(now: Clock.now()))
+        let receipt = try ApprovalReceipt(candidate, directory: store.directory)
+        try store.approvals.confirm(receipt, entry: candidate, channel: .terminal)
+        #expect(try store.controlEntries().contains(candidate))
     }
     for scope in ControlScope.allCases {
         let pending = try #require(try store.askForControl(scope, client: user.key))
@@ -128,6 +135,8 @@ private func makeTree() throws -> (URL, DeletionRoot) {
         #expect(listing.contains("tyto-agent control deny \(pending.id)"))
         #expect(listing.contains("--folder") == (scope == .files))
         try run(["allow", pending.id] + (scope == .files ? ["--folder", root.path] : []))
+        #expect(throws: ControlFailure.denied) { try store.controlGrant(scope, for: user.key) }
+        try ownerAccepts(pending.id)
         let hourly = try store.controlGrant(scope, for: user.key)
         #expect(hourly.until > 0)
         let active = AgentCommand.controlListing(hourly)
@@ -136,12 +145,136 @@ private func makeTree() throws -> (URL, DeletionRoot) {
         #expect(throws: AgentError.self) { try run(["allow", pending.id, "--always", "--folder", home.path]) }
         try run(["allow", pending.id, "--always"])
         try run(["allow", pending.id, "--always"])
+        #expect(try store.controlGrant(scope, for: user.key).until == hourly.until)
+        try ownerAccepts(pending.id)
         let forever = try store.controlGrant(scope, for: user.key, now: hourly.until + 1)
         #expect(forever.until == 0 && forever.root == hourly.root && forever.client == hourly.client)
         #expect(!AgentCommand.controlListing(forever).contains(" --always"))
         #expect(AgentCommand.controlListing(forever).contains("tyto-agent control revoke \(pending.id)"))
         try run(["revoke", pending.id])
         #expect(throws: AgentError.self) { try run(["allow", pending.id, "--always"]) }
+    }
+}
+
+@Test func folderListOffersOnlyExistingOwnedRootsAndRetriesInvalidInput() throws {
+    let (home, _) = try makeTree()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let downloads = home.appendingPathComponent("Downloads")
+    try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: false)
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("Library"), withDestinationURL: downloads)
+    let folders = ControlFolders(home: home.path)
+    #expect(folders.choices.map(\.id) == ["downloads"])
+    #expect(try folders.resolve("downloads").path == downloads.path)
+    #expect(try folders.resolve("~/Downloads/").path == downloads.path)
+    #expect(try folders.resolve("$HOME/Downloads").path == downloads.path)
+    for path in ["~", "~/", "/", home.path, "$HOME/", "~/…", "~/...", "~/Library/Caches", "/tmp"] {
+        #expect(throws: AgentError.self) { try folders.resolve(path) }
+    }
+    var lines = ["~/", "~/...", "999", "1"]
+    var shown = ""
+    let selected = try folders.select(read: { lines.removeFirst() }, display: { shown += $0 })
+    #expect(lines.isEmpty && selected.path == downloads.path)
+    #expect(shown.contains("1) Загрузки"))
+    #expect(shown.contains("Весь диск"))
+    #expect(shown.contains("Вместо многоточия"))
+    #expect(throws: AgentError.self) { try folders.select(read: { "" }, display: { _ in }) }
+}
+
+@Test func deniedRetryCreatesOneSilentRequestWithoutGranting() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 1)
+    try store.authorize(user)
+    let first = try #require(try store.askForControl(.files, client: user.key))
+    try store.decideControl(id: first.id, allow: false)
+    #expect(try store.askForControl(.files, client: user.key) == nil)
+    let second = try #require(try store.controlEntries().first)
+    #expect(second.id != first.id && second.decision == .pending)
+    #expect(try store.askForControl(.files, client: user.key) == nil)
+    #expect(try store.controlEntries() == [second])
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.files, for: user.key) }
+}
+
+@Test func preparedGrantChecksTheExactFolderAndDeadline() throws {
+    let store = try temporaryStore()
+    let (home, root) = try makeTree()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test ; example", pairedAt: 1)
+    try store.authorize(user)
+    let request = try #require(try store.askForControl(.files, client: user.key))
+    let pending = try store.prepareControl(request, permanent: true, root: root)
+    let candidate = try #require(pending.candidate(now: Clock.now()))
+    let receipt = try ApprovalReceipt(candidate, directory: store.directory)
+    let text = try SystemApprovals().terminalCommand(receipt)
+    #expect(text.hasPrefix("/usr/bin/sudo -k -- /usr/bin/install -d -m 0755 "))
+    #expect(!text.contains(user.name) && !text.contains(home.path) && !text.contains("tyto-agent"))
+    #expect(text.allSatisfy { $0.isLetter || $0.isNumber || " /-".contains($0) })
+    #expect(pending.candidate(now: request.until) == nil)
+    #expect(try store.prepareControl(pending, permanent: true, root: root) == pending)
+    try FileManager.default.moveItem(atPath: root.path, toPath: root.path + "-moved")
+    try FileManager.default.createDirectory(atPath: root.path, withIntermediateDirectories: false)
+    #expect(pending.candidate(now: Clock.now()) == nil)
+    try store.approvals.confirm(receipt, entry: candidate, channel: .terminal)
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.files, for: user.key) }
+    #expect(try store.controlEntries().first?.proposal == nil)
+}
+
+@Test func ownerMustApproveTheLatestPlanAndCannotReviveCancelledOnes() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 1)
+    try store.authorize(user)
+    let request = try #require(try store.askForControl(.processes, client: user.key))
+    let timed = try store.prepareControl(request, permanent: false, root: nil)
+    let old = try #require(timed.candidate(now: Clock.now()))
+    let stale = try ApprovalReceipt(old, directory: store.directory)
+    let permanent = try store.prepareControl(timed, permanent: true, root: nil)
+    let candidate = try #require(permanent.candidate(now: Clock.now()))
+    let receipt = try ApprovalReceipt(candidate, directory: store.directory)
+    #expect(try SystemApprovals().terminalCommand(stale) != SystemApprovals().terminalCommand(receipt))
+    try store.approvals.confirm(stale, entry: old, channel: .terminal)
+    #expect(try store.controlEntries() == [permanent])
+    try store.decideControl(id: permanent.id, allow: false)
+    try store.approvals.confirm(receipt, entry: candidate, channel: .terminal)
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.processes, for: user.key) }
+}
+
+@Test func disconnectDoesNotLoseAnOnTimeConfirmationOrApproveALateOne() throws {
+    let store = try temporaryStore()
+    let user = DeviceRecord(key: IdentityKey().publicKey, name: "Test", pairedAt: 27)
+    try store.authorize(user)
+    let now = Clock.now()
+    let request = try #require(try store.askForControl(.processes, client: user.key, now: now))
+    let entry = try store.prepareControl(request, permanent: false, root: nil, now: now)
+    let grant = try #require(entry.candidate(now: now))
+    let receipt = try ApprovalReceipt(grant, directory: store.directory)
+    try store.approvals.confirm(receipt, entry: grant, channel: .terminal)
+    #expect(entry.candidate(now: now + 602) == nil)
+    #expect(try store.controlGrant(.processes, for: user.key, now: now + 602) == grant)
+    #expect(throws: ControlFailure.denied) { try store.controlGrant(.processes, for: user.key, now: now + 3601) }
+    let second = try #require(try store.askForControl(.processes, client: user.key, now: now + 3601))
+    let late = try store.prepareControl(second, permanent: true, root: nil, now: now + 3601)
+    let delayed = try #require(late.candidate(now: now + 3602))
+    let oldReceipt = try ApprovalReceipt(delayed, directory: store.directory)
+    #expect(try store.controlEntries(now: second.until).isEmpty)
+    try store.approvals.confirm(oldReceipt, entry: delayed, channel: .terminal)
+    #expect(try store.controlEntries(now: second.until + 1).isEmpty)
+}
+
+@Test func tamperedFolderCanNeverBePresentedOrApproved() throws {
+    let store = try temporaryStore()
+    let (home, root) = try makeTree()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let device = DeviceRecord(key: IdentityKey().publicKey, name: "Phone", pairedAt: 7)
+    try store.authorize(device)
+    let request = try #require(try store.askForControl(.files, client: device.key))
+    let entry = try store.prepareControl(request, permanent: true, root: root)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .withoutEscapingSlashes
+    let raw = String(decoding: try encoder.encode(entry), as: UTF8.self)
+    for path in ["/", "/etc", home.path + "/other", home.path + "/bad\\ninput"] {
+        let changed = raw.replacingOccurrences(of: root.path, with: path)
+        let item = try JSONDecoder().decode(ControlEntry.self, from: Data(changed.utf8))
+        #expect(item.candidate(now: Clock.now()) == nil)
+        #expect(!AgentCommand.controlListing(item).contains(path + "\n"))
     }
 }
 

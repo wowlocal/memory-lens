@@ -65,7 +65,7 @@ extension AgentServer {
         let clients = connections.filter { $0.phase == .open && $0.supportsControl }
         guard !clients.isEmpty else { nextControlCheck = nil; return }
         let entries = (try? store.controlEntries()) ?? []
-        nextControlCheck = nil
+        nextControlCheck = entries.contains(where: { $0.proposal != nil }) ? now + 500 : nil
         for connection in clients {
             let status = entries.status(for: connection.client)
             let pending = ControlScope.allCases.contains { if case .pending = status[$0] { return true }; return false }
@@ -92,8 +92,9 @@ extension AgentServer {
         let client = connection.client
         do {
             if case let .ask(scope) = command {
-                guard controlPrompts.take(now: now) else { return answer(.failure(.busy)) }
-                if let entry = try store.askForControl(scope, client: client) {
+                // Throttle pop-ups only. A retry after denial gets one fresh, silent
+                // request that the owner can still review in the menu.
+                if let entry = try store.askForControl(scope, client: client), controlPrompts.take(now: now) {
                     promptControl?(entry.id)
                 }
                 publishControl(now: now)

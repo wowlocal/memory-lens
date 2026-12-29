@@ -23,6 +23,20 @@ extension AgentCommand {
         #if os(macOS)
         if let program = try Service.programPath() {
             let directory = server.store.directory
+            // A launchd user agent can be the only installed Tyto component.
+            if getppid() == 1, geteuid() != 0 {
+                let parent = String(getpid())
+                DispatchQueue.global(qos: .utility).async {
+                    // A boot-time agent can start before its owner logs in.
+                    // Retry the accessory after login and if its process exits.
+                    while true {
+                        if Service.ownerIsLoggedIn() {
+                            _ = Spawn.run(program, ["control", "menu", parent, "--state", directory], quiet: true)
+                        }
+                        sleep(15)
+                    }
+                }
+            }
             server.promptControl = { code in
                 DispatchQueue.global(qos: .userInitiated).async {
                     _ = Spawn.run(program, ["control", "notify", code, "--state", directory], quiet: true)

@@ -120,7 +120,11 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
         guard case let .pending(code) = machine.control?.processes else { Issue.record("missing local request"); return }
         #expect(machine.control?.files == .off)
         let temporaryState = ["--state", directory.path]
-        try AgentCommand.control(.init(["control", "allow", code] + temporaryState), using: agent.store)
+        try AgentCommand.control(.init(["control", "allow", code, "--non-interactive"] + temporaryState), using: agent.store)
+        let staged = try #require(try agent.store.controlEntries().first { $0.id == code })
+        let grant = try #require(staged.candidate(now: UInt64(Date().timeIntervalSince1970)))
+        #expect(machine.control?.processes.granted == false)
+        try agent.store.approvals.confirm(ApprovalReceipt(grant, directory: agent.store.directory), entry: grant, channel: .terminal)
         try await eventually("grant and refreshed identities") {
             machine.control?.processes.granted == true && machine.snapshot?.groups.flatMap(\.processes).contains { $0.controlTarget != nil } == true
         }
@@ -135,6 +139,11 @@ private func temporaryDirectory() -> URL { FileManager.default.temporaryDirector
             machine.control?.files == .denied && machine.control?.processes == .denied
                 && machine.snapshot?.groups.flatMap(\.processes).allSatisfy { $0.controlTarget == nil } == true
         }
+        try await machine.askForControl(.files)
+        guard case let .pending(newCode) = machine.control?.files else { Issue.record("Missing silent retry"); return }
+        #expect(newCode != files)
+        let queued = try agent.store.controlEntries().filter { $0.scope == .files }
+        #expect(queued.count == 1 && queued.first?.id == newCode)
         #expect(machine.link === connection)
         fleet.isActive = false
         #expect(machine.control == nil)

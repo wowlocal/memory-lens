@@ -119,6 +119,11 @@ extension Service {
 
     /// A launchd job does not normally register with the window server. Ask only in
     /// the console user's session. This loads no NSApplication and creates no window.
+    static func ownerIsLoggedIn() -> Bool {
+        var uid: uid_t = 0
+        return SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil && uid == getuid() && uid != 0
+    }
+
     static func registerIcon() {
         var uid: uid_t = 0
         guard SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil, uid == getuid() else { return }

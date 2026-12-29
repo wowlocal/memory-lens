@@ -22,10 +22,11 @@ struct RAMSegment {
 
 /// Stacked bar drawn with one CALayer per segment; widths animate between samples.
 final class RAMBarView: NSView, NSViewToolTipOwner {
+    private let reveal = CALayer()
     private let segmentLayers = RAMSegment.all.map { _ in CALayer() }
     private var memory: PhysicalMemory?
+    private var drawnSize: CGSize?
     var terms = MemoryTerms.mac
-    private var hasLaidOut = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -34,7 +35,14 @@ final class RAMBarView: NSView, NSViewToolTipOwner {
         layer?.cornerRadius = 9
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        segmentLayers.forEach { layer?.addSublayer($0) }
+        // The track stays full-size. Clip just the coloured content from the left.
+        reveal.anchorPoint = .zero
+        reveal.masksToBounds = true
+        layer?.addSublayer(reveal)
+        for segment in segmentLayers {
+            segment.anchorPoint = .zero
+            reveal.addSublayer(segment)
+        }
         setAccessibilityElement(false)
     }
 
@@ -54,38 +62,53 @@ final class RAMBarView: NSView, NSViewToolTipOwner {
     func update(_ memory: PhysicalMemory) {
         guard memory != self.memory else { return }
         self.memory = memory
-        withLayerTransaction(duration: hasLaidOut ? 0.5 : nil) { layoutSegments() }
+        render()
     }
 
     override func layout() {
         super.layout()
-        withLayerTransaction { layoutSegments() }
-        hasLaidOut = true
+        if drawnSize != bounds.size { render() }
         removeAllToolTips()
-        for index in segmentLayers.indices where segmentLayers[index].frame.width > 0 {
-            addToolTip(segmentLayers[index].frame, owner: self, userData: UnsafeMutableRawPointer(bitPattern: index + 1))
-        }
+        if !bounds.isEmpty { addToolTip(bounds, owner: self, userData: nil) }
     }
 
-    private func layoutSegments() {
-        guard let memory, memory.total > 0 else { return }
-        let gap: CGFloat = 2
-        var x: CGFloat = 0
-        let scale = bounds.width / CGFloat(memory.total)
-        for (segment, sublayer) in zip(RAMSegment.all, segmentLayers) {
-            let width = (CGFloat(segment.bytes(memory)) * scale).rounded()
-            // The free segment is the track itself; it needs no gap after it.
-            let visible = max(0, width - gap)
-            sublayer.frame = CGRect(x: x, y: 0, width: visible, height: bounds.height)
-            x += width
+    private func render() {
+        guard let memory, memory.total > 0, !bounds.isEmpty else { return }
+        let first = drawnSize == nil
+        let resizing = drawnSize != nil && drawnSize != bounds.size
+        let animate = window != nil && !isHiddenOrHasHiddenAncestor && !inLiveResize && !resizing
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        drawnSize = bounds.size
+        withLayerTransaction {
+            if !animate { reveal.removeAllAnimations() }
+            reveal.frame = bounds
+            var total: UInt64 = 0
+            var x: CGFloat = 0
+            for (segment, part) in zip(RAMSegment.all, segmentLayers) {
+                total += segment.bytes(memory)
+                let end = (bounds.width * CGFloat(total) / CGFloat(memory.total)).rounded()
+                let frame = CGRect(x: x, y: 0, width: max(0, end - x - 2), height: bounds.height)
+                let source = part.presentation()?.frame ?? part.frame
+                if !animate { part.removeAllAnimations() }
+                if part.frame != frame {
+                    part.frame = frame
+                    if animate && !first {
+                        part.animateBarChange("position.x", from: source.minX, to: frame.minX)
+                        part.animateBarChange("bounds.size.width", from: source.width, to: frame.width)
+                    }
+                }
+                x = end
+            }
+            if first && animate {
+                reveal.animateBarChange("bounds.size.width", from: 0, to: bounds.width)
+            }
         }
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
               userData data: UnsafeMutableRawPointer?) -> String {
-        guard let memory, let raw = data.map({ Int(bitPattern: $0) - 1 }), RAMSegment.all.indices.contains(raw) else {
-            return ""
-        }
+        guard let memory, (reveal.presentation() ?? reveal).frame.contains(point),
+              let raw = segmentLayers.firstIndex(where: { ($0.presentation() ?? $0).frame.contains(point) }) else { return "" }
         let segment = RAMSegment.all[raw]
         let hint = segment.category.id == "anonymous" ? terms.dataNote(memory) : nil
         let detail = hint ?? terms.explanation(segment.category)

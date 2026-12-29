@@ -8,19 +8,21 @@ import SystemConfiguration
 
 extension AgentCommand {
     static let controlUsage = """
-    tyto-agent control list
-    tyto-agent control allow CODE [--folder PATH] [--always]
+    tyto-agent control list [--json]
+    tyto-agent control folders [--json]
+    tyto-agent control allow CODE [--folder ID|PATH] [--always] [--gui|--terminal]
+    tyto-agent control allow CODE [--folder ID|PATH] [--always] --non-interactive [--json]
+    tyto-agent control confirm CODE [--gui|--terminal]
     tyto-agent control deny CODE
     tyto-agent control revoke CODE
     tyto-agent control review              macOS only
 
-    Run on the managed computer as the user of the installed agent. Use ssh -t
-    for a remote terminal. The agent calls sudo for each approval and extension.
-    It cannot approve access from a pipe or a background process.
-    Approvals last one hour unless you choose --always. Use allow CODE --always
-    on an active grant to keep its scope until revoked. For a new file grant,
-    enter a folder inside your home when prompted, or specify --folder PATH.
-    Deletion is permanent and skips the Trash.
+    Run as the user of the installed agent. Tyto never accepts a password.
+    For files, choose a numbered folder or enter a path such as ~/Downloads.
+    Automation can prepare a request with --non-interactive and --folder downloads.
+    Only the owner can confirm. Use macOS UI or run the separate system command
+    yourself in a trusted terminal after Tyto exits. For SSH use ssh -t.
+    Grants last one hour unless you choose --always. Deletion skips the Trash.
     """
 
     static func controlListing(_ entry: ControlEntry) -> String {
@@ -39,9 +41,15 @@ extension AgentCommand {
         func option(_ title: String, _ command: String) {
             lines.append("  \(title)\n    tyto-agent control \(command)")
         }
+        if let plan = entry.candidate(now: Clock.now()) {
+            let period = plan.until == 0 ? "до отзыва" : "на час"
+            lines.append("  Ожидает подтверждения владельца · " + period)
+            if let root = plan.root { lines.append("  Папка: " + root.path) }
+            option("Подтвердить выбор", "confirm \(entry.id)")
+        }
         switch entry.decision {
         case .pending:
-            if entry.scope == .files { lines.append("  Enter the folder when asked, or append --folder PATH.") }
+            if entry.scope == .files { lines.append("  Выберите папку из списка или укажите --folder PATH.") }
             option("Allow for one hour", "allow \(entry.id)")
             option("Allow until revoked", "allow \(entry.id) --always")
             option("Deny", "deny \(entry.id)")
@@ -53,95 +61,30 @@ extension AgentCommand {
         return lines.joined(separator: "\n")
     }
 
-    static func control(_ options: Options, using existing: StateStore? = nil) throws {
-        if options.arguments == ["help"] { return print(controlUsage) }
-        // Never act on user-controlled state as root. sudo identifies the original account.
-        if geteuid() == 0 {
-            let user = try User.current()
-            #if os(macOS)
-            let group = Int32(user.group)
-            #else
-            let group = user.group
-            #endif
-            guard user.id != 0, initgroups(user.name, group) == 0,
-                  setgid(user.group) == 0, setuid(user.id) == 0, geteuid() == user.id else {
-                throw AgentError("Run as the user who installed the agent, or via sudo from that account.")
-            }
-        }
-        let store = try existing ?? store(options)
-        let args = options.arguments
-        if args.isEmpty || args == ["list"] {
-            let entries = try store.controlEntries()
-            if entries.isEmpty { return print("Viewing only. There are no pending requests or grants.") }
-            return print(entries.map(controlListing).joined(separator: "\n\n"))
-        }
-        #if os(macOS)
-        if args == ["review"] || (args.count == 2 && ["prompt", "notify"].contains(args[0])) {
-            try MainActor.assumeIsolated {
-                if args.first == "notify", directoryHasPanel(store) { return }
-                try ControlReview.open(store, pending: args.count == 2 ? args[1] : nil)
-            }
-            return
-        }
-        #endif
-        guard args.count == 2, ["allow", "deny", "revoke"].contains(args[0]),
-              let entry = try store.controlEntries().first(where: { $0.id == args[1].lowercased() }) else {
-            throw AgentError("Unknown or expired code. Run tyto-agent control list.\n\(controlUsage)")
-        }
-        let allow = args[0] == "allow"
-        let extending = allow && options.always && entry.decision == .allowed
-        guard (args[0] == "revoke" || extending ? entry.decision == .allowed : entry.decision == .pending),
-              (allow || (!options.always && options.folder == nil)) else { throw AgentError(controlUsage) }
-        var root: DeletionRoot?
-        if allow && entry.scope == .files && !extending {
-            let home = try User.current().home
-            var folder: String
-            if let path = options.folder {
-                folder = path
-            } else {
-                guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else {
-                    throw AgentError("Choose the folder interactively or specify --folder PATH.")
-                }
-                let prompt = "Permanent deletion for \(entry.name.singleLine()) [\(entry.fingerprint)].\n"
-                    + "Folder inside your home (absolute path or ~/…, empty cancels): "
-                guard Files.write(Array(prompt.utf8), to: STDERR_FILENO) else { throw ControlFailure.denied }
-                guard let input = readLine(), !input.isEmpty else { throw AgentError("Cancelled.") }
-                folder = input
-            }
-            if folder.hasPrefix("~/") { folder = home + folder.dropFirst() }
-            while folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
-            do { root = try DeletionRoot(path: folder, home: home) }
-            catch { throw AgentError("Choose a specific folder you own inside your home, without symbolic links.") }
-        } else if options.folder != nil { throw AgentError(controlUsage) }
-        try store.decideControl(id: entry.id, allow: allow, permanent: options.always, root: root, expected: entry)
-        let action = entry.scope == .files ? "permanent file deletion" : "process termination"
-        let period = allow ? (options.always ? " until revoked" : " for one hour") : ""
-        print("\(allow ? "Allowed" : "Disabled") \(action) for \(entry.name)\(period).")
-    }
 }
 
 #if os(macOS)
 /// An open Tyto window already has a persistent inbox. On an older or
 /// agent-only Mac the agent still presents its own local review dialog.
-@MainActor private func directoryHasPanel(_ store: StateStore) -> Bool {
+@MainActor func directoryHasPanel(_ store: StateStore) -> Bool {
     guard store.directory == (try? StateStore.defaultDirectory()) else { return false }
     return NSRunningApplication.runningApplications(withBundleIdentifier: "local.macos.memory-lens").contains { app in
         guard app.isFinishedLaunching, let url = app.bundleURL, let bundle = Bundle(url: url),
               let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return false }
-        return version.compare("4.3.1", options: .numeric) != .orderedAscending
+        return version.compare("4.3.2", options: .numeric) != .orderedAscending
     }
 }
 
 /// A short-lived local UI, separate from the sampling server. Works on Monterey
 /// without the main app. Only the code of an existing local request is passed in.
-@MainActor private enum ControlReview {
+@MainActor enum ControlReview {
     static func open(_ store: StateStore, pending: String?) throws {
         var uid: uid_t = 0
         guard SCDynamicStoreCopyConsoleUser(nil, &uid, nil) != nil, uid == getuid(), uid != 0 else {
             throw AgentError("No desktop for this user. Run tyto-agent control list.")
         }
         let entries = try store.controlEntries()
-        if let pending, !entries.contains(where: { $0.id == pending && $0.decision == .pending }) { return }
+        if let pending, !entries.contains(where: { $0.id == pending && ($0.decision == .pending || $0.proposal != nil) }) { return }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.activate(ignoringOtherApps: true)
@@ -172,7 +115,7 @@ extension AgentCommand {
         }
     }
 
-    private static func reviewWithFeedback(_ entry: ControlEntry, store: StateStore) {
+    static func reviewWithFeedback(_ entry: ControlEntry, store: StateStore) {
         do { try review(entry, store: store) }
         catch {
             let alert = NSAlert()
@@ -187,6 +130,31 @@ extension AgentCommand {
         let question = NSAlert()
         question.alertStyle = .warning
         let fingerprint = "Устройство «\(entry.name)» · ключ \(entry.fingerprint)\nКод запроса \(entry.id)"
+        if let candidate = entry.candidate(now: Clock.now()) {
+            let lifetime = candidate.until == 0 ? "до отзыва" : "на час"
+            let operation = files ? "Безвозвратное удаление файлов" : "Завершение процессов"
+            question.messageText = "\(operation) · \(lifetime)"
+            let folder = candidate.root.map { "\nПапка \($0.path)" } ?? ""
+            question.informativeText = fingerprint + folder +
+                "\n\nПроверьте выбор. Для подтверждения откроется системное окно macOS. Tyto не запрашивает пароль."
+            question.addButton(withTitle: "Позже").keyEquivalent = "\r"
+            question.addButton(withTitle: "Подтвердить в macOS…")
+            question.addButton(withTitle: entry.decision == .allowed ? "Отозвать доступ" : "Отклонить").hasDestructiveAction = true
+            let choice = question.runModal()
+            guard choice == .alertSecondButtonReturn || choice == .alertThirdButtonReturn else { return }
+            if choice == .alertThirdButtonReturn {
+                return try store.decideControl(id: entry.id, allow: false, channel: .desktop, expected: entry)
+            }
+            guard entry.candidate(now: Clock.now()) == candidate else { throw ControlFailure.expired }
+            if let root = candidate.root {
+                let fresh = try DeletionRoot(path: root.path, home: User.current().home)
+                guard fresh == root else { throw ControlFailure.changed }
+            }
+            try store.decideControl(id: entry.id, allow: true, permanent: candidate.until == 0,
+                                    root: entry.decision == .pending ? candidate.root : nil,
+                                    channel: .desktop, expected: entry)
+            return
+        }
         if entry.decision == .allowed {
             question.messageText = files ? "Удаление файлов без Корзины" : "Завершение процессов"
             let until = entry.until == 0 ? "До отзыва" : "До " + DateFormatter.localizedString(
@@ -207,7 +175,7 @@ extension AgentCommand {
         let warning = files
             ? "Удаление безвозвратное, без Корзины. На следующем шаге выберите папку. Разрешение действует только внутри неё."
             : "Устройство сможет завершать ваши процессы, в том числе принудительно. Несохранённые данные могут быть потеряны."
-        question.informativeText = "\(fingerprint)\n\nСверьте код на устройстве, отправившем запрос. Для выдачи прав macOS попросит подтверждение администратора.\n\n\(warning)"
+        question.informativeText = "\(fingerprint)\n\nСверьте код на устройстве, отправившем запрос. Подтверждение администратора откроется в системном окне macOS. Tyto не запрашивает пароль.\n\n\(warning)"
         question.addButton(withTitle: "Позже").keyEquivalent = "\r"
         question.addButton(withTitle: files ? "На час…" : "Разрешить на час")
         question.addButton(withTitle: files ? "До отзыва…" : "Разрешить до отзыва")

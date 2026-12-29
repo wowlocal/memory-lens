@@ -23,6 +23,7 @@ final class ShareBarView: NSView {
         layer?.cornerRadius = 1.5
         layer?.masksToBounds = true
         fill.cornerRadius = 1.5
+        fill.anchorPoint = .zero
         layer?.addSublayer(fill)
         updateColors()
     }
@@ -47,15 +48,20 @@ final class ShareBarView: NSView {
 
     func setFraction(_ value: CGFloat, animated: Bool) {
         let next = min(1, max(0, value))
-        if !animated { fill.removeAllAnimations() }
+        let animate = animated && !bounds.isEmpty && !inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !animate { fill.removeAllAnimations() }
         guard next != fraction else { return }
         fraction = next
-        withLayerTransaction(duration: animated ? 0.4 : nil) { layoutFill() }
+        let width = (fill.presentation() ?? fill).bounds.width
+        withLayerTransaction { layoutFill() }
+        if animate { fill.animateBarChange("bounds.size.width", from: width, to: fill.bounds.width) }
     }
 
     override func layout() {
         super.layout()
+        let previous = fill.bounds.size
         withLayerTransaction { layoutFill() }
+        if previous != fill.bounds.size { fill.removeAllAnimations() }
     }
 
     private func layoutFill() {

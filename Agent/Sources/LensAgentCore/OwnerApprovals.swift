@@ -1,7 +1,7 @@
-#if canImport(FoundationEssentials)
-import FoundationEssentials
-#else
+#if os(macOS)
 import Foundation
+#else
+import FoundationEssentials
 #endif
 import LensSampling
 import LensWire
@@ -14,14 +14,21 @@ import CLensControl
 struct ApprovalReceipt: Equatable, Sendable {
     let key: String
     let digest: String
+    let confirmBefore: UInt64?
+    let purpose: String
 
     init(_ entry: ControlEntry, directory: String) throws {
+        confirmBefore = entry.confirmBefore
+        purpose = (entry.scope == .files ? "files" : "processes") + (entry.until == 0 ? "-always" : "-hour")
         let subject = "\(geteuid())-\(entry.scope.rawValue)-\(Hex.encode(entry.client))-\(directory)"
         key = Hex.encode(Digest.sha256(Array(subject.utf8)))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let stamp = try Self.stamp(entry, in: directory)
-        digest = Hex.encode(Digest.sha256(Array((key + ":" + stamp).utf8) + Array(try encoder.encode(entry))))
+        // An unconfirmed extension is independent of the current, already signed grant.
+        var signed = entry
+        signed.proposal = nil
+        digest = Hex.encode(Digest.sha256(Array((key + ":" + stamp).utf8) + Array(try encoder.encode(signed))))
     }
 
     /// The verifier binds the system receipt to the exact local file. Removing the
@@ -100,7 +107,7 @@ struct SystemApprovals: OwnerApprovals {
         #if os(Linux)
         // A systemd DynamicUser is an observer. Do not silently let it act as
         // the administrator who installed it, or use an unsafe PID fallback.
-        guard getenv("STATE_DIRECTORY") == nil, access("/usr/bin/sudo", X_OK) == 0,
+        guard getenv("STATE_DIRECTORY") == nil, access("/usr/bin/sudo", X_OK) == 0, access("/usr/bin/install", X_OK) == 0,
               let user = try? User.current(), user.home.hasPrefix("/"), user.home != "/" else { return false }
         var home = stat()
         guard lstat(user.home, &home) == 0, home.st_uid == geteuid(), home.st_mode & S_IFMT == S_IFDIR else { return false }
@@ -136,8 +143,30 @@ struct SystemApprovals: OwnerApprovals {
         info.st_mode & S_IFMT == S_IFREG && info.st_uid == 0 && info.st_nlink == 1 && info.st_mode & 0o022 == 0
     }
 
+    /// Each external approval has a unique, empty directory. Replaying a
+    /// superseded command cannot overwrite the receipt for a more recent grant.
+    private var registry: String { Self.base + "/tyto-approvals" }
+    private func externalPath(_ receipt: ApprovalReceipt) -> String {
+        registry + "/" + receipt.purpose + "-" + receipt.digest
+    }
+
+    private func protectedDirectory(_ info: stat) -> Bool {
+        info.st_mode & S_IFMT == S_IFDIR && info.st_uid == 0 && info.st_mode & 0o022 == 0
+    }
+
     func matches(_ receipt: ApprovalReceipt) -> Bool {
         guard trustedParent() else { return false }
+        if let deadline = receipt.confirmBefore {
+            var info = stat()
+            guard lstat(registry, &info) == 0, protectedDirectory(info),
+                  lstat(externalPath(receipt), &info) == 0, protectedDirectory(info) else { return false }
+            #if os(macOS)
+            let modified = info.st_ctimespec.tv_sec
+            #else
+            let modified = info.st_ctim.tv_sec
+            #endif
+            return modified >= 0 && UInt64(modified) < deadline
+        }
         let fd = open(path(receipt), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { return false }
         defer { close(fd) }
@@ -145,6 +174,21 @@ struct SystemApprovals: OwnerApprovals {
         guard fstat(fd, &info) == 0, trusted(info), info.st_size == 64 else { return false }
         var bytes = [UInt8](repeating: 0, count: 64)
         return read(fd, &bytes, 64) == 64 && bytes.elementsEqual(receipt.digest.utf8)
+    }
+
+    /// Text for the owner to inspect and run only after the CLI has exited.
+    /// No user-supplied path, name, or raw request code is shell input.
+    func terminalCommand(_ receipt: ApprovalReceipt) throws -> String {
+        guard trustedParent(), receipt.confirmBefore != nil, receipt.digest.utf8.count == 64,
+              Hex.decode(receipt.digest)?.count == 32, access("/usr/bin/install", X_OK) == 0 else {
+            throw ControlFailure.denied
+        }
+        var info = stat()
+        guard lstat(registry, &info) == 0 ? protectedDirectory(info) : errno == ENOENT else { throw ControlFailure.denied }
+        guard lstat(externalPath(receipt), &info) != 0 && errno == ENOENT else { throw ControlFailure.denied }
+        // There is no shell script, pipe, Tyto executable or user-controlled
+        // string in this command. install -d creates directories only.
+        return "/usr/bin/sudo -k -- /usr/bin/install -d -m 0755 \(registry) \(externalPath(receipt))"
     }
 
     func confirm(_ receipt: ApprovalReceipt, entry: ControlEntry, channel: ApprovalChannel) throws {
@@ -157,31 +201,9 @@ struct SystemApprovals: OwnerApprovals {
         guard entry.decision == .allowed else { throw ControlFailure.denied }
         switch channel {
         case .terminal:
-            // sudo reads its own password from the controlling terminal. Its stdin
-            // contains only a digest. It never runs the user-installed agent as root.
-            guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else {
-                throw AgentError("Confirm in an interactive terminal on this computer. For SSH use ssh -t.")
-            }
-            // A passwordless validation cannot provide a fresh owner confirmation.
-            guard Spawn.quiet("/usr/bin/sudo", ["-k", "-n", "-v"]) != 0 else {
-                throw AgentError("Passwordless sudo cannot confirm the owner. Use an account that requires authentication.")
-            }
-            let action = entry.until == 0 ? "until revoked" : "for one hour"
-            let scope = entry.scope == .files ? "permanent file deletion" : "process termination"
-            let details = "Allow \(scope) \(action) for \(entry.name.singleLine()) [\(entry.fingerprint)]"
-                + (entry.root.map { "\nFolder: \($0.path)" } ?? "") + "\n"
-            guard Files.write(Array(details.utf8), to: STDERR_FILENO) else { throw ControlFailure.denied }
-            var fds: [Int32] = [-1, -1]
-            guard pipe(&fds) == 0 else { throw AgentError.system("Cannot prepare approval") }
-            defer { close(fds[0]) }
-            let count = receipt.digest.withCString { write(fds[1], $0, 64) }
-            close(fds[1])
-            guard count == 64 else { throw AgentError.system("Cannot prepare approval") }
-            let prompt = "Tyto \(entry.id) · \(scope) \(action) · sudo password for %p: "
-            let mask = umask(0o022)
-            defer { umask(mask) }
-            let result = Spawn.run("/usr/bin/sudo", ["-k", "-p", prompt, "--", "/usr/bin/tee", file], input: fds[0])
-            guard result == 0 else { throw AgentError("Administrator confirmation failed or was cancelled.") }
+            // There is intentionally no sudo subprocess, terminal password prompt,
+            // or password pipe. The owner performs the separate system step.
+            throw AgentError("Prepare this request first, then confirm it outside Tyto.")
         case .desktop:
             #if os(macOS)
             // macOS owns the password dialog. Both interpolated values are either
@@ -189,9 +211,16 @@ struct SystemApprovals: OwnerApprovals {
             let command = "umask 022; /usr/bin/printf %s \(receipt.digest) > \(file)"
             let action = entry.until == 0 ? "разрешить до отзыва" : "разрешить на час"
             let scope = entry.scope == .files ? "удаление без Корзины" : "завершение процессов"
-            let message = "Tyto просит \(action) — \(scope). Ключ устройства \(entry.fingerprint)."
+            let message = "Tyto Agent · \(action) — \(scope). Запрос \(entry.id), ключ \(entry.fingerprint)."
             let script = "do shell script \"\(command)\" with prompt \"\(message)\" with administrator privileges"
-            guard Spawn.run("/usr/bin/osascript", ["-e", script], quiet: true) == 0 else {
+            // Run the system scripting addition in the signed agent. It presents
+            // macOS authorization under this app's identity, never an app-owned form.
+            guard Thread.isMainThread, let operation = NSAppleScript(source: script) else {
+                throw AgentError("Системное подтверждение macOS недоступно.")
+            }
+            var failure: NSDictionary?
+            _ = operation.executeAndReturnError(&failure)
+            guard failure == nil else {
                 throw AgentError("Изменения не внесены. Системное подтверждение отменено или недоступно.")
             }
             #else
